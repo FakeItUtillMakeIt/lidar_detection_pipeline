@@ -23,7 +23,15 @@ void BEVVisualizerNode::setOutputDir(const std::string& dir) {
 }
 
 void BEVVisualizerNode::setOutputType(const std::string& type) {
-    // check for DISPLAY environment variable
+    if (type == "file") {
+        show_window_ = false;
+        return;
+    }
+    if (type == "window" || type == "display" || type == "both") {
+        show_window_ = true;
+        return;
+    }
+    // 未指定 output_type 时保持原有行为：有 DISPLAY 则弹窗
     const char* display = getenv("DISPLAY");
     show_window_ = (display != nullptr && display[0] != '\0');
 }
@@ -130,7 +138,16 @@ void BEVVisualizerNode::renderBEV(const std::vector<core::PointXYZI>& points,
              frame_id, detections.size());
     cv::putText(img, buf, cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.6, {255, 255, 255}, 1);
 
-    // 显示窗口或保存图片
+    // 配置了输出目录就始终保存图片
+    if (!output_dir_.empty()) {
+        char filename[256];
+        snprintf(filename, sizeof(filename), "%s/bev_%06" PRIu64 ".png", output_dir_.c_str(), frame_id);
+        if (!cv::imwrite(filename, img)) {
+            LOG_WARN_FMT("[BEVVisualizerNode] Failed to write {}", filename);
+        }
+    }
+
+    // 可选地额外显示窗口
     if (show_window_) {
         try {
             cv::imshow(window_name_, img);
@@ -139,10 +156,6 @@ void BEVVisualizerNode::renderBEV(const std::vector<core::PointXYZI>& points,
             LOG_WARN_FMT("[BEVVisualizerNode] Display error: {}", e.what());
             show_window_ = false;
         }
-    } else if (!output_dir_.empty()) {
-        char filename[256];
-        snprintf(filename, sizeof(filename), "%s/bev_%06" PRIu64 ".png", output_dir_.c_str(), frame_id);
-        cv::imwrite(filename, img);
     }
 }
 
