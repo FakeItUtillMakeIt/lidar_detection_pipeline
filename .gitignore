@@ -1,4 +1,4 @@
-*build/# Prerequisites
+# Prerequisites
 *.d
 
 # Compiled Object files
@@ -40,6 +40,50 @@
 # debug information files
 *.dwo
 
-/[Bb]uild
+# Build directories / CMake artifacts
+/[Bb]uild*/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
 
+# Runtime output and logs
+/out/
+**/out/
+/logs/
+*.log
+core
+core.*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ipynb_checkpoints/
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# TensorRT / model conversion caches
+*.timing
+*.cache
+
+# Test data
 [Rr]uns/
+/[Dd]ata/test*
+/kitti_*
+/[Tt]est_*
+
+# Local model weights (tracked model files are already in git; use LFS for large updates)
+/model

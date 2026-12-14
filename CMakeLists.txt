@@ -1,91 +1,307 @@
 cmake_minimum_required(VERSION 3.18)
-set(CMAKE_CXX_COMPILER "/usr/bin/g++-9")
-project(lidar_detection_pipeline)
 
-set(CMAKE_BUILD_TYPE "Release")
+# CUDA 编译器和架构 (可以通过 -D 覆盖，例如 -DCMAKE_CUDA_ARCHITECTURES=89)
+if(NOT CMAKE_CUDA_COMPILER)
+    set(CMAKE_CUDA_COMPILER "/usr/local/cuda-13.1/bin/nvcc" CACHE STRING "CUDA compiler path")
+endif()
+if(NOT CMAKE_CXX_COMPILER)
+    set(CMAKE_CXX_COMPILER "/usr/bin/g++-9" CACHE STRING "C++ compiler path")
+endif()
+if(NOT CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES "86" CACHE STRING "CUDA architectures (e.g. 86 for Ampere, 89 for Ada)")
+endif()
+
+project(lidar_detection_pipeline
+    VERSION 1.0.0
+    DESCRIPTION "Modular LiDAR detection pipeline"
+    LANGUAGES CXX CUDA
+)
+
+# ------------------------------------------------------------------------------
+# 1. 选项配置
+# ------------------------------------------------------------------------------
+set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build, options are: Debug Release MinSizeRel RelWithDebInfo.")
+option(WITH_ROS2 "Build with ROS2 support" OFF)
+option(WITH_OPENCV "Build with OpenCV BEV visualization" ON)
+option(WITH_TRACK "Build with tracking support" ON)
+option(WITH_ATTRIBUTE "Build with attribute node" ON)
+option(WITH_PLANNER "Build with planning support" ON)
+
+# OpenCV
+if(WITH_OPENCV)
+    find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
+endif()
+
+# Eigen (用于跟踪)
+if(WITH_TRACK)
+    find_package(Eigen3 REQUIRED)
+endif()
+
+# ------------------------------------------------------------------------------
+# 2. 全局编译设置
+# ------------------------------------------------------------------------------
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_SEPARABLE_COMPILATION ON)
+set(CMAKE_CUDA_RESOLVE_DEVICE_SYMBOLS ON)
 
-find_package(CUDA REQUIRED)
+# 导出 compile_commands.json
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# CUDA arch
-set(CUDA_NVCC_FLAGS ${CUDA_NVCC_FLAGS}
-    -gencode arch=compute_86,code=compute_86
-    -allow-unsupported-compiler
-    --expt-relaxed-constexpr
-)
-set(CUDA_NVCC_FLAGS_RELEASE "-Werror=all-warnings -Xcompiler -O3")
+# CUDA 编译选项
+set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -allow-unsupported-compiler --expt-relaxed-constexpr")
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -Wall -Wno-deprecated-declarations")
+set(CMAKE_CUDA_FLAGS_RELEASE "-O3 -Xcompiler -O3")
 
+include(FetchContent)
+FetchContent_Declare(
+    nlohmann_json
+    SOURCE_DIR ${CMAKE_SOURCE_DIR}/3rd_party/nlohmann_json
+)
+FetchContent_MakeAvailable(nlohmann_json)
+
+find_package(spdlog QUIET)
+if(NOT spdlog_FOUND)
+    message(STATUS "System spdlog not found, fetching v1.9.2 from GitHub...")
+    include(FetchContent)
+    FetchContent_Declare(
+        spdlog
+        GIT_REPOSITORY https://github.com/gabime/spdlog.git
+        GIT_TAG v1.9.2
+        GIT_SHALLOW TRUE
+    )
+    set(SPDLOG_BUILD_SHARED ON CACHE BOOL "" FORCE)
+    set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(spdlog)
+endif()
+find_package(spdlog REQUIRED)
+
+# ------------------------------------------------------------------------------
+# 3. 依赖管理
+# ------------------------------------------------------------------------------
 include_directories(
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/common
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/core
-    $ENV{CUDA_Inc}
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
     $ENV{TensorRT_Inc}
 )
 
 link_directories(
-    $ENV{CUDA_Lib}
+    ${CMAKE_CUDA_IMPLICIT_LINK_DIRECTORIES}
     $ENV{TensorRT_Lib}
 )
 
-# ============================================================
-# 1. liblidar_core.so — Detection core (Voxelization + Backbone + PostProcess)
-# ============================================================
-file(GLOB CORE_CUDA_FILES
-    src/core/*.cu
-    src/core/detector.cpp
-    src/core/pointpillar-scatter.cpp
-    src/common/tensorrt.cpp
+# ------------------------------------------------------------------------------
+# 4. 核心库构建
+# ------------------------------------------------------------------------------
+add_library(lidar_core SHARED
+    src/core/node.cpp
+    src/core/pipeline_manager.cpp
+    src/core/async_pipeline.cpp
+    src/nodes/registry/node_factory.cpp
+    ${PROJECT_SOURCE_DIR}/3rd_party/log_mgr/log_mgr.cpp
 )
 
-cuda_add_library(lidar_core SHARED ${CORE_CUDA_FILES})
-target_link_libraries(lidar_core libnvinfer.so libnvinfer_plugin.so)
-
-# ============================================================
-# 2. libpipeline.so — Pipeline layer (Reader + Engine + Output)
-# ============================================================
-set(PIPELINE_SOURCES
-    src/pipeline/reader.cpp
-    src/pipeline/bin_reader.cpp
-    src/pipeline/velodyne_reader.cpp
-    src/pipeline/engine.cpp
-    src/pipeline/output.cpp
-    src/pipeline/file_writer.cpp
-    src/pipeline/callback_output.cpp
-    src/pipeline/bev_visualizer.cpp
+set_target_properties(lidar_core PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
 )
 
-option(WITH_ROS2 "Build with ROS2 support" OFF)
-if(WITH_ROS2)
-    find_package(rclcpp REQUIRED)
-    find_package(visualization_msgs REQUIRED)
-    list(APPEND PIPELINE_SOURCES src/pipeline/ros2_output.cpp)
+target_include_directories(lidar_core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/registry
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+)
+
+target_link_libraries(lidar_core
+    PUBLIC
+        nlohmann_json::nlohmann_json
+)
+
+# ------------------------------------------------------------------------------
+# 5. 节点库构建
+# ------------------------------------------------------------------------------
+
+# 源节点
+set(SOURCE_NODE_SOURCES
+    src/nodes/source/reader.cpp
+    src/nodes/source/bin_reader.cpp
+    src/nodes/source/velodyne_reader.cpp
+    src/nodes/source/raw_udp_reader.cpp
+    src/nodes/source/bin_source_node.cpp
+)
+
+# 推理节点 (包含 CUDA 文件)
+set(INFER_NODE_SOURCES
+    src/nodes/infer/pointpillar/engine.cpp
+    src/nodes/infer/detection_infer_node.cpp
+    src/nodes/infer/common/tensorrt.cpp
+    src/nodes/infer/pointpillar/detector.cpp
+    src/nodes/infer/pointpillar/pointpillar-scatter.cpp
+    src/nodes/infer/pointpillar/lidar-backbone.cu
+    src/nodes/infer/pointpillar/lidar-postprocess.cu
+    src/nodes/infer/pointpillar/lidar-voxelization.cu
+    src/nodes/infer/pointpillar/pillarscatter-kernel.cu
+    src/nodes/infer/second/second-voxelization.cu
+    src/nodes/infer/second/second-backbone.cu
+    src/nodes/infer/second/second-detector.cpp
+)
+
+# 输出节点
+set(OUTPUT_NODE_SOURCES
+    src/nodes/output/output.cpp
+    src/nodes/output/file_writer.cpp
+    src/nodes/output/file_output_node.cpp
+    src/nodes/output/bev_visualizer_node.cpp
+)
+
+# 跟踪节点
+set(TRACK_NODE_SOURCES
+    src/nodes/registry/node_registry.cpp
+)
+
+if(WITH_TRACK)
+    list(APPEND TRACK_NODE_SOURCES
+        src/nodes/track/ocsort_adapter.cpp
+        src/nodes/track/tracker_node.cpp
+        3rd_party/tracker/OCSort/OCSort.cpp
+        3rd_party/tracker/OCSort/KalmanBoxTracker.cpp
+        3rd_party/tracker/OCSort/KalmanFilter.cpp
+        3rd_party/tracker/OCSort/Association.cpp
+        3rd_party/tracker/OCSort/Utilities.cpp
+        3rd_party/tracker/OCSort/lapjv.cpp
+    )
 endif()
 
-option(WITH_OPENCV "Build with OpenCV BEV visualization" ON)
+# 属性节点
+if(WITH_ATTRIBUTE)
+    set(ATTRIBUTE_NODE_SOURCES
+        src/nodes/attribute/attribute_node.cpp
+    )
+endif()
+
+# 规划节点
+if(WITH_PLANNER)
+    set(PLANNER_NODE_SOURCES
+        src/nodes/planner/potential_field_planner.cpp
+        src/nodes/planner/astar_planner.cpp
+        src/nodes/output/trajectory_visualizer_node.cpp
+        src/nodes/control/pid_controller.cpp
+    )
+endif()
+
+add_library(lidar_nodes SHARED
+    ${SOURCE_NODE_SOURCES}
+    ${INFER_NODE_SOURCES}
+    ${OUTPUT_NODE_SOURCES}
+    ${TRACK_NODE_SOURCES}
+    ${ATTRIBUTE_NODE_SOURCES}
+    ${PLANNER_NODE_SOURCES}
+    ${PROJECT_SOURCE_DIR}/3rd_party/log_mgr/log_mgr.cpp
+)
+
+target_include_directories(lidar_nodes
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/registry
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/pointpillar
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/second
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/output
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/track
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/attribute
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/planner
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/control
+        ${CMAKE_CURRENT_SOURCE_DIR}/3rd_party/tracker/OCSort
+)
+
+target_link_libraries(lidar_nodes
+    PUBLIC
+        spdlog::spdlog
+        lidar_core
+    PRIVATE
+        libnvinfer.so
+        libnvinfer_plugin.so
+)
+
 if(WITH_OPENCV)
-    find_package(OpenCV REQUIRED)
-    include_directories(${OpenCV_INCLUDE_DIRS})
+    target_link_libraries(lidar_nodes PRIVATE ${OpenCV_LIBS})
+    target_compile_definitions(lidar_nodes PRIVATE WITH_OPENCV)
 endif()
 
-add_library(pipeline SHARED ${PIPELINE_SOURCES})
-target_link_libraries(pipeline lidar_core)
-if(WITH_OPENCV AND OpenCV_FOUND)
-    target_link_libraries(pipeline ${OpenCV_LIBS})
-    target_compile_definitions(pipeline PRIVATE -DWITH_OPENCV)
-endif()
-if(WITH_ROS2)
-    target_link_libraries(pipeline ${rclcpp_TARGETS} visualization_msgs::visualization_msgs)
-    target_compile_definitions(pipeline PRIVATE -DWITH_ROS2)
+if(WITH_TRACK)
+    target_compile_definitions(lidar_nodes PRIVATE WITH_TRACK)
+    target_link_libraries(lidar_nodes PRIVATE Eigen3::Eigen)
 endif()
 
-# ============================================================
-# 3. lidar_app — Main entry
-# ============================================================
-add_executable(lidar_app src/app.cpp)
-target_link_libraries(lidar_app pipeline lidar_core)
-if(WITH_OPENCV AND OpenCV_FOUND)
-    target_link_libraries(lidar_app ${OpenCV_LIBS})
-endif()
+# ------------------------------------------------------------------------------
+# 6. 主程序构建
+# ------------------------------------------------------------------------------
+add_executable(lidar_app example/pointpillar_main.cpp 
+    ${PROJECT_SOURCE_DIR}/3rd_party/log_mgr/log_mgr.cpp)
+
+target_link_libraries(lidar_app
+    PRIVATE
+        lidar_core
+        lidar_nodes
+        libnvinfer.so
+        libnvinfer_plugin.so
+)
+
+set_target_properties(lidar_app PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+# ------------------------------------------------------------------------------
+# 7. 测试执行程序
+# ------------------------------------------------------------------------------
+add_executable(test_second example/test_second_detailed.cpp)
+
+target_include_directories(test_second
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/pointpillar
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/second
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(test_second
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        -lcudart
+        libnvinfer.so
+        libnvinfer_plugin.so
+)
+
+# ------------------------------------------------------------------------------
+# 8. 输出构建摘要
+# ------------------------------------------------------------------------------
+message(STATUS "")
+message(STATUS "=== lidar_detection_pipeline Configuration Summary ===")
+message(STATUS "  Build type:           ${CMAKE_BUILD_TYPE}")
+message(STATUS "  C++ Standard:         ${CMAKE_CXX_STANDARD}")
+message(STATUS "  CUDA Compiler:        ${CMAKE_CUDA_COMPILER}")
+message(STATUS "  CUDA Architectures:   ${CMAKE_CUDA_ARCHITECTURES}")
+message(STATUS "  ROS2 support:         ${WITH_ROS2}")
+message(STATUS "  OpenCV support:       ${WITH_OPENCV}")
+message(STATUS "  Tracking support:     ${WITH_TRACK}")
+message(STATUS "  Planner support:      ${WITH_PLANNER}")
+message(STATUS "  Install prefix:       ${CMAKE_INSTALL_PREFIX}")
+message(STATUS "=====================================================")
