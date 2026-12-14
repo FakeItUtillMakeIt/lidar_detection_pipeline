@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 #include <cstdint>
+#include <string>
 
 namespace lidar_core {
 namespace core {

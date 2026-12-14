@@ -21,13 +21,13 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-sys.path.insert(0, '/home/sevnce/lj/project/OpenPCDet/tools')
+sys.path.insert(0, '/home/sevnce/project/OpenPCDet/tools')
 
 NUM_VOXELS = 40000
 MAX_POINTS_PER_VOXEL = 32
 NUM_FEATURES = 10
 
-OUTPUT_DIR = '/home/sevnce/lj/project/lidar_detection_pipeline/model/pointpillar'
+OUTPUT_DIR = '/home/sevnce/project/lidar_detection_pipeline/model/pointpillar'
 
 
 def build_model(config_path, checkpoint_path, device='cuda'):
@@ -105,7 +105,7 @@ class PointPillarExport(nn.Module):
 
 def export():
     config_path = 'cfgs/kitti_models/pointpillar.yaml'
-    ckpt_path = '/home/sevnce/lj/project/OpenPCDet/ckpt/pointpillar_7728.pth'
+    ckpt_path = '/home/sevnce/project/OpenPCDet/ckpt/pointpillar_7728.pth'
     onnx_path = os.path.join(OUTPUT_DIR, 'pointpillar_7728.onnx')
     engine_path = os.path.join(OUTPUT_DIR, 'pointpillar_7728.engine')
     plan_path = os.path.join(OUTPUT_DIR, 'pointpillar_7728.plan')
