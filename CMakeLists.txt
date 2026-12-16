@@ -130,6 +130,34 @@ target_link_libraries(lidar_core
 )
 
 # ------------------------------------------------------------------------------
+# 4.1 SSC-RS 推理组件库
+# ------------------------------------------------------------------------------
+add_library(lidar_sscrs STATIC
+    src/nodes/infer/sscrs/weights.cpp
+)
+
+set_target_properties(lidar_sscrs PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+target_include_directories(lidar_sscrs
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/sscrs
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+)
+
+target_link_libraries(lidar_sscrs
+    PUBLIC
+        -lcudart
+)
+
+# ------------------------------------------------------------------------------
 # 5. 节点库构建
 # ------------------------------------------------------------------------------
 
@@ -233,6 +261,7 @@ target_link_libraries(lidar_nodes
         spdlog::spdlog
         lidar_core
     PRIVATE
+        lidar_sscrs
         libnvinfer.so
         libnvinfer_plugin.so
 )
@@ -316,6 +345,28 @@ set_target_properties(test_occupancy_packet PROPERTIES
 )
 
 add_test(NAME occupancy_packet COMMAND test_occupancy_packet)
+
+add_executable(test_weights tests/sscrs/test_weights.cpp)
+
+target_include_directories(test_weights
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_weights
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_weights PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME weights COMMAND test_weights)
 
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要
