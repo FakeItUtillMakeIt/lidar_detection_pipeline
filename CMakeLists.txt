@@ -17,6 +17,8 @@ project(lidar_detection_pipeline
     LANGUAGES CXX CUDA
 )
 
+enable_testing()
+
 # ------------------------------------------------------------------------------
 # 1. 选项配置
 # ------------------------------------------------------------------------------
@@ -78,6 +80,7 @@ if(NOT spdlog_FOUND)
     FetchContent_MakeAvailable(spdlog)
 endif()
 find_package(spdlog REQUIRED)
+find_package(GTest REQUIRED)
 
 # ------------------------------------------------------------------------------
 # 3. 依赖管理
@@ -289,6 +292,30 @@ target_link_libraries(test_second
         libnvinfer.so
         libnvinfer_plugin.so
 )
+
+# ------------------------------------------------------------------------------
+# 7.1 SSC-RS 单元测试
+# ------------------------------------------------------------------------------
+add_executable(test_occupancy_packet tests/sscrs/test_occupancy_packet.cpp)
+
+target_include_directories(test_occupancy_packet
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_occupancy_packet
+    PRIVATE
+        lidar_core
+        GTest::gtest_main
+)
+
+set_target_properties(test_occupancy_packet PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME occupancy_packet COMMAND test_occupancy_packet)
 
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要

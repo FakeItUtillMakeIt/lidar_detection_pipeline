@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <vector>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -61,6 +62,29 @@ public:
     }
     std::vector<Detection> detections;
     std::vector<PointXYZI> cloud_points;  // 携带点云用于BEV可视化
+};
+
+// SSC-RS 语义占用栅格数据包 (x, y, z C-order)
+class OccupancyPacket : public BasePacket {
+public:
+    static constexpr int kWidth = 256;       // x 方向体素数量
+    static constexpr int kHeight = 256;      // y 方向体素数量
+    static constexpr int kDepth = 32;        // z 方向体素数量
+    static constexpr float kVoxelSize = 0.2f;
+    static constexpr float kOriginX = 0.0f;
+    static constexpr float kOriginY = -25.6f;
+    static constexpr float kOriginZ = -2.0f;
+
+    static size_t index(int x, int y, int z) {
+        return (static_cast<size_t>(x) * kWidth + static_cast<size_t>(y)) * kDepth +
+               static_cast<size_t>(z);
+    }
+
+    std::shared_ptr<BasePacket> clone() const override {
+        return std::make_shared<OccupancyPacket>(*this);
+    }
+
+    std::vector<uint8_t> classes;  // 256*256*32, 值域 0..19
 };
 
 // 规划结果数据包
