@@ -132,35 +132,72 @@ __global__ void scatterMaxRowsKernel(const float* src, const int* idx, int num_s
     atomicMaxFloat(dst + static_cast<size_t>(dst_row) * channels + c, src[i]);
 }
 
-__global__ void scatterMeanAccumKernel(const float* src, const int* idx, int num_src,
-                                       int num_dst, int channels, float* dst, int* counts) {
+struct MeanEntry {
+    int dst;
+    int src;
+};
+
+struct MeanEntryLess {
+    __host__ __device__ bool operator()(const MeanEntry& a, const MeanEntry& b) const {
+        if (a.dst != b.dst) {
+            return a.dst < b.dst;
+        }
+        return a.src < b.src;
+    }
+};
+
+__global__ void packMeanEntriesKernel(const int* idx, int num_src, MeanEntry* entries) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    const long long total = static_cast<long long>(num_src) * channels;
-    if (i >= total) {
+    if (i >= num_src) {
         return;
     }
-    const int row = i / channels;
-    const int c = i - row * channels;
-    const int dst_row = idx[row];
-    if (dst_row < 0 || dst_row >= num_dst) {
-        return;
-    }
-    atomicAdd(dst + static_cast<size_t>(dst_row) * channels + c, src[i]);
-    if (c == 0) {
-        atomicAdd(counts + dst_row, 1);
-    }
+    entries[i] = MeanEntry{idx[i], i};
 }
 
-__global__ void scatterMeanFinalizeKernel(float* dst, const int* counts, int num_dst,
-                                          int channels) {
+// Each thread owns one (dst row, channel) and sums matching rows sequentially in
+// ascending source-row order, making the result bitwise deterministic (unlike
+// atomicAdd accumulation whose order depends on thread scheduling).
+__global__ void scatterMeanSortedKernel(const float* src, const MeanEntry* entries,
+                                        int num_src, int num_dst, int channels,
+                                        float* dst) {
     const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     const size_t total = static_cast<size_t>(num_dst) * channels;
     if (i >= total) {
         return;
     }
     const int row = static_cast<int>(i / channels);
-    const int count = counts[row];
-    dst[i] = (count > 0) ? (dst[i] / static_cast<float>(count)) : 0.0f;
+    const int c = static_cast<int>(i % channels);
+
+    int lo = 0;
+    int hi = num_src;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (entries[mid].dst < row) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    const int start = lo;
+    hi = num_src;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (entries[mid].dst <= row) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    const int end = lo;
+    if (start == end) {
+        dst[i] = 0.0f;
+        return;
+    }
+    float sum = 0.0f;
+    for (int p = start; p < end; ++p) {
+        sum += src[static_cast<size_t>(entries[p].src) * channels + c];
+    }
+    dst[i] = sum / static_cast<float>(end - start);
 }
 
 __global__ void gatherRowsKernel(const float* src, const int* idx, int num_rows,
@@ -261,27 +298,28 @@ void scatterMeanRows(const float* d_src, const int* d_idx, int num_src, int num_
         throw std::invalid_argument("scatterMeanRows: d_dst must not be null");
     }
     const size_t total_dst = static_cast<size_t>(num_dst) * channels;
-    checkCuda(cudaMemsetAsync(d_dst, 0, total_dst * sizeof(float), stream),
-              "scatterMeanRows memset dst");
-
-    DeviceBuffer<int> counts(static_cast<size_t>(num_dst));
-    checkCuda(cudaMemsetAsync(counts.data(), 0, static_cast<size_t>(num_dst) * sizeof(int),
-                              stream),
-              "scatterMeanRows memset counts");
-
-    if (num_src > 0) {
-        if (d_src == nullptr || d_idx == nullptr) {
-            throw std::invalid_argument("scatterMeanRows: src/idx must not be null");
-        }
-        const size_t total_src = static_cast<size_t>(num_src) * channels;
-        scatterMeanAccumKernel<<<gridFor(total_src), kBlockSize, 0, stream>>>(
-            d_src, d_idx, num_src, num_dst, channels, d_dst, counts.data());
-        checkCuda(cudaGetLastError(), "scatterMeanRows accum launch");
+    if (num_src <= 0) {
+        checkCuda(cudaMemsetAsync(d_dst, 0, total_dst * sizeof(float), stream),
+                  "scatterMeanRows memset dst");
+        return;
+    }
+    if (d_src == nullptr || d_idx == nullptr) {
+        throw std::invalid_argument("scatterMeanRows: src/idx must not be null");
     }
 
-    scatterMeanFinalizeKernel<<<gridFor(total_dst), kBlockSize, 0, stream>>>(
-        d_dst, counts.data(), num_dst, channels);
-    checkCuda(cudaGetLastError(), "scatterMeanRows finalize launch");
+    DeviceBuffer<MeanEntry> entries(static_cast<size_t>(num_src));
+    packMeanEntriesKernel<<<gridFor(num_src), kBlockSize, 0, stream>>>(
+        d_idx, num_src, entries.data());
+    checkCuda(cudaGetLastError(), "scatterMeanRows pack launch");
+
+    thrust::device_ptr<MeanEntry> entries_begin(entries.data());
+    thrust::sort(thrust::cuda::par.on(stream), entries_begin, entries_begin + num_src,
+                 MeanEntryLess());
+    checkCuda(cudaGetLastError(), "scatterMeanRows sort");
+
+    scatterMeanSortedKernel<<<gridFor(total_dst), kBlockSize, 0, stream>>>(
+        d_src, entries.data(), num_src, num_dst, channels, d_dst);
+    checkCuda(cudaGetLastError(), "scatterMeanRows reduce launch");
 }
 
 void gatherRows(const float* d_src, const int* d_idx, int num_rows, int channels,

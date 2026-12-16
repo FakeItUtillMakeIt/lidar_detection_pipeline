@@ -139,6 +139,8 @@ add_library(lidar_sscrs STATIC
     src/nodes/infer/sscrs/sparse_conv.cu
     src/nodes/infer/sscrs/semantic_branch.cpp
     src/nodes/infer/sscrs/semantic_branch.cu
+    src/nodes/infer/sscrs/sscrs_engine.cpp
+    src/nodes/infer/sscrs/sscrs_engine_kernels.cu
 )
 
 set_target_properties(lidar_sscrs PROPERTIES
@@ -489,6 +491,37 @@ set_target_properties(test_dense_engine PROPERTIES
 )
 
 add_test(NAME dense_engine COMMAND test_dense_engine)
+
+add_executable(test_sscrs_engine
+    tests/sscrs/test_sscrs_engine.cpp
+    src/nodes/infer/common/tensorrt.cpp
+)
+
+target_include_directories(test_sscrs_engine
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(test_sscrs_engine
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        nlohmann_json::nlohmann_json
+        -lcudart
+        libnvinfer.so
+)
+
+set_target_properties(test_sscrs_engine PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME sscrs_engine COMMAND test_sscrs_engine)
 
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要
