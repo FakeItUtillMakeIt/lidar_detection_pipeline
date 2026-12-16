@@ -181,6 +181,7 @@ set(SOURCE_NODE_SOURCES
 set(INFER_NODE_SOURCES
     src/nodes/infer/pointpillar/engine.cpp
     src/nodes/infer/detection_infer_node.cpp
+    src/nodes/infer/occupancy_infer_node.cpp
     src/nodes/infer/common/tensorrt.cpp
     src/nodes/infer/pointpillar/detector.cpp
     src/nodes/infer/pointpillar/pointpillar-scatter.cpp
@@ -522,6 +523,33 @@ set_target_properties(test_sscrs_engine PROPERTIES
 )
 
 add_test(NAME sscrs_engine COMMAND test_sscrs_engine)
+
+add_executable(test_occupancy_infer_node tests/sscrs/test_occupancy_infer_node.cpp)
+
+target_include_directories(test_occupancy_infer_node
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(test_occupancy_infer_node
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+)
+
+set_target_properties(test_occupancy_infer_node PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME occupancy_infer_node COMMAND test_occupancy_infer_node)
 
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要
