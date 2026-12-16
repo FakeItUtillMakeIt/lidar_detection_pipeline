@@ -582,6 +582,38 @@ if(WITH_OPENCV)
 endif()
 
 # ------------------------------------------------------------------------------
+# 7.2 SSC-RS 性能基准
+# ------------------------------------------------------------------------------
+add_executable(sscrs_benchmark
+    tools/benchmark_sscrs.cpp
+    src/nodes/infer/common/tensorrt.cpp
+)
+
+target_include_directories(sscrs_benchmark
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(sscrs_benchmark
+    PRIVATE
+        lidar_sscrs
+        -lcudart
+        libnvinfer.so
+)
+
+set_target_properties(sscrs_benchmark PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+# ------------------------------------------------------------------------------
 # 8. 输出构建摘要
 # ------------------------------------------------------------------------------
 message(STATUS "")
