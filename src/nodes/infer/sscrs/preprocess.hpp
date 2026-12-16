@@ -16,6 +16,9 @@ namespace core = ::lidar_core::core;
 struct PreprocessOutput {
     DeviceBuffer<float> occupancy;  // 256*256*32, x,y,z C-order (index=(x*256+y)*32+z), 0/1
     SparseFeaturesGpu vfe;          // channels=32, coords lexicographically sorted (x,y,z)
+    int num_filtered = 0;
+    DeviceBuffer<int> full_coord;      // size num_filtered: point -> vfe row (sorted coord_ind)
+    DeviceBuffer<int> scale_bxyz[3];   // scales 2,4,8: size num_filtered*4, columns [b,x,y,z]
 };
 
 // Host point cloud in -> GPU filtering/voxelization + multi-scale VFE preprocessing.

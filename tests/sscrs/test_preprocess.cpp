@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include <algorithm>
+
 #include "fixture_io.hpp"
 #include "lidar_core/core/packet.h"
 #include "nodes/infer/sscrs/preprocess.hpp"
@@ -53,6 +55,34 @@ std::vector<float> copyOccupancy(const sscrs::PreprocessOutput& out) {
         out.occupancy.copyToHost(host.data(), host.size());
     }
     return host;
+}
+
+std::vector<int32_t> copyInts(const sscrs::DeviceBuffer<int>& buffer) {
+    std::vector<int32_t> host(buffer.size(), 0);
+    if (!host.empty()) {
+        buffer.copyToHost(host.data(), host.size());
+    }
+    return host;
+}
+
+void expectExactInts(const std::vector<int32_t>& got,
+                     const std::vector<int32_t>& expected, const std::string& label) {
+    EXPECT_EQ(got.size(), expected.size()) << label << " size";
+    const size_t n = std::min(got.size(), expected.size());
+    size_t mismatches = 0;
+    size_t first = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (got[i] != expected[i]) {
+            if (mismatches == 0) {
+                first = i;
+            }
+            ++mismatches;
+        }
+    }
+    EXPECT_EQ(mismatches, 0u)
+        << label << " first mismatch at " << first << " (got "
+        << (n == 0 ? -1 : got[first]) << ", expected "
+        << (n == 0 ? -1 : expected[first]) << ")";
 }
 
 void checkFrameParity(const std::string& frame, bool requireBoundaryPoint) {
@@ -134,6 +164,48 @@ void checkFrameParity(const std::string& frame, bool requireBoundaryPoint) {
     out.vfe.features.copyToHost(features_host.data(), features_host.size());
     const float max_diff = maxAbsDiff(features_host, features_ref);
     EXPECT_LE(max_diff, 1e-4f) << "frame " << frame << " vfe_features maxAbsDiff " << max_diff;
+
+    const size_t num_points = points.size();
+    EXPECT_EQ(out.num_filtered, static_cast<int>(num_points));
+
+    const std::vector<int32_t> full_ref =
+        readIntBin(fixturePath(frame + "/full_coord.bin"));
+    ASSERT_EQ(full_ref.size(), num_points);
+    ASSERT_EQ(out.full_coord.size(), full_ref.size());
+    const std::vector<int32_t> full_host = copyInts(out.full_coord);
+    expectExactInts(full_host, full_ref, "frame " + frame + " full_coord");
+
+    size_t full_out_of_range = 0;
+    std::vector<uint8_t> covered(static_cast<size_t>(num_voxels_ref), 0u);
+    for (int32_t value : full_host) {
+        if (value < 0 || value >= num_voxels_ref) {
+            ++full_out_of_range;
+        } else {
+            covered[static_cast<size_t>(value)] = 1u;
+        }
+    }
+    EXPECT_EQ(full_out_of_range, 0u)
+        << "frame " << frame << " full_coord has values outside [0,num_voxels)";
+    size_t covered_count = 0;
+    for (uint8_t flag : covered) {
+        covered_count += flag;
+    }
+    EXPECT_EQ(covered_count, static_cast<size_t>(num_voxels_ref))
+        << "frame " << frame << " full_coord does not cover every vfe_coords row";
+
+    const char* scale_files[3] = {
+        "scale_bxyz_2.bin",
+        "scale_bxyz_4.bin",
+        "scale_bxyz_8.bin",
+    };
+    for (int i = 0; i < 3; ++i) {
+        const std::vector<int32_t> scale_ref =
+            readIntBin(fixturePath(frame + "/" + scale_files[i]));
+        ASSERT_EQ(scale_ref.size(), num_points * 4u);
+        ASSERT_EQ(out.scale_bxyz[i].size(), scale_ref.size());
+        const std::vector<int32_t> scale_host = copyInts(out.scale_bxyz[i]);
+        expectExactInts(scale_host, scale_ref, "frame " + frame + " " + scale_files[i]);
+    }
 }
 
 void checkEmptyOutput(const sscrs::PreprocessOutput& out) {
@@ -141,6 +213,11 @@ void checkEmptyOutput(const sscrs::PreprocessOutput& out) {
     EXPECT_EQ(out.vfe.num_voxels, 0);
     EXPECT_EQ(out.vfe.features.size(), 0u);
     EXPECT_EQ(out.vfe.coords.size(), 0u);
+    EXPECT_EQ(out.num_filtered, 0);
+    EXPECT_EQ(out.full_coord.size(), 0u);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(out.scale_bxyz[i].size(), 0u);
+    }
     ASSERT_EQ(out.occupancy.size(), kOccupancyNumel);
     const std::vector<float> occ_host = copyOccupancy(out);
     size_t nonzero = 0;
@@ -225,6 +302,14 @@ TEST(Preprocess, HandlesEmptyOutOfRangeAndNaN) {
 
         EXPECT_EQ(out.vfe.channels, 32);
         EXPECT_EQ(out.vfe.num_voxels, 3);
+        EXPECT_EQ(out.num_filtered, 3);
+        EXPECT_EQ(out.full_coord.size(), 3u);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_EQ(out.scale_bxyz[i].size(), 12u);
+        }
+        const std::vector<int32_t> full_host = copyInts(out.full_coord);
+        const std::vector<int32_t> expected_full = {0, 1, 2};
+        expectExactInts(full_host, expected_full, "mixed-filter full_coord");
         ASSERT_EQ(out.vfe.coords.size(), 9u);
         std::vector<int32_t> coords_host(9, -1);
         out.vfe.coords.copyToHost(coords_host.data(), coords_host.size());

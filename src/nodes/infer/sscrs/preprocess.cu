@@ -222,6 +222,22 @@ __global__ void quantizeCoordsKernel(const float* points, int num_points, float 
     }
 }
 
+// Builds upstream info[scale]['bxyz_indx'] as int32 [num_points, 4] columns
+// [b, x, y, z] for batch 0, using sizes // scale passed as float sizes.
+__global__ void buildScaleBxyzKernel(const float* points, int num_points,
+                                     float size_x, float size_y, float size_z,
+                                     int* bxyz) {
+    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < num_points;
+         i += blockDim.x * gridDim.x) {
+        const float* p = points + static_cast<size_t>(i) * 4;
+        int* out = bxyz + static_cast<size_t>(i) * 4;
+        out[0] = 0;
+        out[1] = quantizeTrunc(p[0], 0, size_x);
+        out[2] = quantizeTrunc(p[1], 1, size_y);
+        out[3] = quantizeTrunc(p[2], 2, size_z);
+    }
+}
+
 __global__ void packXyzKernel(const float* points, int num_points, float* xyz) {
     for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < num_points;
          i += blockDim.x * gridDim.x) {
@@ -557,12 +573,19 @@ bool preprocessPointCloud(const core::PointXYZI* points, int num_points,
                           const WeightStore& weights, PreprocessOutput& out,
                           cudaStream_t stream) {
     try {
+        out.num_filtered = 0;
+        out.full_coord.resize(0);
+        for (int i = 0; i < 3; ++i) {
+            out.scale_bxyz[i].resize(0);
+        }
         out.occupancy.resize(kOccNumel);
         checkCuda(cudaMemsetAsync(out.occupancy.data(), 0, kOccNumel * sizeof(float),
                                   stream),
                   "zero occupancy");
         out.vfe.channels = kVfeChannels;
         out.vfe.num_voxels = 0;
+        out.vfe.features.resize(0);
+        out.vfe.coords.resize(0);
 
         if (num_points <= 0) {
             out.vfe.features.resize(0);
@@ -617,6 +640,22 @@ bool preprocessPointCloud(const core::PointXYZI* points, int num_points,
             d_filtered.data(), m, out.occupancy.data());
         checkCuda(cudaGetLastError(), "markOccupancyKernel launch");
 
+        // Upstream info[scale]['bxyz_indx'] for output scales 2/4/8:
+        // sizes // scale = [128,128,16], [64,64,8], [32,32,4].
+        const unsigned int aux_blocks = gridFor(static_cast<size_t>(m));
+        for (int i = 0; i < 3; ++i) {
+            out.scale_bxyz[i].resize(static_cast<size_t>(m) * 4);
+        }
+        buildScaleBxyzKernel<<<aux_blocks, kBlockSize, 0, stream>>>(
+            d_filtered.data(), m, 128.0f, 128.0f, 16.0f, out.scale_bxyz[0].data());
+        checkCuda(cudaGetLastError(), "buildScaleBxyzKernel scale2 launch");
+        buildScaleBxyzKernel<<<aux_blocks, kBlockSize, 0, stream>>>(
+            d_filtered.data(), m, 64.0f, 64.0f, 8.0f, out.scale_bxyz[1].data());
+        checkCuda(cudaGetLastError(), "buildScaleBxyzKernel scale4 launch");
+        buildScaleBxyzKernel<<<aux_blocks, kBlockSize, 0, stream>>>(
+            d_filtered.data(), m, 32.0f, 32.0f, 4.0f, out.scale_bxyz[2].data());
+        checkCuda(cudaGetLastError(), "buildScaleBxyzKernel scale8 launch");
+
         // Scale 0.5 uses sizes // 0.5 = [512, 512, 64]; scale 1 uses [256, 256, 32].
         ScaleResult scale05 =
             computeScaleFeatures(d_filtered.data(), m, 512.0f, 512.0f, 64.0f,
@@ -624,6 +663,13 @@ bool preprocessPointCloud(const core::PointXYZI* points, int num_points,
         ScaleResult scale1 =
             computeScaleFeatures(d_filtered.data(), m, 256.0f, 256.0f, 32.0f,
                                  w.scale1, stream);
+        // scale1.inverse maps each filtered point to its lexicographically
+        // sorted unique scale-1 coord row, identical to upstream full_coord.
+        out.full_coord.resize(static_cast<size_t>(m));
+        checkCuda(cudaMemcpyAsync(out.full_coord.data(), scale1.inverse.data(),
+                                  static_cast<size_t>(m) * sizeof(int),
+                                  cudaMemcpyDeviceToDevice, stream),
+                  "copy full_coord");
 
         DeviceBuffer<float> d_agg(static_cast<size_t>(m) * 32);
         const unsigned int agg_blocks = cappedBlocks(m);
@@ -645,11 +691,20 @@ bool preprocessPointCloud(const core::PointXYZI* points, int num_points,
                   "copy final coords");
         out.vfe.num_voxels = num_voxels;
         out.vfe.channels = kVfeChannels;
+        out.num_filtered = m;
 
         checkCuda(cudaStreamSynchronize(stream), "sync final output");
         checkCuda(cudaGetLastError(), "preprocess final error");
         return true;
     } catch (const std::exception& e) {
+        out.num_filtered = 0;
+        out.full_coord.resize(0);
+        for (int i = 0; i < 3; ++i) {
+            out.scale_bxyz[i].resize(0);
+        }
+        out.vfe.num_voxels = 0;
+        out.vfe.features.resize(0);
+        out.vfe.coords.resize(0);
         std::fprintf(stderr, "[preprocessPointCloud] %s\n", e.what());
         return false;
     }
