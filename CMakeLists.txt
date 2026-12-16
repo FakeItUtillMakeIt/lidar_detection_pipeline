@@ -134,6 +134,7 @@ target_link_libraries(lidar_core
 # ------------------------------------------------------------------------------
 add_library(lidar_sscrs STATIC
     src/nodes/infer/sscrs/weights.cpp
+    src/nodes/infer/sscrs/sparse_ops.cu
 )
 
 set_target_properties(lidar_sscrs PROPERTIES
@@ -367,6 +368,28 @@ set_target_properties(test_weights PROPERTIES
 )
 
 add_test(NAME weights COMMAND test_weights)
+
+add_executable(test_sparse_ops tests/sscrs/test_sparse_ops.cpp)
+
+target_include_directories(test_sparse_ops
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_sparse_ops
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_sparse_ops PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME sparse_ops COMMAND test_sparse_ops)
 
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要
