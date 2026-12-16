@@ -200,6 +200,7 @@ set(OUTPUT_NODE_SOURCES
     src/nodes/output/file_writer.cpp
     src/nodes/output/file_output_node.cpp
     src/nodes/output/bev_visualizer_node.cpp
+    src/nodes/output/occupancy_visualizer_node.cpp
 )
 
 # 跟踪节点
@@ -550,6 +551,35 @@ set_target_properties(test_occupancy_infer_node PROPERTIES
 )
 
 add_test(NAME occupancy_infer_node COMMAND test_occupancy_infer_node)
+
+if(WITH_OPENCV)
+    add_executable(test_occupancy_visualizer tests/sscrs/test_occupancy_visualizer.cpp)
+
+    target_include_directories(test_occupancy_visualizer
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/output
+    )
+
+    target_compile_definitions(test_occupancy_visualizer PRIVATE WITH_OPENCV)
+
+    target_link_libraries(test_occupancy_visualizer
+        PRIVATE
+            lidar_nodes
+            lidar_core
+            GTest::gtest_main
+            ${OpenCV_LIBS}
+    )
+
+    set_target_properties(test_occupancy_visualizer PROPERTIES
+        LINKER_LANGUAGE CXX
+        CUDA_SEPARABLE_COMPILATION OFF
+        CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+    )
+
+    add_test(NAME occupancy_visualizer COMMAND test_occupancy_visualizer)
+endif()
 
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要
