@@ -97,8 +97,12 @@ bool SscRsEngine::validateEngineBindings() {
 
     std::vector<bool> seen(static_cast<size_t>(num_bindings), false);
     for (const BindingSpec& spec : specs) {
-        const int idx = engine_->index(spec.name);
-        if (idx < 0 || idx >= num_bindings) {
+        const int idx = engine_->findIndex(spec.name);
+        if (idx < 0) {
+            logError(std::string("Missing binding: ") + spec.name);
+            return false;
+        }
+        if (idx >= num_bindings) {
             logError(std::string("invalid binding index for ") + spec.name + ": " +
                      std::to_string(idx));
             return false;

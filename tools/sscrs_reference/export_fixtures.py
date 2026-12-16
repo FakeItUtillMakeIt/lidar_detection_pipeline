@@ -183,7 +183,7 @@ def export_frame(model, cfg, dataset, frame_index, frame):
         else:
             example[key] = value.unsqueeze(0).to(device)
     occupancy_example = (
-        torch.from_numpy(occ.astype(np.float32)).unsqueeze(0).to(device) * 255.0
+        torch.from_numpy(occ.astype(np.float32)).unsqueeze(0).to(device)
     )
     example["occupancy"] = occupancy_example
 
@@ -337,12 +337,12 @@ def export_frame(model, cfg, dataset, frame_index, frame):
 
     occupancy_input = captured["occupancy_input"]
     expected_occ_input = np.ascontiguousarray(
-        np.transpose((occ.astype(np.float32) * 255.0)[None, None, :, :, :], (0, 1, 4, 3, 2))
+        np.transpose(occ.astype(np.float32)[None, None, :, :, :], (0, 1, 4, 3, 2))
     )
     if occupancy_input.shape != (1, 1, 32, 256, 256):
         raise RuntimeError(f"unexpected occupancy_input shape {occupancy_input.shape}")
     if not np.array_equal(occupancy_input, expected_occ_input):
-        raise RuntimeError("occupancy_input does not match permuted 0/255 occupancy")
+        raise RuntimeError("occupancy_input does not match permuted 0/1 occupancy")
 
     logits = scores["pred_semantic_1_1"]
     if tuple(logits.shape) != (1, 20, 256, 256, 32):

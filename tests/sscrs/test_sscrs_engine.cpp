@@ -4,8 +4,10 @@
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -13,6 +15,7 @@
 
 #include "fixture_io.hpp"
 #include "lidar_core/core/packet.h"
+#include "nodes/infer/common/tensorrt.hpp"
 #include "nodes/infer/sscrs/sscrs_engine.hpp"
 
 namespace {
@@ -110,6 +113,21 @@ sscrs::SscRsConfig validConfig() {
     return config;
 }
 
+std::string pointpillarsEnginePath() {
+    const std::string candidates[] = {
+        assetPath("../../model/pointpillar/pointpillar_7728.engine"),
+        "../model/pointpillar/pointpillar_7728.engine",
+        "model/pointpillar/pointpillar_7728.engine",
+    };
+    for (const std::string& path : candidates) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(path, ec)) {
+            return path;
+        }
+    }
+    return "";
+}
+
 }  // namespace
 
 TEST(SscRsEngine, MatchesGoldenFrames) {
@@ -165,9 +183,32 @@ TEST(SscRsEngine, MatchesGoldenFrames) {
         EXPECT_EQ(miou.invalid_pred, 0u) << frame;
         EXPECT_EQ(miou.invalid_target, 0u) << frame;
         EXPECT_TRUE(std::isfinite(miou.miou)) << frame;
-        EXPECT_GE(miou.miou, reference_miou - 0.2) << frame;
+        EXPECT_GE(miou.miou, reference_miou - 0.002) << frame;
     }
 
+    engine.shutdown();
+}
+
+TEST(SscRsEngine, FindIndexReturnsNegativeForMissingBinding) {
+    const std::string engine_path = assetPath("export/dense_head.engine");
+    std::shared_ptr<TensorRT::Engine> engine = TensorRT::load(engine_path);
+    ASSERT_NE(engine, nullptr) << "Failed to load engine: " << engine_path;
+    EXPECT_GE(engine->findIndex("occupancy"), 0);
+    EXPECT_GE(engine->findIndex("logits"), 0);
+    EXPECT_EQ(engine->findIndex("__missing_binding__"), -1);
+}
+
+TEST(SscRsEngine, MismatchedEngineBindingsFailInitCleanly) {
+    const std::string mismatch_engine = pointpillarsEnginePath();
+    ASSERT_FALSE(mismatch_engine.empty())
+        << "PointPillars engine not found for binding mismatch test";
+
+    sscrs::SscRsConfig config = validConfig();
+    config.dense_engine_path = mismatch_engine;
+    sscrs::SscRsEngine engine(config);
+    EXPECT_FALSE(engine.init());
+    OccupancyPacket out;
+    EXPECT_FALSE(engine.infer(nullptr, 0, 0, 0, out));
     engine.shutdown();
 }
 

@@ -35,6 +35,7 @@ enum class DType : int { FLOAT = 0, HALF = 1, INT8 = 2, INT32 = 3, BOOL = 4, UIN
 class Engine {
  public:
   virtual bool forward(const std::vector<const void *> &bindings, void *stream = nullptr, void *input_consum_event = nullptr) = 0;
+  virtual int findIndex(const std::string &name) = 0;
   virtual int index(const std::string &name) = 0;
   virtual std::vector<int> run_dims(const std::string &name) = 0;
   virtual std::vector<int> run_dims(int ibinding) = 0;

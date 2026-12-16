@@ -187,10 +187,16 @@ class EngineImplement : public Engine {
     }
   }
 
-  virtual int index(const std::string &name) override {
+  virtual int findIndex(const std::string &name) override {
     auto iter = binding_name_to_index_.find(name);
-    Assertf(iter != binding_name_to_index_.end(), "Can not found the binding name: %s", name.c_str());
+    if (iter == binding_name_to_index_.end()) return -1;
     return iter->second;
+  }
+
+  virtual int index(const std::string &name) override {
+    const int idx = findIndex(name);
+    Assertf(idx >= 0, "Can not found the binding name: %s", name.c_str());
+    return idx;
   }
 
   virtual bool forward(const std::vector<const void *> &bindings, void *stream, void *input_consum_event) override {

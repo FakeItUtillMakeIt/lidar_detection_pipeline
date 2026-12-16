@@ -37,7 +37,7 @@
 
 - G1：在 `feat/ssc-rs-trt` 上实现纯 C++/CUDA + TensorRT 的 `occupancy_infer` 节点，运行时**不依赖 Python 进程/服务**。
 - G2：输入复用现有 `PointCloudPacket`（N×4 float32：x, y, z, intensity）；输出新增 `OccupancyPacket`，尺寸 `256×256×32`（x,y,z），类别栅格索引 `(x*256 + y)*32 + z`，值 0..19（0=empty，1..19 对应上游 `learning_map_inv` 顺序的 SemanticKITTI 语义类）。
-- G3：数值一致性以 SSC-RS 官方 PyTorch 实现 + `weights_epoch_035.pth` 为基准：固定 3 帧上最终 argmax 逐体素一致率 ≥ 99%，mIoU 相对下降 ≤ 0.2。mIoU 协议与上游 `utils/metrics.py` 一致（target!=255 掩码，20 类混淆矩阵，语义 mIoU 取类 1..19 平均，分母 +1e-15）。
+- G3：数值一致性以 SSC-RS 官方 PyTorch 实现 + `weights_epoch_035.pth` 为基准：固定 3 帧上最终 argmax 逐体素一致率 ≥ 99%，mIoU 绝对差 ≤ 0.002（0.2 个百分点，断言 `ours_miou >= reference_miou - 0.002`）。mIoU 协议与上游 `utils/metrics.py` 一致（target!=255 掩码，20 类混淆矩阵，语义 mIoU 取类 1..19 平均，分母 +1e-15）。
 - G4：在 RTX 5060 8GB 上给出分阶段耗时与端到端 FPS 实测；首版目标端到端推理路径 ≥ 10 FPS。
 - G5：新增占用可视化输出（BEV 语义图 PNG），遵循现有 visualizer 落盘行为（`output_dir` 非空即保存，不受 `DISPLAY` 影响）。
 - G6：不破坏现有检测/跟踪/规划链路，现有测试继续通过。
@@ -64,7 +64,7 @@
 - 权重配置（checkpoint `config_dict`）已验证：`MODEL.TYPE=DSC-AFC`、`NCLASS=20`、`SIZES=[256,256,32]`、`GRID_METERS=[0.2,0.2,0.2]`、`LIMS=[[0,51.2],[-25.6,25.6],[-2,4.4]]`。
 - 参考环境适配（已实测）：上游代码基于旧版 spconv 1.1 API 编写；在参考环境使用 `import spconv.pytorch as spconv`（spconv 2.3.8）并按 `permute(4,0,1,2,3)` 将 5D SubMConv3d 权重从 spconv1 布局 `[kD,kH,kW,Cin,Cout]` 转为 spconv2 布局 `[Cout,kD,kH,kW,Cin]` 后，除 36 个训练辅助头外全部权重严格匹配，前向成功。其余数值/网络逻辑不改。
 - 参考环境：复用已准备的隔离 venv（`build/occrwkv_ref/venv`：Python 3.11、torch 2.11.0+cu128、spconv-cu126 2.3.8、torch-scatter 2.1.2+pt211cu128）；新分支资产目录统一为 `build/sscrs_ref/` 与 `build/sscrs_assets/`。
-- 数据：复用已下载的 SemanticKITTI seq 08 帧 `000000`–`000002`（`velodyne/*.bin`、`voxels/*.{bin,label,invalid}` 及多尺度派生文件），位于 `build/occrwkv_assets/SemanticKITTI/dataset/sequences/08`；如缺失可按 SemanticKITTI 官方 zip 提取同帧。上游测试时 `occupancy` 输入来自 `voxels/*.bin` 经 `unpack` + completion remap（值为 0/255）。**注意**：官方 `voxels/*.bin` 与直接对原始点云做栅格化存在细微差异（实测 frame 000000：官方 12866 个占用体素 vs 原始点栅格化 12940，差异主要来自未标注点的过滤）；运行时无标签，无法也不应依赖该过滤。因此部署实现与参考导出一致采用“过滤后点云的原始栅格化占用”（0/1，索引公式与 `PcPreprocessor.quantitize` 相同），参考夹具按同一输入（映射为 0/255）跑 PyTorch 生成 `pred_argmax`/`reference_miou`；mIoU 仍对照官方 `target_labels` 计算。
+- 数据：复用已下载的 SemanticKITTI seq 08 帧 `000000`–`000002`（`velodyne/*.bin`、`voxels/*.{bin,label,invalid}` 及多尺度派生文件），位于 `build/occrwkv_assets/SemanticKITTI/dataset/sequences/08`；如缺失可按 SemanticKITTI 官方 zip 提取同帧。上游测试时 `occupancy` 输入来自 `voxels/*.bin` 经 `unpack()` 为二值 0/1 float32，并由 `DSC.forward` 直接送入 `com_branch`（不做 completion remap，无 ×255 缩放）。**注意**：官方 `voxels/*.bin` 与直接对原始点云做栅格化存在细微差异（实测 frame 000000：官方 12866 个占用体素 vs 原始点栅格化 12940，差异主要来自未标注点的过滤）；运行时无标签，无法也不应依赖该过滤。因此部署实现与参考导出一致采用“过滤后点云的原始栅格化占用”（0/1，索引公式与 `PcPreprocessor.quantitize` 相同），并直接以同一 0/1 输入跑 PyTorch 生成 `pred_argmax`/`reference_miou`；mIoU 仍对照官方 `target_labels` 计算。
 - 目标硬件：RTX 5060 8GB（sm_120），TensorRT 10.8，`/usr/src/tensorrt/bin/trtexec`；系统 nvcc CUDA 12.6 仅支持到 compute_90（sm_120 需 PTX JIT；现有 CMakeCache 的 arch 86 会同时生成 compute_86 PTX，已验证可在 sm_120 JIT 运行）；新 CUDA 源码需确保 PTX 可 JIT。
 - 现有工程模式：节点通过 `REGISTER_NODE` 注册，由 `PipelineManager` 按 type 分发参数；TensorRT 加载可复用 `src/nodes/infer/common/tensorrt.cpp`；构建/测试使用 CMake + GTest；OpenCV 可视化。
 
@@ -108,24 +108,34 @@
 struct PreprocessOutput {
   DeviceBuffer<float> occupancy; // 256*256*32 展平，x,y,z C-order, 值 0/1
   SparseFeaturesGpu vfe;         // channels=32，coords 字典序 (x,y,z)
+  int num_filtered = 0;
+  DeviceBuffer<int> full_coord;      // size num_filtered: point -> vfe row (sorted coord_ind)
+  DeviceBuffer<int> scale_bxyz[3];   // scales 2,4,8: size num_filtered*4, columns [b,x,y,z]
 };
 bool preprocessPointCloud(const core::PointXYZI* points, int num_points,
                           const WeightStore& weights,
                           PreprocessOutput& out, cudaStream_t stream = 0);
 ```
 
-严格对齐上游 `networks/preprocess.py` 与 `datasets/semantic_kitti.py`：过滤非有限/超出 `LIMS` 的点；按 `quantitize` 生成多尺度体素索引；生成二值 occupancy；在 scale 0.5/1.0 上构建 10 维特征并经 `preprocess.multi_scale_top_layers.{5,1}`（Linear + weight_linear + ReLU + scatter_max + concat）、`aggtopmeanproj`/`aggtopproj`/`aggfusion` 聚合输出 32 维目标尺度特征与字典序坐标。`num_points<=0` 返回空输出。
+严格对齐上游 `networks/preprocess.py` 与 `datasets/semantic_kitti.py`：过滤非有限/超出 `LIMS` 的点；按 `quantitize` 生成多尺度体素索引；生成二值 occupancy；在 scale 0.5/1.0 上构建 10 维特征并经 `preprocess.multi_scale_top_layers.{5,1}`（Linear + weight_linear，`activate=False` 无 ReLU + scatter_max + concat）、`aggtopmeanproj`/`aggtopproj`/`aggfusion` 聚合输出 32 维目标尺度特征与字典序坐标。`num_points<=0` 返回空输出。
 
 ### 5.4 原生 SemanticBranch
 
 `src/nodes/infer/sscrs/semantic_branch.{hpp,cpp,cu}` + `sparse_ops.cu` + `sparse_conv.cu`：
 
 ```cpp
+struct SemanticInputs {
+  const SparseFeaturesGpu* vfe = nullptr;
+  const int* d_full_coord = nullptr;  // [num_filtered] point -> vfe row
+  // scales 2,4,8: [num_filtered * 4] int32 raw [b, x, y, z] per point
+  const int* d_scale_bxyz[3] = {nullptr, nullptr, nullptr};
+  int num_points = 0;
+};
 struct SemanticOutputs {
   DeviceBuffer<float> bev_dense;       // [1,32,256,256] contiguous（上游 dsc.py 的 bev_dense）
   DeviceBuffer<float> sem_bev[3];      // [1,64,128,128], [1,128,64,64], [1,256,32,32]
 };
-bool semanticBranchForward(const SparseFeaturesGpu& vfe,
+bool semanticBranchForward(const SemanticInputs& in,
                            const WeightStore& weights,
                            SemanticOutputs& out, cudaStream_t stream = 0);
 ```
@@ -135,7 +145,7 @@ bool semanticBranchForward(const SparseFeaturesGpu& vfe,
 ### 5.5 DenseHead ONNX → TensorRT
 
 - 导出工具 `tools/sscrs_export.py --onnx <out.onnx>` 构建 `DenseHeadWrapper`（复用加载后的 `model.com_branch` 与 `model.bev_model`，`phase='test'`）：
-  - 输入 float32 固定 batch=1：`occupancy` `[1,1,32,256,256]`（z,y,x 布局，值 0/255）、`bev_dense` `[1,32,256,256]`、`sem_bev_0` `[1,64,128,128]`、`sem_bev_1` `[1,128,64,64]`、`sem_bev_2` `[1,256,32,32]`；
+  - 输入 float32 固定 batch=1：`occupancy` `[1,1,32,256,256]`（z,y,x 布局，值 0/1）、`bev_dense` `[1,32,256,256]`、`sem_bev_0` `[1,64,128,128]`、`sem_bev_1` `[1,128,64,64]`、`sem_bev_2` `[1,256,32,32]`；
   - 输出 float32：`logits` `[1,20,256,256,32]`；
   - 节点全部为标准 ONNX 算子（opset 17），无自定义节点；非推理辅助头不参与计算。
 - 构建脚本 `tools/build_sscrs_dense_engine.sh`：`trtexec --onnx=dense_head.onnx --saveEngine=dense_head.engine`（FP32，输入固定形状；不传 `--plugins`）。
@@ -145,8 +155,8 @@ bool semanticBranchForward(const SparseFeaturesGpu& vfe,
 
 - `SscRsEngine` 高层引擎（`src/nodes/infer/sscrs/sscrs_engine.{hpp,cpp}` + argmax kernel）：
   - `SscRsConfig{dense_engine_path, weights_path}`；
-  - `init()`：`WeightStore` 加载、engine 加载、缓冲分配；
-  - `infer(points, num_points, frame_id, timestamp_ns, OccupancyPacket& out, SscRsProfile* profile=nullptr)`：预处理 → `semanticBranchForward` → 将 occupancy（x,y,z 0/1）映射为 DenseHead 的 `[1,1,32,256,256]` z,y,x 布局且值乘 255 → 将 `bev_dense/mss_bev` 填入 DenseHead 输入 → engine 前向 → CUDA argmax 为 uint8（0..19）→ 拷贝到 `OccupancyPacket::classes`（x,y,z C-order）；
+  - `init()`：`WeightStore` 加载、engine 加载、绑定校验（使用 `TensorRT::Engine::findIndex`，缺失绑定记录日志并返回 false，不 abort）、缓冲分配；
+  - `infer(points, num_points, frame_id, timestamp_ns, OccupancyPacket& out, SscRsProfile* profile=nullptr)`：预处理 → `semanticBranchForward` → 将 occupancy（x,y,z 0/1）转换为 DenseHead 的 `[1,1,32,256,256]` z,y,x 布局（值保持 0/1，不做 ×255 缩放）→ 将 `bev_dense/mss_bev` 填入 DenseHead 输入 → engine 前向 → CUDA argmax 为 uint8（0..19）→ 拷贝到 `OccupancyPacket::classes`（x,y,z C-order）；
   - `shutdown()` 释放缓冲。
 - `OccupancyInferNode`（`src/nodes/infer/occupancy_infer_node.{h,cpp}`）：实现 `IInferNode`，注册名 `occupancy_infer`；通过新增的 `IInferNode::setParams(json)` 接收 `weights_path`；`setModelParams` 的 `model_path` 为 engine 路径；`pushData` 接收 `PointCloudPacket`，输出并广播 `OccupancyPacket`；`PipelineManager` 在 infer 分支调用 `setParams`。
 - `OccupancyVisualizerNode`（`src/nodes/output/occupancy_visualizer_node.{h,cpp}`）：注册名 `occupancy_visualizer`，BEV 取每 (x,y) 最高 z 的非空类别着色，输出 512×512 PNG `occupancy_<frame_id:06>.png` 到 `output_dir`；遵循 `setOutputType` 语义（`file`/`window`/`display`/`both`，默认按 `DISPLAY`，但始终写文件）。
@@ -155,7 +165,7 @@ bool semanticBranchForward(const SparseFeaturesGpu& vfe,
 ## 6. 验证策略
 
 1. **参考基准**：参考环境运行适配后的 SSC-RS（spconv2 导入 + 权重转置），固定 3 帧以“原始点云栅格化占用”作为 completion 输入保存 golden 夹具与参考 mIoU（与运行时输入一致）；参考夹具生成与验证脚本。
-2. **逐组件 parity**：稀疏原语、预处理、SubMConv3d、SemanticBranch 输出逐级对比 golden；最终 3 帧 argmax 一致率 ≥ 99%，mIoU 下降 ≤ 0.2。
+2. **逐组件 parity**：稀疏原语、预处理、SubMConv3d、SemanticBranch 输出逐级对比 golden；最终 3 帧 argmax 一致率 ≥ 99%，mIoU 绝对差 ≤ 0.002（0.2 个百分点）。
 3. **集成测试**：`pipeline_sscrs.json` 运行生成 `OccupancyPacket` 并输出 PNG；空点云/越界/NaN 安全；缺失权重/engine 明确失败。
 4. **性能测试**：分阶段计时（preprocess/semantic/dense/argmax），记录 RTX 5060 8GB 端到端 FPS（目标 ≥10）与显存峰值；如未达标分析瓶颈后再优化（可试 FP16 engine 并重新验证 parity）。
 5. **回归**：现有 `tests/verify_visualizer_files.sh` 及检测配置保持通过。
@@ -181,5 +191,5 @@ bool semanticBranchForward(const SparseFeaturesGpu& vfe,
 - 模型：SSC-RS（MIT，纯 LiDAR，预训练权重可下载并已在本机实测前向）。
 - 权重与数据：本地无官方权重，计划下载 Google Drive 权重；接受复用/下载 SemanticKITTI seq 08 三帧子集做验证。
 - 首版独立运行 `pipeline_sscrs.json`，不做同卡并发；规划器消费占用体素作为后续增量。
-- 验收：独立运行；argmax 一致率 ≥99%、mIoU 下降 ≤0.2；RTX 5060 8GB 推理路径 ≥10 FPS（不含可视化 PNG I/O）。
+- 验收：独立运行；argmax 一致率 ≥99%、mIoU 绝对差 ≤0.002（0.2 个百分点）；RTX 5060 8GB 推理路径 ≥10 FPS（不含可视化 PNG I/O）。
 - 编译架构：实际编译前统一 CUDA/nvcc 与目标架构（当前 nvcc 12.6 + PTX JIT 到 sm_120；不沿用失效缓存假设）。

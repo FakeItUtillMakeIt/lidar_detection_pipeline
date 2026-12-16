@@ -461,7 +461,7 @@ def check_frame(checker, frame):
         checker.fail(f"{prefix} target_labels content", f"{type(exc).__name__}: {exc}")
 
     # Dense inputs must exactly mirror the captured upstream tensors where the
-    # layout is unchanged, and occupancy_input must be the permuted 0/255 grid.
+    # layout is unchanged, and occupancy_input must be the permuted 0/1 grid.
     try:
         for src_key, input_key in (
             ("bev_dense", "bev_dense_input"),
@@ -482,8 +482,8 @@ def check_frame(checker, frame):
             len(occ_input) == numel(shapes["occupancy_input"]),
         )
         checker.check(
-            f"{prefix} occupancy_input values in {{0,255}}",
-            all(v == 0.0 or v == 255.0 for v in occ_input),
+            f"{prefix} occupancy_input values in {{0,1}}",
+            all(v == 0.0 or v == 1.0 for v in occ_input),
         )
         checker.check(
             f"{prefix} occupancy_input finite",
@@ -499,7 +499,7 @@ def check_frame(checker, frame):
             layout_ok = True
             for x, y, z in vfe_coords:
                 # [1,1,32,256,256] contiguous C order index: z*256*256 + y*256 + x
-                if occ_input[(z * 256 + y) * 256 + x] != 255.0:
+                if occ_input[(z * 256 + y) * 256 + x] != 1.0:
                     layout_ok = False
                     break
             checker.check(

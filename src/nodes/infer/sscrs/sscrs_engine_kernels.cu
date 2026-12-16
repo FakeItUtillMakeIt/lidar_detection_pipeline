@@ -16,8 +16,8 @@ constexpr size_t kSpatialNumel =
 constexpr int kBlockSize = 256;
 constexpr int kNumClasses = 20;
 
-// occupancy source is x,y,z C-order: (x*256 + y)*32 + z.
-// DenseHead expects [1,1,32,256,256] z,y,x layout scaled by 255.
+// occupancy source is x,y,z C-order: (x*256 + y)*32 + z, values 0/1.
+// DenseHead expects [1,1,32,256,256] z,y,x layout values 0/1.
 __global__ void occupancyToDenseKernel(const float* __restrict__ occupancy_xyz,
                                        float* __restrict__ dense_zyx) {
     const size_t idx =
@@ -32,7 +32,7 @@ __global__ void occupancyToDenseKernel(const float* __restrict__ occupancy_xyz,
     const size_t dense_idx =
         (static_cast<size_t>(z) * kY + static_cast<size_t>(y)) * kX +
         static_cast<size_t>(x);
-    dense_zyx[dense_idx] = occupancy_xyz[idx] * 255.0f;
+    dense_zyx[dense_idx] = occupancy_xyz[idx];
 }
 
 // One thread per spatial voxel. Logits layout: [1,20,256,256,32] contiguous,
