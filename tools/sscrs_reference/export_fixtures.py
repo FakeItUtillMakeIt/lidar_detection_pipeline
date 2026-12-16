@@ -118,6 +118,20 @@ def voxelize_points(points_np, lims, sizes, device):
     return occ
 
 
+def quantize_bxyz(points_t, lims, sizes, scale, device):
+    """Reference per-point [b,x,y,z] quantization matching upstream preprocess."""
+    sizes_t = torch.tensor(sizes, dtype=torch.float32, device=device)
+    idxs = []
+    for axis in range(3):
+        lim_min = float(lims[axis][0])
+        lim_max = float(lims[axis][1])
+        size = sizes_t[axis] // scale
+        idx = (points_t[:, axis] - lim_min) / (lim_max - lim_min) * size.float()
+        idxs.append(idx.type(torch.int64))
+    zeros = torch.zeros_like(idxs[0])
+    return torch.stack([zeros, idxs[0], idxs[1], idxs[2]], dim=-1)
+
+
 def compute_reference_miou(pred_argmax, target_labels):
     evaluator = iouEval(20, [])
     pred = pred_argmax.reshape(-1).astype(np.int64)
@@ -177,13 +191,22 @@ def export_frame(model, cfg, dataset, frame_index, frame):
     bev_projection_calls = []
 
     def preprocess_hook(_module, _inputs, output):
-        vw_feature, coord_ind, _full_coord, _info = output
+        vw_feature, coord_ind, full_coord, info = output
         captured["vfe_features"] = (
             vw_feature.detach().cpu().contiguous().numpy().astype(np.float32, copy=False)
         )
         captured["vfe_coords"] = np.ascontiguousarray(
             coord_ind[:, 1:].detach().cpu().numpy().astype(np.int32, copy=True)
         )
+        captured["full_coord"] = np.ascontiguousarray(
+            full_coord.detach().cpu().numpy().astype(np.int32, copy=True)
+        )
+        captured["scale_bxyz"] = {}
+        for scale in (2, 4, 8):
+            bxyz = info[scale]["bxyz_indx"]
+            captured["scale_bxyz"][scale] = np.ascontiguousarray(
+                bxyz.detach().cpu().numpy().astype(np.int32, copy=True)
+            )
 
     def sem_branch_hook(_module, _inputs, output):
         captured["sem_bev"] = [
@@ -256,6 +279,62 @@ def export_frame(model, cfg, dataset, frame_index, frame):
             f"(vfe={vfe_coords.shape[0]}, occ={occ_coords.shape[0]})"
         )
 
+    full_coord = captured["full_coord"]
+    if full_coord.shape != (num_points,):
+        raise RuntimeError(
+            f"unexpected full_coord shape {full_coord.shape}, expected ({num_points},)"
+        )
+    if num_points > 0 and (
+        int(full_coord.min()) < 0 or int(full_coord.max()) >= vfe_coords.shape[0]
+    ):
+        raise RuntimeError("full_coord values out of vfe_coords range")
+    points_device = points_t.to(device)
+    scale1_bxyz = quantize_bxyz(points_device, lims, sizes, 1, device)
+    scale1_unique, scale1_inverse = torch.unique(
+        scale1_bxyz, return_inverse=True, dim=0
+    )
+    scale1_unique_np = np.ascontiguousarray(
+        scale1_unique.detach().cpu().numpy().astype(np.int32, copy=True)
+    )
+    scale1_inverse_np = np.ascontiguousarray(
+        scale1_inverse.detach().cpu().numpy().astype(np.int32, copy=True)
+    )
+    if not np.array_equal(scale1_unique_np[:, 1:], vfe_coords):
+        raise RuntimeError("recomputed scale-1 unique coords differ from vfe_coords")
+    if not np.array_equal(scale1_inverse_np, full_coord):
+        raise RuntimeError("captured full_coord differs from recomputed scale-1 inverse")
+
+    scale_bxyz = {}
+    for scale in (2, 4, 8):
+        arr = captured["scale_bxyz"][scale]
+        if arr.shape != (num_points, 4):
+            raise RuntimeError(
+                f"unexpected scale_bxyz_{scale} shape {arr.shape}, "
+                f"expected ({num_points}, 4)"
+            )
+        if not np.all(arr[:, 0] == 0):
+            raise RuntimeError(f"scale_bxyz_{scale} batch column is not all zero")
+        expected_limits = (
+            int(sizes[0]) // scale,
+            int(sizes[1]) // scale,
+            int(sizes[2]) // scale,
+        )
+        for axis, limit in enumerate(expected_limits):
+            col = arr[:, axis + 1]
+            if int(col.min()) < 0 or int(col.max()) >= limit:
+                raise RuntimeError(
+                    f"scale_bxyz_{scale} axis {axis} out of range [0,{limit})"
+                )
+        ref_bxyz = quantize_bxyz(points_device, lims, sizes, scale, device)
+        ref_np = np.ascontiguousarray(
+            ref_bxyz.detach().cpu().numpy().astype(np.int32, copy=True)
+        )
+        if not np.array_equal(ref_np, arr):
+            raise RuntimeError(
+                f"captured scale_bxyz_{scale} differs from recomputed quantization"
+            )
+        scale_bxyz[scale] = arr
+
     occupancy_input = captured["occupancy_input"]
     expected_occ_input = np.ascontiguousarray(
         np.transpose((occ.astype(np.float32) * 255.0)[None, None, :, :, :], (0, 1, 4, 3, 2))
@@ -291,6 +370,9 @@ def export_frame(model, cfg, dataset, frame_index, frame):
     save_bin(frame_dir / "occupancy_voxelized.bin", occ, "uint8")
     save_bin(frame_dir / "vfe_features.bin", vfe_features, "float32")
     save_bin(frame_dir / "vfe_coords.bin", vfe_coords, "int32")
+    save_bin(frame_dir / "full_coord.bin", full_coord, "int32")
+    for scale in (2, 4, 8):
+        save_bin(frame_dir / f"scale_bxyz_{scale}.bin", scale_bxyz[scale], "int32")
     save_bin(frame_dir / "bev_dense.bin", bev_dense, "float32")
     for i, arr in enumerate(sem_bev):
         save_bin(frame_dir / f"sem_bev_{i}.bin", arr, "float32")
@@ -318,6 +400,10 @@ def export_frame(model, cfg, dataset, frame_index, frame):
         "sem_bev_0_input": list(sem_bev[0].shape),
         "sem_bev_1_input": list(sem_bev[1].shape),
         "sem_bev_2_input": list(sem_bev[2].shape),
+        "full_coord": list(full_coord.shape),
+        "scale_bxyz_2": list(scale_bxyz[2].shape),
+        "scale_bxyz_4": list(scale_bxyz[4].shape),
+        "scale_bxyz_8": list(scale_bxyz[8].shape),
     }
     dtypes = {
         "points": "float32",
@@ -335,6 +421,10 @@ def export_frame(model, cfg, dataset, frame_index, frame):
         "sem_bev_0_input": "float32",
         "sem_bev_1_input": "float32",
         "sem_bev_2_input": "float32",
+        "full_coord": "int32",
+        "scale_bxyz_2": "int32",
+        "scale_bxyz_4": "int32",
+        "scale_bxyz_8": "int32",
     }
     dense_input_shapes = {
         "occupancy_input": list(occupancy_input.shape),

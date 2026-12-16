@@ -30,6 +30,10 @@ FRAME_FILES = (
     ("occupancy_voxelized", "occupancy_voxelized.bin", "uint8", [256, 256, 32]),
     ("vfe_features", "vfe_features.bin", "float32", None),
     ("vfe_coords", "vfe_coords.bin", "int32", None),
+    ("full_coord", "full_coord.bin", "int32", None),
+    ("scale_bxyz_2", "scale_bxyz_2.bin", "int32", None),
+    ("scale_bxyz_4", "scale_bxyz_4.bin", "int32", None),
+    ("scale_bxyz_8", "scale_bxyz_8.bin", "int32", None),
     ("bev_dense", "bev_dense.bin", "float32", [1, 32, 256, 256]),
     ("sem_bev_0", "sem_bev_0.bin", "float32", [1, 64, 128, 128]),
     ("sem_bev_1", "sem_bev_1.bin", "float32", [1, 128, 64, 64]),
@@ -140,14 +144,17 @@ def load_meta_shapes(meta):
 def check_common_files(checker, directory, meta, specs, prefix):
     """Check existence, expected dtype metadata, shape and byte size."""
     files_ok = True
+    meta_ok = True
     shapes = meta.get("shapes") if isinstance(meta, dict) else None
     dtypes = meta.get("dtypes") if isinstance(meta, dict) else None
     if not isinstance(shapes, dict):
         checker.fail(f"{prefix} meta.json has 'shapes' object")
         shapes = {}
+        meta_ok = False
     if not isinstance(dtypes, dict):
         checker.fail(f"{prefix} meta.json has 'dtypes' object")
         dtypes = {}
+        meta_ok = False
 
     for key, rel, dtype, fixed in specs:
         path = directory / rel
@@ -164,6 +171,7 @@ def check_common_files(checker, directory, meta, specs, prefix):
         shape = shapes.get(key)
         if not is_int_list(shape) or any(d < 0 for d in shape):
             checker.fail(f"{prefix} {rel} meta shape", f"got {shape!r}")
+            meta_ok = False
             continue
         expected_size = numel(shape) * DTYPE_ITEMSIZE[dtype]
         size = path.stat().st_size
@@ -172,7 +180,7 @@ def check_common_files(checker, directory, meta, specs, prefix):
             size == expected_size,
             f"got {size}, expected {expected_size} for shape {shape}",
         )
-    return files_ok
+    return files_ok and meta_ok
 
 
 def check_frame(checker, frame):
@@ -258,6 +266,19 @@ def check_frame(checker, frame):
         and vfe_c_shape[1] == 3,
         f"got {vfe_c_shape}",
     )
+    full_shape = shapes["full_coord"]
+    checker.check(
+        f"{prefix} full_coord shape [N]",
+        full_shape == [num_points],
+        f"got {full_shape}, expected {[num_points]}",
+    )
+    for scale in (2, 4, 8):
+        key = f"scale_bxyz_{scale}"
+        checker.check(
+            f"{prefix} {key} shape [N,4]",
+            shapes[key] == [num_points, 4],
+            f"got {shapes[key]}, expected {[num_points, 4]}",
+        )
 
     dense = meta.get("dense_inputs")
     if dense is not None:
@@ -350,6 +371,58 @@ def check_frame(checker, frame):
             )
     except Exception as exc:  # noqa: BLE001
         checker.fail(f"{prefix} vfe_coords content", f"{type(exc).__name__}: {exc}")
+
+    try:
+        full_arr = read_typed(directory / "full_coord.bin", "int32")
+        full = [int(v) for v in full_arr]
+        checker.check(
+            f"{prefix} full_coord length matches shape",
+            len(full) == numel(shapes["full_coord"]),
+        )
+        checker.check(
+            f"{prefix} full_coord N_filtered == num_points",
+            len(full) == num_points,
+            f"got {len(full)}, num_points={num_points}",
+        )
+        checker.check(
+            f"{prefix} full_coord values in [0,num_voxels)",
+            all(0 <= v < num_voxels for v in full),
+        )
+    except Exception as exc:  # noqa: BLE001
+        checker.fail(f"{prefix} full_coord content", f"{type(exc).__name__}: {exc}")
+
+    for scale in (2, 4, 8):
+        key = f"scale_bxyz_{scale}"
+        try:
+            arr = read_typed(directory / f"{key}.bin", "int32")
+            checker.check(
+                f"{prefix} {key} length matches shape",
+                len(arr) == numel(shapes[key]),
+            )
+            n_rows = len(arr) // 4
+            checker.check(
+                f"{prefix} {key} N_filtered == num_points",
+                n_rows == num_points,
+                f"got {n_rows}, num_points={num_points}",
+            )
+            checker.check(
+                f"{prefix} {key} batch column all zero",
+                all(arr[i * 4] == 0 for i in range(n_rows)),
+            )
+            x_limit, y_limit, z_limit = 256 // scale, 256 // scale, 32 // scale
+            in_range = all(
+                0 <= arr[i * 4 + 1] < x_limit
+                and 0 <= arr[i * 4 + 2] < y_limit
+                and 0 <= arr[i * 4 + 3] < z_limit
+                for i in range(n_rows)
+            )
+            checker.check(
+                f"{prefix} {key} indices in grid bounds",
+                in_range,
+                f"expected x<{x_limit}, y<{y_limit}, z<{z_limit}",
+            )
+        except Exception as exc:  # noqa: BLE001
+            checker.fail(f"{prefix} {key} content", f"{type(exc).__name__}: {exc}")
 
     try:
         vfe_features = read_typed(directory / "vfe_features.bin", "float32")
