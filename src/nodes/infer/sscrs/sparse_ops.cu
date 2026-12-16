@@ -2,6 +2,11 @@
 
 #include <cuda_runtime.h>
 
+#include <thrust/device_ptr.h>
+#include <thrust/execution_policy.h>
+#include <thrust/scan.h>
+#include <thrust/sort.h>
+
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -18,59 +23,77 @@ void checkCuda(cudaError_t err, const char* what) {
     }
 }
 
-__device__ __forceinline__ bool lexLess(const int* a, const int* b) {
-    if (a[0] != b[0]) {
-        return a[0] < b[0];
-    }
-    if (a[1] != b[1]) {
-        return a[1] < b[1];
-    }
-    return a[2] < b[2];
-}
+// One coordinate row plus its original input index. Sorting a single struct array
+// keeps the full 32-bit signed coordinates intact (no packed-key bit overflow) and
+// carries the payload index through the sort.
+struct CoordEntry {
+    int x;
+    int y;
+    int z;
+    int idx;
+};
 
-__device__ __forceinline__ bool lexEqual(const int* a, const int* b) {
-    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
-}
+struct CoordLess {
+    __host__ __device__ bool operator()(const CoordEntry& a, const CoordEntry& b) const {
+        if (a.x != b.x) {
+            return a.x < b.x;
+        }
+        if (a.y != b.y) {
+            return a.y < b.y;
+        }
+        if (a.z != b.z) {
+            return a.z < b.z;
+        }
+        // Stable tie-break by input index (matches previous rank semantics).
+        return a.idx < b.idx;
+    }
+};
 
-__global__ void computeRankKernel(const int* coords, int num, int* sorted_coords,
-                                  int* sorted_idx) {
+__global__ void packCoordsKernel(const int* coords, int num, CoordEntry* entries) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= num) {
         return;
     }
-    const int* ci = coords + static_cast<size_t>(i) * 3;
-    int rank = 0;
-    for (int j = 0; j < num; ++j) {
-        const int* cj = coords + static_cast<size_t>(j) * 3;
-        if (lexLess(cj, ci) || (lexEqual(cj, ci) && j < i)) {
-            ++rank;
-        }
-    }
-    int* dst = sorted_coords + static_cast<size_t>(rank) * 3;
-    dst[0] = ci[0];
-    dst[1] = ci[1];
-    dst[2] = ci[2];
-    sorted_idx[rank] = i;
+    const int* c = coords + static_cast<size_t>(i) * 3;
+    entries[i] = CoordEntry{c[0], c[1], c[2], i};
 }
 
-__global__ void dedupSortedCoordsKernel(const int* sorted_coords, const int* sorted_idx,
-                                        int num, int* unique_coords, int* inverse,
-                                        int* out_num) {
-    int count = 0;
-    for (int p = 0; p < num; ++p) {
-        const int* cur = sorted_coords + static_cast<size_t>(p) * 3;
-        const bool is_new =
-            (p == 0) || !lexEqual(cur, sorted_coords + static_cast<size_t>(p - 1) * 3);
-        if (is_new) {
-            int* dst = unique_coords + static_cast<size_t>(count) * 3;
-            dst[0] = cur[0];
-            dst[1] = cur[1];
-            dst[2] = cur[2];
-            ++count;
-        }
-        inverse[sorted_idx[p]] = count - 1;
+__global__ void markUniqueFlagsKernel(const CoordEntry* sorted, int num, int* flags) {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= num) {
+        return;
     }
-    *out_num = count;
+    bool is_new = (p == 0);
+    if (!is_new) {
+        const CoordEntry& cur = sorted[p];
+        const CoordEntry& prev = sorted[p - 1];
+        is_new = (cur.x != prev.x || cur.y != prev.y || cur.z != prev.z);
+    }
+    flags[p] = is_new ? 1 : 0;
+}
+
+__global__ void compactUniqueCoordsKernel(const CoordEntry* sorted, const int* flags,
+                                          const int* group_ids, int num,
+                                          int* unique_coords, int* inverse,
+                                          int* out_num) {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= num) {
+        return;
+    }
+    const CoordEntry& e = sorted[p];
+    // group_ids[p] is the inclusive prefix sum of new-group flags, so it is
+    // 1-based; subtracting one yields the unique-row index for every duplicate.
+    const int unique_idx = group_ids[p] - 1;
+    if (flags[p]) {
+        int* dst = unique_coords + static_cast<size_t>(unique_idx) * 3;
+        dst[0] = e.x;
+        dst[1] = e.y;
+        dst[2] = e.z;
+    }
+    inverse[e.idx] = unique_idx;
+    if (p == num - 1) {
+        *out_num = group_ids[p];
+    }
 }
 
 __global__ void fillNegInfKernel(float* dst, size_t n) {
@@ -176,17 +199,33 @@ void uniqueCoords(const int* d_coords, int num, int* d_sorted_coords, int* d_out
         throw std::invalid_argument("uniqueCoords: output/input pointers must not be null");
     }
 
-    DeviceBuffer<int> sorted_coords(static_cast<size_t>(num) * 3);
-    DeviceBuffer<int> sorted_idx(static_cast<size_t>(num));
+    DeviceBuffer<CoordEntry> entries(static_cast<size_t>(num));
+    DeviceBuffer<int> flags(static_cast<size_t>(num));
+    DeviceBuffer<int> group_ids(static_cast<size_t>(num));
 
-    computeRankKernel<<<gridFor(num), kBlockSize, 0, stream>>>(
-        d_coords, num, sorted_coords.data(), sorted_idx.data());
-    checkCuda(cudaGetLastError(), "uniqueCoords computeRank launch");
+    const unsigned int grid = gridFor(num);
+    packCoordsKernel<<<grid, kBlockSize, 0, stream>>>(d_coords, num, entries.data());
+    checkCuda(cudaGetLastError(), "uniqueCoords pack launch");
 
-    dedupSortedCoordsKernel<<<1, 1, 0, stream>>>(
-        sorted_coords.data(), sorted_idx.data(), num, d_sorted_coords, d_inverse,
+    thrust::device_ptr<CoordEntry> entries_begin(entries.data());
+    thrust::sort(thrust::cuda::par.on(stream), entries_begin, entries_begin + num,
+                 CoordLess());
+    checkCuda(cudaGetLastError(), "uniqueCoords sort");
+
+    markUniqueFlagsKernel<<<grid, kBlockSize, 0, stream>>>(entries.data(), num,
+                                                           flags.data());
+    checkCuda(cudaGetLastError(), "uniqueCoords mark flags launch");
+
+    thrust::device_ptr<int> flags_begin(flags.data());
+    thrust::device_ptr<int> group_ids_begin(group_ids.data());
+    thrust::inclusive_scan(thrust::cuda::par.on(stream), flags_begin, flags_begin + num,
+                           group_ids_begin);
+    checkCuda(cudaGetLastError(), "uniqueCoords scan");
+
+    compactUniqueCoordsKernel<<<grid, kBlockSize, 0, stream>>>(
+        entries.data(), flags.data(), group_ids.data(), num, d_sorted_coords, d_inverse,
         d_out_num);
-    checkCuda(cudaGetLastError(), "uniqueCoords dedup launch");
+    checkCuda(cudaGetLastError(), "uniqueCoords compact launch");
 }
 
 void scatterMaxRows(const float* d_src, const int* d_idx, int num_src, int num_dst,

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -52,6 +53,124 @@ TEST(SparseOps, UniqueCoordsMatchesReference) {
     d_inverse.copyToHost(host_inverse.data(), host_inverse.size());
     EXPECT_EQ(host_sorted, unique_coords);
     EXPECT_EQ(host_inverse, unique_inverse);
+}
+
+TEST(SparseOps, UniqueCoordsLargeInputMatchesReference) {
+    constexpr int kNum = 20000;
+    std::vector<int32_t> coords(static_cast<size_t>(kNum) * 3);
+
+    uint32_t state = 0x9e3779b9u;
+    auto next = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state;
+    };
+    for (int i = 0; i < kNum; ++i) {
+        if (i > 0 && (next() % 5u) == 0u) {
+            // Duplicate a previously emitted row to exercise dedup/inverse.
+            const int src = static_cast<int>(next() % static_cast<uint32_t>(i));
+            coords[3 * i + 0] = coords[3 * src + 0];
+            coords[3 * i + 1] = coords[3 * src + 1];
+            coords[3 * i + 2] = coords[3 * src + 2];
+        } else {
+            // Full signed 32-bit range (beyond 9-bit voxel keys).
+            coords[3 * i + 0] = static_cast<int32_t>(next());
+            coords[3 * i + 1] = static_cast<int32_t>(next());
+            coords[3 * i + 2] = static_cast<int32_t>(next());
+        }
+    }
+    // Ensure signed extrema ordering is included.
+    coords[0] = std::numeric_limits<int32_t>::min();
+    coords[1] = std::numeric_limits<int32_t>::max();
+    coords[2] = 0;
+
+    struct HostEntry {
+        int32_t x;
+        int32_t y;
+        int32_t z;
+        int idx;
+    };
+    std::vector<HostEntry> ref(kNum);
+    for (int i = 0; i < kNum; ++i) {
+        ref[i] = HostEntry{coords[3 * i + 0], coords[3 * i + 1], coords[3 * i + 2], i};
+    }
+    std::sort(ref.begin(), ref.end(), [](const HostEntry& a, const HostEntry& b) {
+        if (a.x != b.x) {
+            return a.x < b.x;
+        }
+        if (a.y != b.y) {
+            return a.y < b.y;
+        }
+        if (a.z != b.z) {
+            return a.z < b.z;
+        }
+        return a.idx < b.idx;
+    });
+
+    std::vector<int32_t> ref_unique;
+    ref_unique.reserve(ref.size() * 3);
+    std::vector<int32_t> ref_inverse(kNum, -1);
+    for (int p = 0; p < kNum; ++p) {
+        const bool is_new =
+            (p == 0) || ref[p].x != ref[p - 1].x || ref[p].y != ref[p - 1].y ||
+            ref[p].z != ref[p - 1].z;
+        if (is_new) {
+            ref_unique.push_back(ref[p].x);
+            ref_unique.push_back(ref[p].y);
+            ref_unique.push_back(ref[p].z);
+        }
+        ref_inverse[ref[p].idx] = static_cast<int32_t>(ref_unique.size() / 3 - 1);
+    }
+    const int ref_num = static_cast<int>(ref_unique.size() / 3);
+    ASSERT_GT(ref_num, 0);
+    ASSERT_LT(ref_num, kNum);
+
+    sscrs::DeviceBuffer<int> d_coords(coords.size());
+    sscrs::DeviceBuffer<int> d_sorted(ref_unique.size());
+    sscrs::DeviceBuffer<int> d_inverse(kNum);
+    sscrs::DeviceBuffer<int> d_out_num(1);
+    d_coords.copyFromHost(coords.data(), coords.size());
+
+    cudaStream_t stream = nullptr;
+    ASSERT_EQ(cudaStreamCreate(&stream), cudaSuccess);
+    sscrs::uniqueCoords(d_coords.data(), kNum, d_sorted.data(), d_out_num.data(),
+                        d_inverse.data(), stream);
+    ASSERT_EQ(cudaStreamSynchronize(stream), cudaSuccess);
+    ASSERT_EQ(cudaGetLastError(), cudaSuccess);
+
+    int out_num = -1;
+    d_out_num.copyToHost(&out_num, 1);
+    std::vector<int32_t> host_sorted(ref_unique.size(), 0);
+    std::vector<int32_t> host_inverse(kNum, -1);
+    d_sorted.copyToHost(host_sorted.data(), host_sorted.size());
+    d_inverse.copyToHost(host_inverse.data(), host_inverse.size());
+    EXPECT_EQ(cudaStreamDestroy(stream), cudaSuccess);
+
+    EXPECT_EQ(out_num, ref_num);
+    EXPECT_EQ(host_sorted, ref_unique);
+    EXPECT_EQ(host_inverse, ref_inverse);
+
+    // Explicitly verify unique rows are strictly increasing and inverse rows map
+    // back to their original input coordinates.
+    for (int u = 1; u < out_num; ++u) {
+        const int* prev = host_sorted.data() + static_cast<size_t>(u - 1) * 3;
+        const int* cur = host_sorted.data() + static_cast<size_t>(u) * 3;
+        const bool strictly_less =
+            (prev[0] != cur[0]) ? (prev[0] < cur[0])
+            : (prev[1] != cur[1]) ? (prev[1] < cur[1])
+                                  : (prev[2] < cur[2]);
+        ASSERT_TRUE(strictly_less) << "unique row " << (u - 1) << " not < row " << u;
+    }
+    for (int i = 0; i < kNum; ++i) {
+        ASSERT_GE(host_inverse[i], 0);
+        ASSERT_LT(host_inverse[i], out_num);
+        const int* mapped =
+            host_sorted.data() + static_cast<size_t>(host_inverse[i]) * 3;
+        ASSERT_EQ(mapped[0], coords[3 * i + 0]) << "row " << i;
+        ASSERT_EQ(mapped[1], coords[3 * i + 1]) << "row " << i;
+        ASSERT_EQ(mapped[2], coords[3 * i + 2]) << "row " << i;
+    }
 }
 
 TEST(SparseOps, ScatterMaxMeanMatchReference) {
