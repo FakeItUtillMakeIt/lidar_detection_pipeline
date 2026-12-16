@@ -461,6 +461,35 @@ set_target_properties(test_semantic_branch PROPERTIES
 
 add_test(NAME semantic_branch COMMAND test_semantic_branch)
 
+add_executable(test_dense_engine
+    tests/sscrs/test_dense_engine.cpp
+    src/nodes/infer/common/tensorrt.cpp
+)
+
+target_include_directories(test_dense_engine
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(test_dense_engine
+    PRIVATE
+        GTest::gtest_main
+        -lcudart
+        libnvinfer.so
+)
+
+set_target_properties(test_dense_engine PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME dense_engine COMMAND test_dense_engine)
+
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要
 # ------------------------------------------------------------------------------
