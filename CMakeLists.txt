@@ -137,6 +137,8 @@ add_library(lidar_sscrs STATIC
     src/nodes/infer/sscrs/sparse_ops.cu
     src/nodes/infer/sscrs/preprocess.cu
     src/nodes/infer/sscrs/sparse_conv.cu
+    src/nodes/infer/sscrs/semantic_branch.cpp
+    src/nodes/infer/sscrs/semantic_branch.cu
 )
 
 set_target_properties(lidar_sscrs PROPERTIES
@@ -436,6 +438,28 @@ set_target_properties(test_sparse_conv PROPERTIES
 )
 
 add_test(NAME sparse_conv COMMAND test_sparse_conv)
+
+add_executable(test_semantic_branch tests/sscrs/test_semantic_branch.cpp)
+
+target_include_directories(test_semantic_branch
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_semantic_branch
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_semantic_branch PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME semantic_branch COMMAND test_semantic_branch)
 
 # ------------------------------------------------------------------------------
 # 8. 输出构建摘要
