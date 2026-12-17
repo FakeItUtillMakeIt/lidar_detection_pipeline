@@ -69,7 +69,8 @@ def load_reference_model():
     model = DSC(cfg, phase="test")
     state = ckpt["model"]
     converted = {}
-    transposed = []
+    transposed_k1 = []
+    transposed_k3 = []
     for key, value in state.items():
         if key.startswith("module."):
             key = key[len("module."):]
@@ -78,8 +79,25 @@ def load_reference_model():
             and ".spconv_layers." in key
             and value.ndim == 5
         ):
-            value = value.permute(4, 0, 1, 2, 3).contiguous()
-            transposed.append(key)
+            if tuple(value.shape[:3]) == (1, 1, 1):
+                # spconv 2.3.8's conv1x1 fast path computes
+                # features @ weight.view(in_channels, out_channels), which is
+                # not x @ W^T with canonical KRSC weights. Store k=1 weights
+                # with permute(3,0,1,2,4) (B) so the fast path reproduces the
+                # standard cross-correlation x @ W^T for the checkpoint weight.
+                if value.shape[3] != value.shape[4]:
+                    raise RuntimeError(
+                        f"non-square k=1 spconv weight {key} "
+                        f"{tuple(value.shape)} is incompatible with the "
+                        "spconv2 conv1x1 fast-path compensation"
+                    )
+                value = value.permute(3, 0, 1, 2, 4).contiguous()
+                transposed_k1.append(key)
+            else:
+                # k=3: spconv1 [kD,kH,kW,Cin,Cout] -> spconv2 KRSC layout
+                # [Cout,kD,kH,kW,Cin] (A).
+                value = value.permute(4, 0, 1, 2, 3).contiguous()
+                transposed_k3.append(key)
         converted[key] = value
 
     missing, unexpected = model.load_state_dict(converted, strict=False)
@@ -91,8 +109,9 @@ def load_reference_model():
     if bad_unexpected:
         raise RuntimeError(f"unexpected non-auxiliary checkpoint keys: {bad_unexpected}")
     print(
-        f"Loaded reference model: transposed {len(transposed)} 5D spconv weights, "
-        f"{len(missing)} missing, {len(unexpected)} unexpected training-only aux keys"
+        f"Loaded reference model: transposed {len(transposed_k1)} k=1 (B) and "
+        f"{len(transposed_k3)} k=3 (A) 5D spconv weights, {len(missing)} missing, "
+        f"{len(unexpected)} unexpected training-only aux keys"
     )
     return model, cfg
 
@@ -586,8 +605,8 @@ def export_sparseconv(kernel_size):
     directory.mkdir(parents=True, exist_ok=True)
 
     # Real SSC-RS 1x1 submanifold layers have Cin == Cout (square). Keep the
-    # k=1 fixture square as well so spconv 2.3.8's conv1x1 fast path
-    # (features @ weight.view(Cin, Cout)) has well-defined square semantics.
+    # k=1 fixture square as well; its output is computed with the standard
+    # cross-correlation formula below, not spconv2's conv1x1 fast path.
     if kernel_size == 1:
         M, Cin, Cout = 64, 8, 8
     else:
@@ -609,73 +628,83 @@ def export_sparseconv(kernel_size):
         Cout, kernel_size, kernel_size, kernel_size, Cin, dtype=torch.float32
     ) * 0.25
 
-    module = spconv.SubMConv3d(
-        Cin,
-        Cout,
-        kernel_size,
-        bias=False,
-        indice_key=f"fixture_k{kernel_size}",
-    ).cuda()
-    module.eval()
-    if module.bias is not None:
-        raise RuntimeError("SubMConv3d unexpectedly has bias")
-    if tuple(module.weight.shape) != tuple(weight_t.shape):
-        raise RuntimeError(
-            f"spconv weight shape {tuple(module.weight.shape)} != {tuple(weight_t.shape)}"
-        )
-    with torch.no_grad():
-        module.weight.copy_(weight_t.cuda())
-
-    # spconv spatial order used by upstream SSC-RS is [z, y, x]; fixture coords
-    # are stored as [x, y, z]. Kernel axes therefore map kD<-z, kH<-y, kW<-x.
-    indices = torch.zeros((M, 4), dtype=torch.int32, device="cuda")
-    indices[:, 0] = 0
-    indices[:, 1] = torch.from_numpy(coords_xyz[:, 2]).to("cuda")  # z
-    indices[:, 2] = torch.from_numpy(coords_xyz[:, 1]).to("cuda")  # y
-    indices[:, 3] = torch.from_numpy(coords_xyz[:, 0]).to("cuda")  # x
-    spatial_shape = [grid_size, grid_size, grid_size]  # [z, y, x]
-    sparse_in = spconv.SparseConvTensor(
-        features_t.cuda().contiguous(), indices, spatial_shape, 1
-    )
-    with torch.no_grad():
-        sparse_out = module(sparse_in)
-
-    out_indices = sparse_out.indices.detach().cpu().numpy().astype(np.int32)
-    out_features_raw = sparse_out.features.detach().cpu().numpy().astype(np.float32)
-    if out_indices.shape != (M, 4) or out_features_raw.shape != (M, Cout):
-        raise RuntimeError(
-            f"unexpected spconv output shapes {out_indices.shape}, {out_features_raw.shape}"
-        )
-    if not np.all(out_indices[:, 0] == 0):
-        raise RuntimeError("unexpected batch index in spconv output")
-    out_coords_raw = np.stack(
-        [out_indices[:, 3], out_indices[:, 2], out_indices[:, 1]], axis=1
-    ).astype(np.int32)
-
-    out_pos = {tuple(row): i for i, row in enumerate(out_coords_raw.tolist())}
-    expected_pos = {tuple(row): i for i, row in enumerate(coords_xyz.tolist())}
-    if len(out_pos) != M or set(out_pos) != set(expected_pos):
-        raise RuntimeError("spconv output coords do not match input coords")
-    order = [out_pos[tuple(row)] for row in coords_xyz.tolist()]
-    out_features = np.ascontiguousarray(out_features_raw[order], dtype=np.float32)
-    out_coords = np.ascontiguousarray(out_coords_raw[order], dtype=np.int32)
-    if not np.array_equal(out_coords, coords_xyz):
-        raise RuntimeError("aligned out_coords differ from input coords")
-
-    # Verify the fixture against a direct submanifold-convolution formula using
-    # fixture coords (x,y,z) and weight layout [Cout,kD(z),kH(y),kW(x),Cin].
     features_np = features_t.numpy().astype(np.float32, copy=False)
-    weight_np = module.weight.detach().cpu().contiguous().numpy().astype(np.float32, copy=False)
+    weight_np = np.ascontiguousarray(weight_t.numpy(), dtype=np.float32)
     if kernel_size == 1:
-        # spconv 2.3.8 has a conv1x1 fast path implemented as
-        # torch.mm(features, weight.view(Cin, Cout)); verify that exact path.
-        fast = features_np.astype(np.float64) @ weight_np.reshape(Cin, Cout).astype(np.float64)
-        max_diff = float(np.max(np.abs(fast - out_features.astype(np.float64))))
+        # Standard 1x1x1 cross-correlation with canonical KRSC weight
+        # [Cout,1,1,1,Cin]: out_features = features @ weight_2d.T.
+        # Compute directly instead of calling spconv2's conv1x1 fast path,
+        # which computes features @ weight.reshape(Cin, Cout).
+        with torch.no_grad():
+            out_features_t = torch.mm(
+                features_t, weight_t.reshape(Cout, Cin).T
+            )
+        out_features = np.ascontiguousarray(
+            out_features_t.numpy(), dtype=np.float32
+        )
+        out_coords = np.ascontiguousarray(coords_xyz, dtype=np.int32).copy()
+        manual = (
+            features_np.astype(np.float64)
+            @ weight_np.reshape(Cout, Cin).astype(np.float64).T
+        )
+        max_diff = float(np.max(np.abs(manual - out_features.astype(np.float64))))
         if max_diff > 1e-3:
             raise RuntimeError(
-                f"spconv k=1 fast-path verification failed, max diff {max_diff}"
+                f"standard k=1 conv verification failed, max diff {max_diff}"
             )
     else:
+        module = spconv.SubMConv3d(
+            Cin,
+            Cout,
+            kernel_size,
+            bias=False,
+            indice_key=f"fixture_k{kernel_size}",
+        ).cuda()
+        module.eval()
+        if module.bias is not None:
+            raise RuntimeError("SubMConv3d unexpectedly has bias")
+        if tuple(module.weight.shape) != tuple(weight_t.shape):
+            raise RuntimeError(
+                f"spconv weight shape {tuple(module.weight.shape)} != {tuple(weight_t.shape)}"
+            )
+        with torch.no_grad():
+            module.weight.copy_(weight_t.cuda())
+
+        # spconv spatial order used by upstream SSC-RS is [z, y, x]; fixture coords
+        # are stored as [x, y, z]. Kernel axes therefore map kD<-z, kH<-y, kW<-x.
+        indices = torch.zeros((M, 4), dtype=torch.int32, device="cuda")
+        indices[:, 0] = 0
+        indices[:, 1] = torch.from_numpy(coords_xyz[:, 2]).to("cuda")  # z
+        indices[:, 2] = torch.from_numpy(coords_xyz[:, 1]).to("cuda")  # y
+        indices[:, 3] = torch.from_numpy(coords_xyz[:, 0]).to("cuda")  # x
+        spatial_shape = [grid_size, grid_size, grid_size]  # [z, y, x]
+        sparse_in = spconv.SparseConvTensor(
+            features_t.cuda().contiguous(), indices, spatial_shape, 1
+        )
+        with torch.no_grad():
+            sparse_out = module(sparse_in)
+
+        out_indices = sparse_out.indices.detach().cpu().numpy().astype(np.int32)
+        out_features_raw = sparse_out.features.detach().cpu().numpy().astype(np.float32)
+        if out_indices.shape != (M, 4) or out_features_raw.shape != (M, Cout):
+            raise RuntimeError(
+                f"unexpected spconv output shapes {out_indices.shape}, {out_features_raw.shape}"
+            )
+        if not np.all(out_indices[:, 0] == 0):
+            raise RuntimeError("unexpected batch index in spconv output")
+        out_coords_raw = np.stack(
+            [out_indices[:, 3], out_indices[:, 2], out_indices[:, 1]], axis=1
+        ).astype(np.int32)
+
+        out_pos = {tuple(row): i for i, row in enumerate(out_coords_raw.tolist())}
+        expected_pos = {tuple(row): i for i, row in enumerate(coords_xyz.tolist())}
+        if len(out_pos) != M or set(out_pos) != set(expected_pos):
+            raise RuntimeError("spconv output coords do not match input coords")
+        order = [out_pos[tuple(row)] for row in coords_xyz.tolist()]
+        out_features = np.ascontiguousarray(out_features_raw[order], dtype=np.float32)
+        out_coords = np.ascontiguousarray(out_coords_raw[order], dtype=np.int32)
+        if not np.array_equal(out_coords, coords_xyz):
+            raise RuntimeError("aligned out_coords differ from input coords")
         lookup = {tuple(int(v) for v in row): i for i, row in enumerate(coords_xyz)}
         center = kernel_size // 2
         manual = np.zeros((M, Cout), dtype=np.float64)
@@ -729,8 +758,9 @@ def export_sparseconv(kernel_size):
         "coord_order": "x,y,z",
         "spconv_spatial_order": "z,y,x",
         "axis_mapping": {"kD": "z", "kH": "y", "kW": "x"},
-        "spconv_conv1x1_fast_path": kernel_size == 1,
     }
+    if kernel_size == 1:
+        meta["conv1x1_formula"] = "features @ weight.reshape(Cout, Cin).T"
     for key, shape in shapes.items():
         meta[key] = shape
     save_json(directory / "meta.json", meta)

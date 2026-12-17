@@ -710,6 +710,16 @@ def check_sparseconv(checker, kernel_size):
         isinstance(cin, int) and cin > 0 and isinstance(cout, int) and cout > 0,
         f"in={cin!r}, out={cout!r}",
     )
+    if kernel_size == 1:
+        checker.check(
+            f"{prefix} meta conv1x1 standard formula",
+            meta.get("conv1x1_formula") == "features @ weight.reshape(Cout, Cin).T",
+            f"got {meta.get('conv1x1_formula')!r}",
+        )
+        checker.check(
+            f"{prefix} meta has no fast-path marker",
+            "spconv_conv1x1_fast_path" not in meta,
+        )
 
     specs = [(key, rel, dtype, None) for key, rel, dtype in SPARSECONV_FILES]
     if not check_common_files(checker, directory, meta, specs, prefix):
@@ -775,15 +785,15 @@ def check_sparseconv(checker, kernel_size):
         checker.check(f"{prefix} weight finite", all_finite(weight))
         checker.check(f"{prefix} out_features finite", all_finite(out_features))
         if kernel_size == 1:
-            # spconv 2.3.8's conv1x1 fast path computes
-            # out = features @ weight.view(Cin, Cout) (row-major view).
+            # Standard 1x1x1 cross-correlation with canonical KRSC weight
+            # [Cout,1,1,1,Cin]: out = features @ weight.reshape(Cout, Cin).T,
+            # i.e. weight element [o, c] = flat[o * cin + c].
             ok = True
             for i in range(M):
                 for o in range(cout):
                     acc = 0.0
                     for c in range(cin):
-                        # view(Cin, Cout) element [c, o] = flat[c * cout + o]
-                        w = float(weight[(c * cout + o)])
+                        w = float(weight[(o * cin + c)])
                         acc += w * float(features[i * cin + c])
                     ref = float(out_features[i * cout + o])
                     if abs(acc - ref) > 1e-4 * max(1.0, abs(ref)):
@@ -791,7 +801,9 @@ def check_sparseconv(checker, kernel_size):
                         break
                 if not ok:
                     break
-            checker.check(f"{prefix} out_features matches spconv 1x1x1 fast path", ok)
+            checker.check(
+                f"{prefix} out_features matches standard 1x1x1 conv (x @ W^T)", ok
+            )
     except Exception as exc:  # noqa: BLE001
         checker.fail(f"{prefix} content", f"{type(exc).__name__}: {exc}")
 

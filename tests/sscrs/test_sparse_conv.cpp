@@ -74,6 +74,83 @@ void runFixtureCase(const std::string& dir, int kernel_size) {
     EXPECT_LE(max_diff, 1e-3f) << dir << " features maxAbsDiff " << max_diff;
 }
 
+void runSyntheticKernel1NonSquareWithBias() {
+    // Non-square Cin=2, Cout=3 catches KRSC orientation regressions that a
+    // square fixture cannot distinguish. k=1 ignores neighbor coordinates.
+    const std::vector<int32_t> coords = {
+        0, 0, 0,  // 0
+        1, 2, 3,  // 1
+        4, 5, 6,  // 2
+    };
+    constexpr int kNumVoxels = 3;
+    constexpr int kCin = 2;
+    constexpr int kCout = 3;
+    const std::vector<float> features = {
+        1.0f,  2.0f,
+        3.0f, -4.0f,
+        -1.5f, 0.5f,
+    };
+    // Canonical KRSC layout [Cout, 1, 1, 1, Cin]:
+    //   out channel 0: [1, 2], channel 1: [3, 4], channel 2: [5, -6].
+    const std::vector<float> weight = {
+        1.0f, 2.0f,
+        3.0f, 4.0f,
+        5.0f, -6.0f,
+    };
+    const std::vector<float> bias = {0.5f, -1.0f, 2.0f};
+
+    // Standard 1x1x1 cross-correlation: out[m, o] = sum_c f[m,c]*W[o,c] + b[o].
+    std::vector<float> ref(static_cast<size_t>(kNumVoxels) * kCout, 0.0f);
+    for (int i = 0; i < kNumVoxels; ++i) {
+        for (int co = 0; co < kCout; ++co) {
+            float acc = bias[static_cast<size_t>(co)];
+            for (int ci = 0; ci < kCin; ++ci) {
+                acc += features[static_cast<size_t>(i) * kCin + ci] *
+                       weight[static_cast<size_t>(co) * kCin + ci];
+            }
+            ref[static_cast<size_t>(i) * kCout + co] = acc;
+        }
+    }
+    // Explicit spot checks independent of the reference loop above.
+    EXPECT_NEAR(ref[0], 5.5f, 1e-6f);
+    EXPECT_NEAR(ref[1], 10.0f, 1e-6f);
+    EXPECT_NEAR(ref[2], -5.0f, 1e-6f);
+    EXPECT_NEAR(ref[5], 41.0f, 1e-6f);
+
+    sscrs::DeviceBuffer<int> d_coords(coords.size());
+    sscrs::DeviceBuffer<float> d_features(features.size());
+    sscrs::DeviceBuffer<float> d_weight(weight.size());
+    sscrs::DeviceBuffer<float> d_bias(bias.size());
+    d_coords.copyFromHost(coords.data(), coords.size());
+    d_features.copyFromHost(features.data(), features.size());
+    d_weight.copyFromHost(weight.data(), weight.size());
+    d_bias.copyFromHost(bias.data(), bias.size());
+
+    sscrs::SparseFeaturesGpu in;
+    in.channels = kCin;
+    in.num_voxels = kNumVoxels;
+    in.features = std::move(d_features);
+    in.coords = std::move(d_coords);
+
+    sscrs::SparseFeaturesGpu out;
+    ASSERT_TRUE(sscrs::submanifoldConv3d(in, d_weight.data(), d_bias.data(), kCout, 1,
+                                         out));
+    ASSERT_EQ(cudaDeviceSynchronize(), cudaSuccess);
+    ASSERT_EQ(cudaGetLastError(), cudaSuccess);
+    ASSERT_EQ(out.channels, kCout);
+    ASSERT_EQ(out.num_voxels, kNumVoxels);
+    ASSERT_EQ(out.features.size(), ref.size());
+
+    std::vector<float> got(ref.size(), 0.0f);
+    out.features.copyToHost(got.data(), got.size());
+    const float max_diff = maxAbsDiff(got, ref);
+    EXPECT_LE(max_diff, 1e-5f) << "features maxAbsDiff " << max_diff;
+
+    std::vector<int32_t> got_coords(coords.size(), 0);
+    out.coords.copyToHost(got_coords.data(), got_coords.size());
+    EXPECT_EQ(got_coords, coords);
+}
+
 void runSyntheticKernel3WithBias() {
     // Lexicographically sorted unique (x,y,z) coords with several occupied
     // neighbors and some missing ones (including at the grid boundary).
@@ -213,6 +290,10 @@ TEST(SparseConv, EmptyInputIsSafe) {
         EXPECT_EQ(out.features.size(), 0u);
         EXPECT_EQ(out.coords.size(), 0u);
     }
+}
+
+TEST(SparseConv, SyntheticKernel1NonSquareWithBias) {
+    runSyntheticKernel1NonSquareWithBias();
 }
 
 TEST(SparseConv, SyntheticKernel3WithBias) {

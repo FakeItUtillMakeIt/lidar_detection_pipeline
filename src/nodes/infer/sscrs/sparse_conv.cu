@@ -102,9 +102,11 @@ __global__ void buildNeighborIndicesKernel(const int* __restrict__ coords,
     nbr[idx] = findCoord(coords, num_voxels, tx, ty, tz);
 }
 
-// Implicit-GEMM submanifold convolution.
-//   KERNEL_SIZE == 1: single offset, no neighbor table; out = A * B_fast with
-//                     B_fast[ci, co] = weight[ci * out_channels + co].
+// Implicit-GEMM submanifold convolution using canonical KRSC weights
+// [out_channels, kD, kH, kW, in_channels] (kD <- z, kH <- y, kW <- x).
+//   KERNEL_SIZE == 1: single offset, no neighbor table; standard 1x1x1
+//                     cross-correlation out = features @ weight_2d^T with
+//                     weight_2d[co, ci] = weight[co * in_channels + ci].
 //   KERNEL_SIZE == 3: sum over all 27 offsets, gathering neighbor features.
 template <int KERNEL_SIZE>
 __global__ __launch_bounds__(kBlockThreads)
@@ -160,40 +162,24 @@ void submanifoldConvKernel(const float* __restrict__ features,
                 sA[row_local][col_local] = value;
             }
 
-            // Load weight tile sB [BN, BK].
-            if (KERNEL_SIZE == 1) {
-                // Read flat [ci, co] contiguously along co for coalescing, then
-                // transpose into sB[co][ci].
+            // Load weight tile sB [BN, BK] from canonical KRSC layout
+            // [out_channels, kNumOffsets, in_channels]. For KERNEL_SIZE == 1,
+            // kNumOffsets == 1 and off == 0, yielding weight[co * in_channels + ci].
 #pragma unroll
-                for (int load = 0; load < (kBN * kBK) / kBlockThreads; ++load) {
-                    const int linear = tid + load * kBlockThreads;
-                    const int col_local = linear % kBN;
-                    const int row_local = linear / kBN;
-                    const int co = col_base + col_local;
-                    const int ci = ci_base + row_local;
-                    float value = 0.0f;
-                    if (co < out_channels && ci < in_channels) {
-                        value = weight[static_cast<size_t>(ci) * out_channels + co];
-                    }
-                    sB[col_local][row_local] = value;
+            for (int load = 0; load < (kBN * kBK) / kBlockThreads; ++load) {
+                const int linear = tid + load * kBlockThreads;
+                const int row_local = linear / kBK;
+                const int col_local = linear - row_local * kBK;
+                const int co = col_base + row_local;
+                const int ci = ci_base + col_local;
+                float value = 0.0f;
+                if (co < out_channels && ci < in_channels) {
+                    const size_t base =
+                        (static_cast<size_t>(co) * kNumOffsets + static_cast<size_t>(off)) *
+                        in_channels;
+                    value = weight[base + ci];
                 }
-            } else {
-#pragma unroll
-                for (int load = 0; load < (kBN * kBK) / kBlockThreads; ++load) {
-                    const int linear = tid + load * kBlockThreads;
-                    const int row_local = linear / kBK;
-                    const int col_local = linear - row_local * kBK;
-                    const int co = col_base + row_local;
-                    const int ci = ci_base + col_local;
-                    float value = 0.0f;
-                    if (co < out_channels && ci < in_channels) {
-                        const size_t base =
-                            (static_cast<size_t>(co) * 27u + static_cast<size_t>(off)) *
-                            in_channels;
-                        value = weight[base + ci];
-                    }
-                    sB[row_local][col_local] = value;
-                }
+                sB[row_local][col_local] = value;
             }
 
             __syncthreads();
