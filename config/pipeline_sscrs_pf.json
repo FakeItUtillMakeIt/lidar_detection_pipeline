@@ -144,6 +144,10 @@
     ],
     "edges": [
         {
+            "from": "source",
+            "to": "infer"
+        },
+        {
             "from": "infer",
             "to": "occ_infer"
         },
