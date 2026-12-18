@@ -3,6 +3,7 @@
 #include "occupancy_costmap_node.h"
 
 #include "node_factory.h"
+#include "lidar_core/core/ego_marker.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -285,6 +286,10 @@ void OccupancyCostmapNode::saveCostmapImage(const core::CostmapPacket& costmap) 
             }
         }
     }
+
+    // 在 2D 代价图上绘制自车标记 (世界原点 0,0)
+    core::drawEgoMarker(img, costmap.origin_x, costmap.origin_y,
+                        costmap.resolution, scale);
 
     char filename[1024];
     snprintf(filename, sizeof(filename), "%s/costmap_%06" PRIu64 ".png",

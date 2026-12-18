@@ -265,7 +265,7 @@ cd build
 - 权重：`./sscrs_assets/export/sscrs_weights.bin`
 - 输出 PNG：`build/out/occupancy/occupancy_000000.png` …
 
-每个非空 `(x,y)` 取 z 方向最高的非空语义类别，按 SemanticKITTI 颜色表着色，输出 `512×512` PNG。
+每个非空 `(x,y)` 取 z 方向最高的非空语义类别，按 SemanticKITTI 颜色表着色，输出 `512×512` PNG；并在世界原点 `(0,0)` 绘制青色三角形自车（Ego）标记。
 
 ### 占用代价地图与规划融合
 
@@ -289,7 +289,7 @@ cd build
 | `class_costs` | 20 项数组 | 语义类别 0..19 的代价（默认道路/空闲 0，人行道 0.25，其他地面/地形 0.15，其余障碍 1.0） |
 | `output_dir` | `""`（不保存） | 非空时每帧保存 2D 代价图 `costmap_<frame_id:06>.png`（2× 缩放），需要 OpenCV 编译 |
 
-2D 代价图 PNG 颜色约定：黑色 = 空闲/零代价，黄色→绿色渐变 = 软代价（代价越高越接近绿色），红色 = lethal/膨胀障碍区。`cost_3d` 保存在 `CostmapPacket` 中供下游使用，不写 PNG。
+2D 代价图 PNG 颜色约定：黑色 = 空闲/零代价，黄色→绿色渐变 = 软代价（代价越高越接近绿色），红色 = lethal/膨胀障碍区；世界原点 `(0,0)` 处叠加青色三角形自车（Ego）标记。`cost_3d` 保存在 `CostmapPacket` 中供下游使用，不写 PNG。
 
 联合管线配置 `config/pipeline_sscrs_astar.json`（A*）与 `config/pipeline_sscrs_pf.json`（势场法）通过节点 `infer`（类型 `cloud_fanout`）扇出点云，并行执行：
 

@@ -294,6 +294,12 @@ TEST(OccupancyCostmapTest, Saves2DCostmapPng) {
     EXPECT_EQ(static_cast<int>(free_px[1]), 0);
     EXPECT_EQ(static_cast<int>(free_px[2]), 0);
 
+    // ego marker at world origin (0,0): row=256, col=10 -> cyan BGR (255,255,0)
+    const cv::Vec3b ego_px = img.at<cv::Vec3b>(256, 10);
+    EXPECT_EQ(static_cast<int>(ego_px[0]), 255);
+    EXPECT_EQ(static_cast<int>(ego_px[1]), 255);
+    EXPECT_EQ(static_cast<int>(ego_px[2]), 0);
+
     node->stop();
     fs::remove_all(out_dir);
 }
