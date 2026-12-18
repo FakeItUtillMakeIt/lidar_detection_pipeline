@@ -593,12 +593,20 @@ target_include_directories(test_occupancy_costmap
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
 )
 
+if(WITH_OPENCV)
+    target_compile_definitions(test_occupancy_costmap PRIVATE WITH_OPENCV)
+endif()
+
 target_link_libraries(test_occupancy_costmap
     PRIVATE
         lidar_nodes
         lidar_core
         GTest::gtest_main
 )
+
+if(WITH_OPENCV)
+    target_link_libraries(test_occupancy_costmap PRIVATE ${OpenCV_LIBS})
+endif()
 
 set_target_properties(test_occupancy_costmap PROPERTIES
     LINKER_LANGUAGE CXX

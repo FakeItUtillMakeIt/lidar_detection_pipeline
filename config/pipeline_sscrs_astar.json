@@ -34,7 +34,8 @@
                 "min_obstacle_z": -2.0,
                 "max_obstacle_z": 1.0,
                 "lethal_cost": 1.0,
-                "lethal_threshold": 0.5
+                "lethal_threshold": 0.5,
+                "output_dir": "./out/sscrs_astar/costmap"
             }
         },
         {

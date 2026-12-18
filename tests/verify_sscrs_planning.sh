@@ -29,6 +29,10 @@ run_case() {
     if [[ -d "$out_dir/trajectory" ]]; then
         png_count=$(find "$out_dir/trajectory" -maxdepth 1 -type f -name 'trajectory_*.png' | wc -l | tr -d ' ')
     fi
+    local costmap_png_count=0
+    if [[ -d "$out_dir/costmap" ]]; then
+        costmap_png_count=$(find "$out_dir/costmap" -maxdepth 1 -type f -name 'costmap_*.png' | wc -l | tr -d ' ')
+    fi
 
     local plan_count=0
     if [[ -f "$log_file" ]]; then
@@ -55,13 +59,18 @@ run_case() {
         tail -n 80 "$log_file" >&2 || true
         return 1
     fi
+    if [[ "$costmap_png_count" -eq 0 ]]; then
+        echo "FAIL: $name did not produce costmap PNG files under $out_dir/costmap" >&2
+        tail -n 80 "$log_file" >&2 || true
+        return 1
+    fi
     if [[ "$err_count" -ne 0 ]]; then
         echo "FAIL: $name log contains $err_count error line(s)" >&2
         grep -i "\[error\]" "$log_file" | head -n 20 >&2 || true
         return 1
     fi
 
-    echo "PASS: $name (exit=$app_rc, plan_logs=$plan_count, trajectory_pngs=$png_count)"
+    echo "PASS: $name (exit=$app_rc, plan_logs=$plan_count, costmap_pngs=$costmap_png_count, trajectory_pngs=$png_count)"
 }
 
 echo "==> SSC-RS A* + costmap pipeline"

@@ -5,7 +5,14 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
+
+#ifdef WITH_OPENCV
+#include <opencv2/opencv.hpp>
+#include <filesystem>
+#include <unistd.h>
+#endif
 
 #include "lidar_core/core/costmap_types.hpp"
 #include "lidar_core/core/node.h"
@@ -219,6 +226,7 @@ TEST(OccupancyCostmapTest, PipelineParsesCostmapParams) {
             {"lethal_cost", 0.9f},
             {"lethal_threshold", 0.6f},
             {"class_costs", class_costs},
+            {"output_dir", "test_costmap_out"},
         }},
     });
     config["edges"] = nlohmann::json::array();
@@ -240,7 +248,56 @@ TEST(OccupancyCostmapTest, PipelineParsesCostmapParams) {
     EXPECT_FLOAT_EQ(cfg.class_costs[1], 0.8f);
     EXPECT_FLOAT_EQ(cfg.class_costs[13], 0.7f);
     EXPECT_FLOAT_EQ(cfg.class_costs[0], 0.0f);
+    EXPECT_EQ(costmap_node->getOutputDir(), "test_costmap_out");
 }
+
+#ifdef WITH_OPENCV
+TEST(OccupancyCostmapTest, Saves2DCostmapPng) {
+    namespace fs = std::filesystem;
+    const fs::path out_dir =
+        fs::temp_directory_path() /
+        ("sscrs_costmap_png_test_" + std::to_string(::getpid()));
+    fs::remove_all(out_dir);
+
+    auto occupancy = makeOccupancy();
+    occupancy->frame_id = 42;
+    occupancy->timestamp_ns = 999;
+    occupancy->classes[OccupancyPacket::index(50, 180, 5)] = 1;  // car -> lethal
+    occupancy->classes[OccupancyPacket::index(20, 100, 2)] = 9;  // road -> free
+
+    auto node = std::make_shared<OccupancyCostmapNode>();
+    node->setCostmapConfig(CostmapConfig{});
+    node->setOutputDir(out_dir.string());
+    EXPECT_EQ(node->getOutputDir(), out_dir.string());
+    auto capture = std::make_shared<CaptureNode>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+    node->pushData(occupancy);
+    ASSERT_EQ(capture->packets.size(), 1u);
+
+    const fs::path png = out_dir / "costmap_000042.png";
+    ASSERT_TRUE(fs::exists(png));
+    cv::Mat img = cv::imread(png.string(), cv::IMREAD_COLOR);
+    ASSERT_FALSE(img.empty());
+    EXPECT_EQ(img.cols, 512);
+    EXPECT_EQ(img.rows, 512);
+
+    // x=50, y=180 -> col=100, row=(255-180)*2=150; lethal red (BGR 0,0,255)
+    const cv::Vec3b lethal = img.at<cv::Vec3b>(150, 100);
+    EXPECT_EQ(static_cast<int>(lethal[0]), 0);
+    EXPECT_EQ(static_cast<int>(lethal[1]), 0);
+    EXPECT_EQ(static_cast<int>(lethal[2]), 255);
+
+    // free cell x=10,y=10 -> col=20,row=(255-10)*2=490 -> black
+    const cv::Vec3b free_px = img.at<cv::Vec3b>(490, 20);
+    EXPECT_EQ(static_cast<int>(free_px[0]), 0);
+    EXPECT_EQ(static_cast<int>(free_px[1]), 0);
+    EXPECT_EQ(static_cast<int>(free_px[2]), 0);
+
+    node->stop();
+    fs::remove_all(out_dir);
+}
+#endif
 
 TEST(OccupancyCostmapTest, CloudFanoutBroadcastsPointCloud) {
     auto fanout = std::make_shared<CloudFanoutNode>();

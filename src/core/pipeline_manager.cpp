@@ -140,8 +140,10 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                         }
                     }
                     cm_node->setCostmapConfig(cfg);
-                    LOG_INFO_FMT("[Pipeline {}] Costmap config: resolution={}, inflation={}, influence={}",
-                                 id_, cfg.resolution, cfg.inflation_radius, cfg.influence_dist);
+                    cm_node->setOutputDir(params.value("output_dir", std::string("")));
+                    LOG_INFO_FMT("[Pipeline {}] Costmap config: resolution={}, inflation={}, influence={}, output_dir='{}'",
+                                 id_, cfg.resolution, cfg.inflation_radius, cfg.influence_dist,
+                                 cm_node->getOutputDir());
                 }
             }
 

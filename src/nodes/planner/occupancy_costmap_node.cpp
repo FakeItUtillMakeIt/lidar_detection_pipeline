@@ -6,8 +6,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cinttypes>
+#include <cstdio>
+#include <filesystem>
 #include <utility>
 #include <vector>
+
+#ifdef WITH_OPENCV
+#include <opencv2/opencv.hpp>
+#endif
 
 namespace lidar_core {
 namespace nodes {
@@ -62,6 +69,14 @@ void OccupancyCostmapNode::setCostmapConfig(const core::CostmapConfig& config) {
 
 const core::CostmapConfig& OccupancyCostmapNode::getCostmapConfig() const {
     return config_;
+}
+
+void OccupancyCostmapNode::setOutputDir(const std::string& dir) {
+    output_dir_ = dir;
+}
+
+std::string OccupancyCostmapNode::getOutputDir() const {
+    return output_dir_;
 }
 
 bool OccupancyCostmapNode::start() {
@@ -221,7 +236,65 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
         out->frame_id, out->width, out->height, lethal_cells.size(), out->width_3d,
         out->height_3d, out->depth_3d);
 
+    saveCostmapImage(*out);
     broadcast(out);
+}
+
+void OccupancyCostmapNode::saveCostmapImage(const core::CostmapPacket& costmap) const {
+    if (output_dir_.empty()) {
+        return;
+    }
+#ifdef WITH_OPENCV
+    if (!costmap.hasCostmap2D()) {
+        return;
+    }
+    try {
+        std::filesystem::create_directories(output_dir_);
+    } catch (const std::exception& e) {
+        LOG_WARN_FMT("[OccupancyCostmapNode] Failed to create {}: {}",
+                     output_dir_, e.what());
+        return;
+    }
+
+    const int scale = 2;
+    const int img_w = costmap.width * scale;
+    const int img_h = costmap.height * scale;
+    cv::Mat img(img_h, img_w, CV_8UC3, cv::Scalar(0, 0, 0));
+    for (int cx = 0; cx < costmap.width; ++cx) {
+        for (int cy = 0; cy < costmap.height; ++cy) {
+            const float cost = costmap.cost_2d[static_cast<size_t>(cx) *
+                                                   static_cast<size_t>(costmap.height) +
+                                               static_cast<size_t>(cy)];
+            cv::Vec3b color(0, 0, 0);
+            if (cost >= costmap.lethal_threshold) {
+                color = cv::Vec3b(0, 0, 255);  // BGR red: lethal / inflated
+            } else if (cost > 0.0f) {
+                const float ratio =
+                    std::clamp(cost / std::max(costmap.lethal_threshold, 1e-6f),
+                               0.0f, 1.0f);
+                // 软代价：低代价黄 -> 接近阈值绿（BGR）
+                color = cv::Vec3b(0, static_cast<uint8_t>(255.0f * ratio),
+                                  static_cast<uint8_t>(255.0f * (1.0f - ratio)));
+            }
+            const int col = cx * scale;
+            const int row = (costmap.height - 1 - cy) * scale;
+            for (int dy = 0; dy < scale; ++dy) {
+                for (int dx = 0; dx < scale; ++dx) {
+                    img.at<cv::Vec3b>(row + dy, col + dx) = color;
+                }
+            }
+        }
+    }
+
+    char filename[1024];
+    snprintf(filename, sizeof(filename), "%s/costmap_%06" PRIu64 ".png",
+             output_dir_.c_str(), costmap.frame_id);
+    if (!cv::imwrite(filename, img)) {
+        LOG_WARN_FMT("[OccupancyCostmapNode] Failed to write {}", filename);
+    }
+#else
+    LOG_WARN_FMT("[OccupancyCostmapNode] OpenCV not available; cannot save costmap PNG");
+#endif
 }
 
 REGISTER_NODE("occupancy_costmap", OccupancyCostmapNode)
