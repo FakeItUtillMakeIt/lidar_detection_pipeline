@@ -14,7 +14,7 @@ mkdir -p /tmp/opencode
 # 1. Unit/integration tests (existing SSC-RS test suite).
 echo "==> ctest SSC-RS suite"
 ctest --test-dir "$BUILD_DIR" \
-    -R "sscrs|occupancy|preprocess|sparse|weights|semantic|dense" \
+    -R "sscrs|occupancy|preprocess|sparse|weights|semantic|dense|planner" \
     --output-on-failure
 
 # 2. Benchmark stage timings and FPS threshold.
