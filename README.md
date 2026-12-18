@@ -109,6 +109,8 @@ Detection[]
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
+| `cloud_fanout` | 点云广播扇出，同时驱动检测与占用分支 | 无 |
+| `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图 | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs` |
 | `tracker` | OC-SORT 跟踪 | `det_thresh`, `max_age`, `iou_threshold` |
 | `attribute` | 属性计算 | `dt` |
 
@@ -264,6 +266,51 @@ cd build
 - 输出 PNG：`build/out/occupancy/occupancy_000000.png` …
 
 每个非空 `(x,y)` 取 z 方向最高的非空语义类别，按 SemanticKITTI 颜色表着色，输出 `512×512` PNG。
+
+### 占用代价地图与规划融合
+
+`occupancy_infer → occupancy_costmap` 将语义占用栅格转换为 `CostmapPacket`，再与检测分支共用规划器：
+
+- 2D BEV 代价图：把 `min_obstacle_z..max_obstacle_z` z 带内的非空语义体素按类别代价投影到 BEV 网格，障碍单元做硬膨胀（`inflation_radius`）并在 `influence_dist` 内按距离线性衰减软代价。
+- 3D 代价图：`cost_3d` 逐体素保存类别代价（布局与 `OccupancyPacket` 相同，供 3D 规划扩展使用）。
+- 规划器默认使用 2D 代价图；A* 将非 lethal 代价作为加权通行代价，势场法将 local cost 梯度作为斥力，并检测 lethal 碰撞。
+
+`occupancy_costmap` 配置参数：
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `resolution` | `0.2` | 2D BEV 栅格分辨率（m） |
+| `inflation_radius` | `0.5` | 障碍物硬膨胀半径（m），膨胀区内为 `lethal_cost` |
+| `influence_dist` | `2.0` | 软代价衰减影响距离（m） |
+| `min_obstacle_z` | `-2.0` | 2D 投影最小 z（m，含） |
+| `max_obstacle_z` | `1.0` | 2D 投影最大 z（m，含） |
+| `lethal_cost` | `1.0` | lethal 单元代价 |
+| `lethal_threshold` | `0.5` | 判定 lethal / 碰撞的阈值 |
+| `class_costs` | 20 项数组 | 语义类别 0..19 的代价（默认道路/空闲 0，人行道 0.25，其他地面/地形 0.15，其余障碍 1.0） |
+
+联合管线配置 `config/pipeline_sscrs_astar.json`（A*）与 `config/pipeline_sscrs_pf.json`（势场法）通过节点 `infer`（类型 `cloud_fanout`）扇出点云，并行执行：
+
+```
+infer(cloud_fanout) -> occ_infer(occupancy_infer) -> costmap(occupancy_costmap) -> planner
+infer(cloud_fanout) -> det_infer(detection_infer) -> tracker -> attribute -> planner
+```
+
+- 边顺序很重要：配置中 `infer -> occ_infer -> costmap -> planner` 必须排在检测分支边之前，确保规划器在同一帧先收到当前帧 `CostmapPacket` 再收到 `DetectionPacket`。
+- 规划器参数 `costmap_cost_weight`：A* 的 costmap 通行代价权重（默认 `2.0`，`new_g = g + step * (1 + weight * cost)`；势场法使用 `repulsive_gain` 缩放 costmap 梯度斥力）。
+- 规划器参数 `costmap_only`：为 `true` 时收到 `CostmapPacket` 即刻以空检测结果触发规划（occupancy-only 模式）；为 `false` 时缓存 costmap，由同帧 `DetectionPacket` 触发规划，帧号不匹配或无 costmap 时回退为纯检测规划。
+
+运行：
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_sscrs_astar.json
+./lidar_app --config ../config/pipeline_sscrs_pf.json
+
+# 在仓库根目录运行联合管线与规划 PNG 自动验证
+bash tests/verify_sscrs_planning.sh
+```
+
+输出位于 `build/out/sscrs_astar/` 与 `build/out/sscrs_pf/`：检测 `.txt`、BEV 图 `bev/bev_*.png`、规划轨迹图 `trajectory/trajectory_*.png`。单元测试 `planner_costmap`（`tests/sscrs/test_planner_costmap.cpp`）覆盖 A*/势场法的 costmap 避障、`costmap_only` 触发与纯检测向后兼容。
 
 ### 资产与模型准备（首次）
 

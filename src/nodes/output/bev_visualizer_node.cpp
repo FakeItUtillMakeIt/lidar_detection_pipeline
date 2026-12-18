@@ -11,6 +11,30 @@
 namespace lidar_core {
 namespace nodes {
 
+namespace {
+void ensureDirectoryTree(const std::string& path) {
+    if (path.empty()) return;
+    std::string current;
+    size_t i = 0;
+    if (path[0] == '/') {
+        current = "/";
+        i = 1;
+    }
+    while (i < path.size()) {
+        const size_t slash = path.find('/', i);
+        const std::string part = path.substr(
+            i, slash == std::string::npos ? std::string::npos : slash - i);
+        if (!part.empty()) {
+            if (!current.empty() && current.back() != '/') current += '/';
+            current += part;
+            mkdir(current.c_str(), 0755);
+        }
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+    }
+}
+}  // namespace
+
 BEVVisualizerNode::BEVVisualizerNode() : IOutputNode("BEVVisualizerNode") {
 }
 
@@ -55,12 +79,7 @@ bool BEVVisualizerNode::start() {
 #ifdef WITH_OPENCV
     // 创建输出目录
     if (!output_dir_.empty()) {
-        if (mkdir("./out", 0755) != 0 && errno != EEXIST) {
-            LOG_WARN_FMT("[BEVVisualizerNode] Failed to create ./out: {}", strerror(errno));
-        }
-        if (mkdir(output_dir_.c_str(), 0755) != 0 && errno != EEXIST) {
-            LOG_WARN_FMT("[BEVVisualizerNode] Failed to create {}: {}", output_dir_, strerror(errno));
-        }
+        ensureDirectoryTree(output_dir_);
     }
 
     if (show_window_) {

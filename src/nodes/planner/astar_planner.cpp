@@ -30,6 +30,7 @@ void AStarPlanner::setPlannerConfig(const core::PlanningConfig& config) {
     config_ = config;
     // 从config更新参数
     astar_params_.obstacle_inflation = config.obstacle_inflation;
+    astar_params_.cost_weight = config.costmap_cost_weight;
 }
 
 const core::PlanningConfig& AStarPlanner::getPlannerConfig() const {
@@ -63,22 +64,49 @@ void AStarPlanner::stop() {
 }
 
 void AStarPlanner::pushData(std::shared_ptr<core::BasePacket> packet) {
+    auto costmap_packet = std::dynamic_pointer_cast<core::CostmapPacket>(packet);
+    if (costmap_packet) {
+        latest_costmap_ = costmap_packet;
+        if (config_.costmap_only) {
+            // occupancy-only 模式：收到代价地图后立即以空检测结果规划
+            planAndBroadcast(costmap_packet, {}, {},
+                             costmap_packet->frame_id,
+                             costmap_packet->timestamp_ns);
+        }
+        return;
+    }
+
     auto det_packet = std::dynamic_pointer_cast<core::DetectionPacket>(packet);
     if (!det_packet) {
         LOG_ERROR_FMT("[AStarPlanner] Invalid packet type");
         return;
     }
 
+    // 仅在同帧代价地图可用时融合 costmap，保持只检测配置的向后兼容
+    std::shared_ptr<core::CostmapPacket> costmap;
+    if (latest_costmap_ && latest_costmap_->frame_id == det_packet->frame_id) {
+        costmap = latest_costmap_;
+    }
+    planAndBroadcast(costmap, det_packet->detections, det_packet->cloud_points,
+                     det_packet->frame_id, det_packet->timestamp_ns);
+}
+
+void AStarPlanner::planAndBroadcast(
+    const std::shared_ptr<core::CostmapPacket>& costmap,
+    const std::vector<core::Detection>& detections,
+    const std::vector<core::PointXYZI>& cloud_points,
+    uint64_t frame_id,
+    uint64_t timestamp_ns) {
     // 自车状态 (相对坐标系下始终在原点)
     core::EgoState ego_state;
     ego_state.x = 0.0f;
     ego_state.y = 0.0f;
     ego_state.heading = 0.0f;
     ego_state.speed = 0.0f;
-    ego_state.timestamp_ns = packet->timestamp_ns;
+    ego_state.timestamp_ns = timestamp_ns;
 
     // 障碍物
-    std::vector<core::Detection> obstacles = det_packet->detections;
+    std::vector<core::Detection> obstacles = detections;
     // 过滤自车附近误检（车体 ~2m 宽，框在原点附近通常是自车）
     const float kMinObstacleDist = 2.5f;
     obstacles.erase(std::remove_if(obstacles.begin(), obstacles.end(),
@@ -87,24 +115,27 @@ void AStarPlanner::pushData(std::shared_ptr<core::BasePacket> packet) {
         }), obstacles.end());
 
     // 生成规划轨迹
-    latest_trajectory_ = generateTrajectory(obstacles, ego_state);
+    latest_trajectory_ = generateTrajectory(obstacles, ego_state, costmap);
 
-    LOG_INFO_FMT("[AStarPlanner] Generated trajectory: points={}, feasible={}, status={}", 
-                 latest_trajectory_.points.size(), 
+    const bool costmap_used = costmap && costmap->hasCostmap2D();
+    LOG_INFO_FMT("[AStarPlanner] Generated trajectory: points={}, feasible={}, status={}, "
+                 "costmap_used={}",
+                 latest_trajectory_.points.size(),
                  latest_trajectory_.is_feasible,
-                 latest_trajectory_.status);
+                 latest_trajectory_.status,
+                 costmap_used);
 
     // 创建规划数据包
     auto plan_packet = std::make_shared<core::PlanningPacket>();
-    plan_packet->frame_id = packet->frame_id;
-    plan_packet->timestamp_ns = packet->timestamp_ns;
-    plan_packet->obstacles = det_packet->detections;
-    plan_packet->cloud_points = det_packet->cloud_points;
+    plan_packet->frame_id = frame_id;
+    plan_packet->timestamp_ns = timestamp_ns;
+    plan_packet->obstacles = detections;
+    plan_packet->cloud_points = cloud_points;
     plan_packet->goal_x = config_.goal_x;
     plan_packet->goal_y = config_.goal_y;
     plan_packet->is_feasible = latest_trajectory_.is_feasible;
     plan_packet->planning_status = latest_trajectory_.status;
-    plan_packet->planning_timestamp_ns = packet->timestamp_ns;
+    plan_packet->planning_timestamp_ns = timestamp_ns;
 
     // 转换轨迹格式
     for (const auto& pt : latest_trajectory_.points) {
@@ -126,16 +157,21 @@ void AStarPlanner::pushData(std::shared_ptr<core::BasePacket> packet) {
 
 core::Trajectory AStarPlanner::generateTrajectory(
     const std::vector<core::Detection>& obstacles,
-    const core::EgoState& ego_state) {
+    const core::EgoState& ego_state,
+    const std::shared_ptr<core::CostmapPacket>& costmap) {
     
     core::Trajectory trajectory;
+    const bool costmap_used = costmap && costmap->hasCostmap2D();
 
-    LOG_INFO_FMT("[AStarPlanner] Generating trajectory: start=({},{}), goal=({},{}), obstacles={}",
-                 ego_state.x, ego_state.y, config_.goal_x, config_.goal_y, obstacles.size());
+    LOG_INFO_FMT("[AStarPlanner] Generating trajectory: start=({},{}), goal=({},{}), "
+                 "obstacles={}, costmap_used={}",
+                 ego_state.x, ego_state.y, config_.goal_x, config_.goal_y,
+                 obstacles.size(), costmap_used);
 
-    // 创建障碍物网格
+    // 创建障碍物网格与通行代价网格
     std::vector<std::vector<bool>> obstacle_grid;
-    createObstacleGrid(obstacle_grid, obstacles);
+    std::vector<std::vector<float>> traversal_cost;
+    createObstacleGrid(obstacle_grid, traversal_cost, obstacles, costmap);
 
     // 转换起点和终点到网格坐标
     int start_gx, start_gy;
@@ -153,7 +189,8 @@ core::Trajectory AStarPlanner::generateTrajectory(
 
     // A*搜索
     std::vector<std::pair<int, int>> grid_path;
-    bool found = astarSearch(start_gx, start_gy, goal_gx, goal_gy, obstacle_grid, grid_path);
+    bool found = astarSearch(start_gx, start_gy, goal_gx, goal_gy,
+                             obstacle_grid, traversal_cost, grid_path);
 
     if (!found || grid_path.empty()) {
         trajectory.is_feasible = false;
@@ -176,6 +213,7 @@ bool AStarPlanner::astarSearch(
     int start_x, int start_y,
     int goal_x, int goal_y,
     const std::vector<std::vector<bool>>& obstacle_grid,
+    const std::vector<std::vector<float>>& traversal_cost,
     std::vector<std::pair<int, int>>& path) {
     
     // 优先队列 (最小堆)
@@ -266,8 +304,10 @@ bool AStarPlanner::astarSearch(
                 continue;
             }
 
-            // 计算新的g值
-            float new_g = current.g + cost[i];
+            // 计算新的g值 (costmap 加权通行代价；无 costmap 时为 0)
+            float new_g = current.g +
+                          cost[i] * (1.0f + astar_params_.cost_weight *
+                                               traversal_cost[nx][ny]);
             
             if (new_g < g_score[nx][ny]) {
                 g_score[nx][ny] = new_g;
@@ -293,11 +333,15 @@ float AStarPlanner::heuristic(int x1, int y1, int x2, int y2) {
 
 void AStarPlanner::createObstacleGrid(
     std::vector<std::vector<bool>>& grid,
-    const std::vector<core::Detection>& obstacles) {
+    std::vector<std::vector<float>>& traversal_cost,
+    const std::vector<core::Detection>& obstacles,
+    const std::shared_ptr<core::CostmapPacket>& costmap) {
     
-    // 初始化网格 (全部为false)
+    // 初始化网格 (全部为false) 与通行代价网格 (全部为0)
     grid.assign(astar_params_.max_grid_x, 
                 std::vector<bool>(astar_params_.max_grid_y, false));
+    traversal_cost.assign(astar_params_.max_grid_x,
+                          std::vector<float>(astar_params_.max_grid_y, 0.0f));
 
     // 将障碍物标记到网格
     for (const auto& obs : obstacles) {
@@ -338,6 +382,46 @@ void AStarPlanner::createObstacleGrid(
                 }
             }
         }
+    }
+
+    // 将 costmap 映射到规划网格：lethal 单元标记为障碍，其余代价加权通行代价
+    if (costmap && costmap->hasCostmap2D() &&
+        std::isfinite(costmap->resolution) && costmap->resolution > 0.0f) {
+        int lethal_cells = 0;
+        int cost_cells = 0;
+        for (int cx = 0; cx < costmap->width; ++cx) {
+            for (int cy = 0; cy < costmap->height; ++cy) {
+                const float cell_cost =
+                    costmap->cost_2d[static_cast<size_t>(cx) *
+                                         static_cast<size_t>(costmap->height) +
+                                     static_cast<size_t>(cy)];
+                if (!(cell_cost > 0.0f)) {
+                    continue;
+                }
+                const float wx = costmap->origin_x +
+                                 (static_cast<float>(cx) + 0.5f) * costmap->resolution;
+                const float wy = costmap->origin_y +
+                                 (static_cast<float>(cy) + 0.5f) * costmap->resolution;
+                int gx = 0;
+                int gy = 0;
+                worldToGrid(wx, wy, gx, gy);
+                if (gx < 0 || gx >= astar_params_.max_grid_x ||
+                    gy < 0 || gy >= astar_params_.max_grid_y) {
+                    continue;
+                }
+                if (cell_cost >= costmap->lethal_threshold) {
+                    grid[gx][gy] = true;
+                    lethal_cells++;
+                } else {
+                    traversal_cost[gx][gy] =
+                        std::max(traversal_cost[gx][gy], std::min(cell_cost, 1.0f));
+                    cost_cells++;
+                }
+            }
+        }
+        LOG_INFO_FMT("[AStarPlanner] Costmap mapped: lethal_grid_cells={}, "
+                     "weighted_grid_cells={}, costmap={}x{}",
+                     lethal_cells, cost_cells, costmap->width, costmap->height);
     }
 
     // 添加边界限制

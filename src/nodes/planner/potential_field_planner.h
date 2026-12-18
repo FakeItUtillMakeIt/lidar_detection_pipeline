@@ -38,10 +38,19 @@ public:
     void pushData(std::shared_ptr<core::BasePacket> packet) override;
 
 private:
+    // 规划并广播 PlanningPacket
+    void planAndBroadcast(
+        const std::shared_ptr<core::CostmapPacket>& costmap,
+        const std::vector<core::Detection>& detections,
+        const std::vector<core::PointXYZI>& cloud_points,
+        uint64_t frame_id,
+        uint64_t timestamp_ns);
+
     // 核心规划算法
     core::Trajectory generateTrajectory(
         const std::vector<core::Detection>& obstacles,
-        const core::EgoState& ego_state);
+        const core::EgoState& ego_state,
+        const std::shared_ptr<core::CostmapPacket>& costmap);
 
     // 计算引力 (目标点吸引)
     void computeAttractiveForce(
@@ -63,10 +72,21 @@ private:
     // 检查是否在边界外
     bool isOutsideBoundary(float x, float y);
 
+    // 计算代价地图斥力 (局部 cost 梯度)
+    void computeCostmapForce(
+        float& fx, float& fy,
+        float x, float y,
+        const std::shared_ptr<core::CostmapPacket>& costmap);
+
     // 检查碰撞
     bool checkCollision(
         float x, float y,
         const std::vector<core::Detection>& obstacles);
+
+    // 检查代价地图碰撞 (lethal 区域)
+    bool checkCostmapCollision(
+        float x, float y,
+        const std::shared_ptr<core::CostmapPacket>& costmap);
 
     // 计算轨迹点速度 (考虑运动学约束)
     void computeTrajectorySpeed(
@@ -85,6 +105,7 @@ private:
     PotentialFieldParams pf_params_;
     core::Trajectory latest_trajectory_;
     core::EgoState ego_state_;
+    std::shared_ptr<core::CostmapPacket> latest_costmap_;
 };
 
 } // namespace nodes

@@ -608,6 +608,31 @@ set_target_properties(test_occupancy_costmap PROPERTIES
 
 add_test(NAME occupancy_costmap COMMAND test_occupancy_costmap)
 
+add_executable(test_planner_costmap tests/sscrs/test_planner_costmap.cpp)
+
+target_include_directories(test_planner_costmap
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/planner
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+)
+
+target_link_libraries(test_planner_costmap
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+)
+
+set_target_properties(test_planner_costmap PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME planner_costmap COMMAND test_planner_costmap)
+
 # ------------------------------------------------------------------------------
 # 7.2 SSC-RS 性能基准
 # ------------------------------------------------------------------------------
