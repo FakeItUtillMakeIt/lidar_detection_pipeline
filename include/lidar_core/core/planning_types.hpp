@@ -77,6 +77,10 @@ struct PlanningConfig {
     // 控制参数
     bool enable_control = true;        // 是否启用控制输出
     float control_frequency = 10.0f;   // 控制频率 (Hz)
+
+    // Costmap 融合参数
+    float costmap_cost_weight = 2.0f;  // costmap 代价权重
+    bool costmap_only = false;         // 是否仅使用 costmap 进行规划
 };
 
 // ============================================================

@@ -175,6 +175,7 @@ set(SOURCE_NODE_SOURCES
     src/nodes/source/velodyne_reader.cpp
     src/nodes/source/raw_udp_reader.cpp
     src/nodes/source/bin_source_node.cpp
+    src/nodes/source/cloud_fanout_node.cpp
 )
 
 # 推理节点 (包含 CUDA 文件)
@@ -231,6 +232,7 @@ endif()
 # 规划节点
 if(WITH_PLANNER)
     set(PLANNER_NODE_SOURCES
+        src/nodes/planner/occupancy_costmap_node.cpp
         src/nodes/planner/potential_field_planner.cpp
         src/nodes/planner/astar_planner.cpp
         src/nodes/output/trajectory_visualizer_node.cpp
@@ -580,6 +582,31 @@ if(WITH_OPENCV)
 
     add_test(NAME occupancy_visualizer COMMAND test_occupancy_visualizer)
 endif()
+
+add_executable(test_occupancy_costmap tests/sscrs/test_occupancy_costmap.cpp)
+
+target_include_directories(test_occupancy_costmap
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/planner
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+)
+
+target_link_libraries(test_occupancy_costmap
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+)
+
+set_target_properties(test_occupancy_costmap PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME occupancy_costmap COMMAND test_occupancy_costmap)
 
 # ------------------------------------------------------------------------------
 # 7.2 SSC-RS 性能基准

@@ -13,6 +13,7 @@
 #include "lidar_core/nodes/i_output_node.h"
 #include "lidar_core/nodes/i_tracker_node.h"
 #include "lidar_core/nodes/i_attribute_node.h"
+#include "lidar_core/nodes/i_costmap_node.h"
 #include "lidar_core/nodes/i_planner_node.h"
 #include "lidar_core/nodes/i_control_node.h"
 
@@ -116,6 +117,34 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                 }
             }
 
+            if (type.find("costmap") != std::string::npos) {
+                auto cm_node = std::dynamic_pointer_cast<nodes::ICostmapNode>(node);
+                if (cm_node) {
+                    core::CostmapConfig cfg;
+                    cfg.resolution = params.value("resolution", cfg.resolution);
+                    cfg.inflation_radius = params.value("inflation_radius", cfg.inflation_radius);
+                    cfg.influence_dist = params.value("influence_dist", cfg.influence_dist);
+                    cfg.min_obstacle_z = params.value("min_obstacle_z", cfg.min_obstacle_z);
+                    cfg.max_obstacle_z = params.value("max_obstacle_z", cfg.max_obstacle_z);
+                    cfg.lethal_cost = params.value("lethal_cost", cfg.lethal_cost);
+                    cfg.lethal_threshold = params.value("lethal_threshold", cfg.lethal_threshold);
+                    if (params.contains("class_costs") && params["class_costs"].is_array()) {
+                        if (params["class_costs"].size() == cfg.class_costs.size()) {
+                            for (size_t i = 0; i < cfg.class_costs.size(); ++i) {
+                                cfg.class_costs[i] = params["class_costs"][i].get<float>();
+                            }
+                        } else {
+                            LOG_WARN_FMT("[Pipeline {}] class_costs must have {} entries, got {}",
+                                         id_, cfg.class_costs.size(),
+                                         params["class_costs"].size());
+                        }
+                    }
+                    cm_node->setCostmapConfig(cfg);
+                    LOG_INFO_FMT("[Pipeline {}] Costmap config: resolution={}, inflation={}, influence={}",
+                                 id_, cfg.resolution, cfg.inflation_radius, cfg.influence_dist);
+                }
+            }
+
             if (type.find("planner") != std::string::npos){
                 auto plan_node = std::dynamic_pointer_cast<nodes::IPlannerNode>(node);
                 if (plan_node){
@@ -153,6 +182,9 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                     // 控制参数
                     planing_config.enable_control = params.value("enable_control", true);
                     planing_config.control_frequency = params.value("control_frequency", 10.0f);
+                    // Costmap 融合参数
+                    planing_config.costmap_cost_weight = params.value("costmap_cost_weight", 2.0f);
+                    planing_config.costmap_only = params.value("costmap_only", false);
                     
                     plan_node->setPlannerConfig(planing_config);
                     LOG_INFO_FMT("[Pipeline {}] Planner config: relative_frame={}, goal=({},{})", 
