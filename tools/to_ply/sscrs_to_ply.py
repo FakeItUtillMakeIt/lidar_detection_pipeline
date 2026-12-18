@@ -153,6 +153,11 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="PLY vertex encoding (default: binary little-endian)",
     )
     parser.add_argument(
+        "--no-ego",
+        action="store_true",
+        help="Do not add the cyan ego vehicle marker vertices (label=255)",
+    )
+    parser.add_argument(
         "--grid",
         type=int,
         nargs=3,
@@ -189,6 +194,45 @@ def _load_grid(path: Path, grid: tuple[int, int, int]) -> np.ndarray:
     return raw.reshape(grid)
 
 
+def _ego_vertices() -> np.ndarray:
+    """Cyan wireframe box approximating ego vehicle in LiDAR coordinates.
+
+    Box spans x[-2.0, 2.0], y[-0.9, 0.9], z[-1.6, -0.4] (metres) around the
+    LiDAR origin, sampled along the 12 cuboid edges every 0.1 m.
+    Label property is 255 for ego vertices (normal voxels are 0..19).
+    """
+    xs = np.round(np.arange(-2.0, 2.0001, 0.1), 3)
+    ys = np.round(np.arange(-0.9, 0.9001, 0.1), 3)
+    zs = np.round(np.arange(-1.6, -0.3999, 0.1), 3)
+    x_lo, x_hi = xs[0], xs[-1]
+    y_lo, y_hi = ys[0], ys[-1]
+    z_lo, z_hi = zs[0], zs[-1]
+    pts = []
+    for x in xs:
+        for y in (y_lo, y_hi):
+            for z in (z_lo, z_hi):
+                pts.append((x, y, z))
+    for y in ys:
+        for x in (x_lo, x_hi):
+            for z in (z_lo, z_hi):
+                pts.append((x, y, z))
+    for z in zs:
+        for x in (x_lo, x_hi):
+            for y in (y_lo, y_hi):
+                pts.append((x, y, z))
+    uniq = sorted(set(pts))
+    verts = np.empty(len(uniq), dtype=_BINARY_VERTEX_DTYPE)
+    arr = np.asarray(uniq, dtype=np.float32)
+    verts["x"] = arr[:, 0]
+    verts["y"] = arr[:, 1]
+    verts["z"] = arr[:, 2]
+    verts["red"] = 0
+    verts["green"] = 255
+    verts["blue"] = 255
+    verts["label"] = 255
+    return verts
+
+
 def _voxels_to_vertices(
     grid: np.ndarray,
     origin: Sequence[float],
@@ -217,7 +261,7 @@ def _write_ply(path: Path, verts: np.ndarray, fmt: str) -> None:
     header = [
         "ply",
         f"format {'binary_little_endian' if fmt == 'binary' else 'ascii'} 1.0",
-        "comment SSC-RS occupancy voxels, LiDAR frame",
+        "comment SSC-RS occupancy voxels, LiDAR frame; cyan wireframe box label=255 marks ego",
         f"element vertex {len(verts)}",
         "property float x",
         "property float y",
@@ -247,9 +291,19 @@ def _convert_file(
     args: argparse.Namespace,
 ) -> int:
     grid = _load_grid(input_path, tuple(args.grid))
-    verts = _voxels_to_vertices(grid, args.origin, args.voxel_size)
+    voxel_verts = _voxels_to_vertices(grid, args.origin, args.voxel_size)
+    if args.no_ego:
+        verts = voxel_verts
+        ego_count = 0
+    else:
+        ego_verts = _ego_vertices()
+        verts = np.concatenate([voxel_verts, ego_verts])
+        ego_count = len(ego_verts)
     _write_ply(output_path, verts, args.format)
-    print(f"{output_path}: {len(verts)} voxel vertices ({args.format})")
+    print(
+        f"{output_path}: {len(voxel_verts)} voxel vertices + {ego_count} ego vertices "
+        f"({args.format})"
+    )
     return len(verts)
 
 

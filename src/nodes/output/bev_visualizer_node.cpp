@@ -151,6 +151,20 @@ void BEVVisualizerNode::renderBEV(const std::vector<core::PointXYZI>& points,
         drawBox(img, det, colors[cls]);
     }
 
+    // 绘制自车标记 (LiDAR 原点: x=0, y=0 -> 图像底部中心)，朝 +x（图像向上）
+    {
+        const int ego_px = width_ / 2 - static_cast<int>(0.0f * scale_);
+        const int ego_py = height_ - 1 - static_cast<int>((0.0f - origin_x_) * scale_);
+        const std::vector<cv::Point> ego_pts = {
+            {ego_px, ego_py - 22},
+            {ego_px - 10, ego_py - 4},
+            {ego_px + 10, ego_py - 4},
+        };
+        const std::vector<std::vector<cv::Point>> polys = {ego_pts};
+        cv::fillPoly(img, polys, cv::Scalar(255, 255, 0));  // BGR cyan
+        cv::polylines(img, polys, true, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
+    }
+
     // 显示信息
     char buf[128];
     snprintf(buf, sizeof(buf), "Frame: %" PRIu64 " | Dets: %zu",

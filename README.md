@@ -239,7 +239,7 @@ x y z w l h rt id score -1 0 0 0 0
 
 ## BEV 可视化
 
-`bev_visualizer_node` 生成俯视 BEV 图像（PNG），显示点云（灰度）和检测框（彩色），z > -1.5m 的框高亮显示。
+`bev_visualizer_node` 生成俯视 BEV 图像（PNG），显示点云（灰度）和检测框（彩色），z > -1.5m 的框高亮显示；在 LiDAR 世界原点绘制青色三角形自车（Ego）标记。
 
 ## SSC-RS 语义占用预测（纯 LiDAR）
 
@@ -359,6 +359,7 @@ bash tests/verify_sscrs_acceptance.sh
 - 顶点坐标：体素中心 `x = (ix + 0.5)*0.2`，`y = -25.6 + (iy + 0.5)*0.2`，`z = -2.0 + (iz + 0.5)*0.2`
 - 顶点属性：`float x, y, z` + `uchar red, green, blue, label`
 - 类别 0（empty）和 255（GT invalid）跳过；颜色使用内置 SemanticKITTI 语义 RGB 表
+- 默认在世界原点附近附加一个青色自车线框盒（x[-2.0,2.0]、y[-0.9,0.9]、z[-1.6,-0.4]m，`label=255`）；可用 `--no-ego` 关闭
 - 依赖：Python 3 + numpy（不依赖 PyYAML/OpenCV）
 - 支持 `binary_little_endian`（默认，体积小）与 `ascii` 两种 PLY 格式
 
@@ -376,6 +377,8 @@ python3 tools/to_ply/sscrs_to_ply.py \
 
 - `build/out/ply/pred_000000.ply` …（来自 `frame_*/pred_argmax.bin`）
 - `build/out/ply/gt_000000.ply` …（来自 `frame_*/target_labels.bin`）
+
+每个 PLY 默认包含青色自车线框标记；如只需语义体素可加 `--no-ego`。
 
 可用 `--frames 0 1 2` 只导出指定帧，或 `--kinds pred` / `--kinds gt` 只导出其中一类。
 
