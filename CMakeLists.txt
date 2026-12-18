@@ -17,6 +17,8 @@ project(lidar_detection_pipeline
     LANGUAGES CXX CUDA
 )
 
+enable_testing()
+
 # ------------------------------------------------------------------------------
 # 1. 选项配置
 # ------------------------------------------------------------------------------
@@ -78,6 +80,7 @@ if(NOT spdlog_FOUND)
     FetchContent_MakeAvailable(spdlog)
 endif()
 find_package(spdlog REQUIRED)
+find_package(GTest REQUIRED)
 
 # ------------------------------------------------------------------------------
 # 3. 依赖管理
@@ -127,6 +130,41 @@ target_link_libraries(lidar_core
 )
 
 # ------------------------------------------------------------------------------
+# 4.1 SSC-RS 推理组件库
+# ------------------------------------------------------------------------------
+add_library(lidar_sscrs STATIC
+    src/nodes/infer/sscrs/weights.cpp
+    src/nodes/infer/sscrs/sparse_ops.cu
+    src/nodes/infer/sscrs/preprocess.cu
+    src/nodes/infer/sscrs/sparse_conv.cu
+    src/nodes/infer/sscrs/semantic_branch.cpp
+    src/nodes/infer/sscrs/semantic_branch.cu
+    src/nodes/infer/sscrs/sscrs_engine.cpp
+    src/nodes/infer/sscrs/sscrs_engine_kernels.cu
+)
+
+set_target_properties(lidar_sscrs PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+target_include_directories(lidar_sscrs
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/sscrs
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+)
+
+target_link_libraries(lidar_sscrs
+    PUBLIC
+        -lcudart
+)
+
+# ------------------------------------------------------------------------------
 # 5. 节点库构建
 # ------------------------------------------------------------------------------
 
@@ -143,6 +181,7 @@ set(SOURCE_NODE_SOURCES
 set(INFER_NODE_SOURCES
     src/nodes/infer/pointpillar/engine.cpp
     src/nodes/infer/detection_infer_node.cpp
+    src/nodes/infer/occupancy_infer_node.cpp
     src/nodes/infer/common/tensorrt.cpp
     src/nodes/infer/pointpillar/detector.cpp
     src/nodes/infer/pointpillar/pointpillar-scatter.cpp
@@ -161,6 +200,7 @@ set(OUTPUT_NODE_SOURCES
     src/nodes/output/file_writer.cpp
     src/nodes/output/file_output_node.cpp
     src/nodes/output/bev_visualizer_node.cpp
+    src/nodes/output/occupancy_visualizer_node.cpp
 )
 
 # 跟踪节点
@@ -230,6 +270,7 @@ target_link_libraries(lidar_nodes
         spdlog::spdlog
         lidar_core
     PRIVATE
+        lidar_sscrs
         libnvinfer.so
         libnvinfer_plugin.so
 )
@@ -288,6 +329,288 @@ target_link_libraries(test_second
         -lcudart
         libnvinfer.so
         libnvinfer_plugin.so
+)
+
+# ------------------------------------------------------------------------------
+# 7.1 SSC-RS 单元测试
+# ------------------------------------------------------------------------------
+add_executable(test_occupancy_packet tests/sscrs/test_occupancy_packet.cpp)
+
+target_include_directories(test_occupancy_packet
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_occupancy_packet
+    PRIVATE
+        lidar_core
+        GTest::gtest_main
+)
+
+set_target_properties(test_occupancy_packet PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME occupancy_packet COMMAND test_occupancy_packet)
+
+add_executable(test_weights tests/sscrs/test_weights.cpp)
+
+target_include_directories(test_weights
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_weights
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_weights PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME weights COMMAND test_weights)
+
+add_executable(test_sparse_ops tests/sscrs/test_sparse_ops.cpp)
+
+target_include_directories(test_sparse_ops
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_sparse_ops
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_sparse_ops PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME sparse_ops COMMAND test_sparse_ops)
+
+add_executable(test_preprocess tests/sscrs/test_preprocess.cpp)
+
+target_include_directories(test_preprocess
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_preprocess
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_preprocess PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME preprocess COMMAND test_preprocess)
+
+add_executable(test_sparse_conv tests/sscrs/test_sparse_conv.cpp)
+
+target_include_directories(test_sparse_conv
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_sparse_conv
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_sparse_conv PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME sparse_conv COMMAND test_sparse_conv)
+
+add_executable(test_semantic_branch tests/sscrs/test_semantic_branch.cpp)
+
+target_include_directories(test_semantic_branch
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+)
+
+target_link_libraries(test_semantic_branch
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        -lcudart
+)
+
+set_target_properties(test_semantic_branch PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME semantic_branch COMMAND test_semantic_branch)
+
+add_executable(test_dense_engine
+    tests/sscrs/test_dense_engine.cpp
+    src/nodes/infer/common/tensorrt.cpp
+)
+
+target_include_directories(test_dense_engine
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(test_dense_engine
+    PRIVATE
+        GTest::gtest_main
+        -lcudart
+        libnvinfer.so
+)
+
+set_target_properties(test_dense_engine PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME dense_engine COMMAND test_dense_engine)
+
+add_executable(test_sscrs_engine
+    tests/sscrs/test_sscrs_engine.cpp
+    src/nodes/infer/common/tensorrt.cpp
+)
+
+target_include_directories(test_sscrs_engine
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(test_sscrs_engine
+    PRIVATE
+        lidar_sscrs
+        GTest::gtest_main
+        nlohmann_json::nlohmann_json
+        -lcudart
+        libnvinfer.so
+)
+
+set_target_properties(test_sscrs_engine PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME sscrs_engine COMMAND test_sscrs_engine)
+
+add_executable(test_occupancy_infer_node tests/sscrs/test_occupancy_infer_node.cpp)
+
+target_include_directories(test_occupancy_infer_node
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(test_occupancy_infer_node
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+)
+
+set_target_properties(test_occupancy_infer_node PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME occupancy_infer_node COMMAND test_occupancy_infer_node)
+
+if(WITH_OPENCV)
+    add_executable(test_occupancy_visualizer tests/sscrs/test_occupancy_visualizer.cpp)
+
+    target_include_directories(test_occupancy_visualizer
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/output
+    )
+
+    target_compile_definitions(test_occupancy_visualizer PRIVATE WITH_OPENCV)
+
+    target_link_libraries(test_occupancy_visualizer
+        PRIVATE
+            lidar_nodes
+            lidar_core
+            GTest::gtest_main
+            ${OpenCV_LIBS}
+    )
+
+    set_target_properties(test_occupancy_visualizer PROPERTIES
+        LINKER_LANGUAGE CXX
+        CUDA_SEPARABLE_COMPILATION OFF
+        CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+    )
+
+    add_test(NAME occupancy_visualizer COMMAND test_occupancy_visualizer)
+endif()
+
+# ------------------------------------------------------------------------------
+# 7.2 SSC-RS 性能基准
+# ------------------------------------------------------------------------------
+add_executable(sscrs_benchmark
+    tools/benchmark_sscrs.cpp
+    src/nodes/infer/common/tensorrt.cpp
+)
+
+target_include_directories(sscrs_benchmark
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
+        $ENV{TensorRT_Inc}
+)
+
+target_link_libraries(sscrs_benchmark
+    PRIVATE
+        lidar_sscrs
+        -lcudart
+        libnvinfer.so
+)
+
+set_target_properties(sscrs_benchmark PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
 )
 
 # ------------------------------------------------------------------------------

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "lidar_core/core/node.h"
+#include <nlohmann/json.hpp>
 #include <string>
 
 namespace lidar_core {
@@ -11,6 +12,9 @@ namespace nodes {
 class IInferNode : public core::Node {
 public:
     using core::Node::Node;
+
+    // 设置节点参数 (默认空实现，供具体推理节点按需覆盖)
+    virtual void setParams(const nlohmann::json& params) { (void)params; }
 
     // 加载模型文件
     virtual bool loadModel(const std::string& model_path) = 0;
