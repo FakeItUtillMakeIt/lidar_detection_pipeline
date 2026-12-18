@@ -107,6 +107,8 @@ Detection[]
 | `detection_infer` | PointPillar 推理 | `model_path`, `score_thresh`, `nms_thresh` |
 | `file_output` | 输出检测结果的 .txt 文件 | `output_dir`, `output_type` |
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
+| `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
+| `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `tracker` | OC-SORT 跟踪 | `det_thresh`, `max_age`, `iou_threshold` |
 | `attribute` | 属性计算 | `dt` |
 
@@ -236,6 +238,120 @@ x y z w l h rt id score -1 0 0 0 0
 ## BEV 可视化
 
 `bev_visualizer_node` 生成俯视 BEV 图像（PNG），显示点云（灰度）和检测框（彩色），z > -1.5m 的框高亮显示。
+
+## SSC-RS 语义占用预测（纯 LiDAR）
+
+在现有检测管线之外，新增了基于 **SSC-RS**（`Jieqianyu/SSC-RS`，MIT）的纯 LiDAR 3D 语义占用预测链路：
+
+- 输入：KITTI 风格 `.bin` 点云（`x, y, z, intensity`）
+- 输出栅格：`256 × 256 × 32`（x, y, z，单位体素 0.2 m）
+  - x：`[0, 51.2]` m，y：`[-25.6, 25.6]` m，z：`[-2.0, 4.4]` m
+- 20 类（0 = empty，1..19 = SemanticKITTI 语义类，按上游 `learning_map_inv` 顺序）
+- 输出 `OccupancyPacket.classes`：长度 `256*256*32` 的 `uint8` 数组，索引 `(x*256 + y)*32 + z`
+
+### 运行
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_sscrs.json
+```
+
+配置 `config/pipeline_sscrs.json` 使用 `bin_source → occupancy_infer → occupancy_visualizer`：
+
+- 输入：`./sscrs_assets/SemanticKITTI/dataset/sequences/08/velodyne`（相对于 `build/`）
+- 引擎：`./sscrs_assets/export/dense_head.engine`
+- 权重：`./sscrs_assets/export/sscrs_weights.bin`
+- 输出 PNG：`build/out/occupancy/occupancy_000000.png` …
+
+每个非空 `(x,y)` 取 z 方向最高的非空语义类别，按 SemanticKITTI 颜色表着色，输出 `512×512` PNG。
+
+### 资产与模型准备（首次）
+
+以下资产位于 `build/` 下，默认被 `.gitignore` 忽略：
+
+```bash
+# 1. 准备参考环境、SSC-RS 源码、官方权重与 SemanticKITTI 子集
+bash tools/sscrs_reference/setup_reference.sh
+
+# 2. 导出运行时权重（SSCR 格式，供 C++/CUDA 读取）
+build/sscrs_ref/venv/bin/python tools/sscrs_export.py \
+  --weights build/sscrs_assets/weights/weights_epoch_035.pth \
+  --out build/sscrs_assets/export/sscrs_weights.bin
+
+# 3. 导出 DenseHead ONNX（纯标准算子，无自定义插件）
+build/sscrs_ref/venv/bin/python tools/sscrs_export.py \
+  --weights build/sscrs_assets/weights/weights_epoch_035.pth \
+  --onnx build/sscrs_assets/export/dense_head.onnx
+
+# 4. 构建 TensorRT DenseHead 引擎
+bash tools/build_sscrs_dense_engine.sh
+
+# 5. （可选）生成 Golden fixtures，供单元测试与 parity 验证
+build/sscrs_ref/venv/bin/python tools/sscrs_reference/export_fixtures.py
+```
+
+### 测试与验收
+
+```bash
+# 评估/可视化集成测试（需要先编译 lidar_app）
+bash tests/verify_sscrs_files.sh
+
+# 全量验收：10 个 CTest + benchmark FPS + SSC-RS/现有检测可视化回归
+bash tests/verify_sscrs_acceptance.sh
+```
+
+当前机器（RTX 5060 8GB）参考结果：推理路径 benchmark 约 **18 FPS**（3 帧固定夹具的 argmax 一致率 ≥ 0.9999，参考 mIoU 见 `build/sscrs_assets/fixtures/frame_*/meta.json`）。
+
+## PLY 体素图导出（tools/to_ply）
+
+`tools/to_ply/sscrs_to_ply.py` 将占用类别栅格（`uint8 [256,256,32]`，x,y,z C-order）转换为彩色 PLY 点云，每个非空体素对应一个顶点：
+
+- 顶点坐标：体素中心 `x = (ix + 0.5)*0.2`，`y = -25.6 + (iy + 0.5)*0.2`，`z = -2.0 + (iz + 0.5)*0.2`
+- 顶点属性：`float x, y, z` + `uchar red, green, blue, label`
+- 类别 0（empty）和 255（GT invalid）跳过；颜色使用内置 SemanticKITTI 语义 RGB 表
+- 依赖：Python 3 + numpy（不依赖 PyYAML/OpenCV）
+- 支持 `binary_little_endian`（默认，体积小）与 `ascii` 两种 PLY 格式
+
+### 从 golden fixtures 导出预测图 / GT
+
+```bash
+python3 tools/to_ply/sscrs_to_ply.py \
+  --fixtures-root build/sscrs_assets/fixtures \
+  --out-dir build/out/ply \
+  --kinds pred gt \
+  --format binary
+```
+
+输出：
+
+- `build/out/ply/pred_000000.ply` …（来自 `frame_*/pred_argmax.bin`）
+- `build/out/ply/gt_000000.ply` …（来自 `frame_*/target_labels.bin`）
+
+可用 `--frames 0 1 2` 只导出指定帧，或 `--kinds pred` / `--kinds gt` 只导出其中一类。
+
+### 从原始占用栅格 `.bin` 导出
+
+输入文件为 `uint8` 原始数组，长度 `256*256*32 = 2,097,152`，x,y,z C-order（0..19 为类别，0 视为空；255 忽略）。
+
+```bash
+# 单个文件
+python3 tools/to_ply/sscrs_to_ply.py \
+  --input path/to/classes.bin \
+  --output build/out/ply/classes.ply \
+  --format binary
+
+# 目录批量转换（输出 <stem>.ply）
+python3 tools/to_ply/sscrs_to_ply.py \
+  --input-dir path/to/raw_grids \
+  --out-dir build/out/ply \
+  --pattern '*.bin'
+```
+
+生成的点云/体素图可直接用 MeshLab、CloudCompare 或 Open3D 打开。例如，当前工作机已将 `data/test_1/pointcloud` 的 108 帧预测结果导出到：
+
+```text
+build/out/ply_test1/pred_000000.ply … pred_000107.ply
+```
 
 ## 性能
 
