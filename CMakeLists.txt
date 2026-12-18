@@ -290,7 +290,7 @@ endif()
 # ------------------------------------------------------------------------------
 # 6. 主程序构建
 # ------------------------------------------------------------------------------
-add_executable(lidar_app example/pointpillar_main.cpp 
+add_executable(lidar_app example/main.cpp 
     ${PROJECT_SOURCE_DIR}/3rd_party/log_mgr/log_mgr.cpp)
 
 target_link_libraries(lidar_app

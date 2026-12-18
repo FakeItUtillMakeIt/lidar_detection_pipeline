@@ -20,8 +20,8 @@
             "id": "occ_infer",
             "type": "occupancy_infer",
             "params": {
-                "model_path": "./sscrs_assets/export/dense_head.engine",
-                "weights_path": "./sscrs_assets/export/sscrs_weights.bin"
+                "model_path": "/home/sevnce/project/lidar_detection_pipeline/model/sscrs/dense_head.engine",
+                "weights_path": "/home/sevnce/project/lidar_detection_pipeline/model/sscrs/sscrs_weights.bin"
             }
         },
         {
