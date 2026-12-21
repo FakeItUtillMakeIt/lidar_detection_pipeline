@@ -1,6 +1,7 @@
 // src/nodes/mapping/temporal_occupancy_map.h
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -18,7 +19,8 @@ public:
     std::shared_ptr<const core::TemporalOccupancySnapshot> update(
         const core::OccupancyPacket& occupancy,
         const core::EgoPosePacket& pose,
-        core::TemporalMapStats* stats = nullptr);
+        core::TemporalMapStats* stats = nullptr,
+        const core::CameraColorObservation* camera = nullptr);
 
     void reset();
 
@@ -51,6 +53,8 @@ private:
     std::vector<float> confidence_;
     std::vector<uint64_t> last_update_ns_;
     std::vector<uint8_t> visible_classes_;
+    std::vector<std::array<uint8_t, 3>> color_rgb_;
+    std::vector<uint8_t> color_valid_;
     size_t map_occupied_count_ = 0;
     uint64_t last_time_ns_ = 0;
     uint64_t frame_counter_ = 0;

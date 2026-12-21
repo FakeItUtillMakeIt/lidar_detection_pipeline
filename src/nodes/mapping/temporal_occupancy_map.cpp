@@ -14,6 +14,12 @@ namespace nodes {
 
 namespace {
 constexpr float kZOriginOffset = -core::OccupancyPacket::kOriginZ;  // 2.0 m
+struct ColorWinner {
+    size_t map_idx = std::numeric_limits<size_t>::max();
+    int u = 0;
+    int v = 0;
+};
+static_assert(sizeof(std::array<uint8_t, 3>) == 3, "RGB array must be tightly packed");
 
 template <typename T>
 void shiftArrayX(std::vector<T>& a, int w, int h, int d, int dx) {
@@ -108,6 +114,8 @@ void TemporalOccupancyMap::reset() {
     confidence_.clear();
     last_update_ns_.clear();
     visible_classes_.clear();
+    color_rgb_.clear();
+    color_valid_.clear();
     map_occupied_count_ = 0;
     origin_x_ = 0.0f;
     origin_y_ = 0.0f;
@@ -134,6 +142,13 @@ void TemporalOccupancyMap::initializeAtPose(const core::EgoPosePacket& pose) {
     confidence_.assign(total, 0.0f);
     last_update_ns_.assign(total, 0);
     visible_classes_.assign(total, 0);
+    if (config_.enable_color) {
+        color_rgb_.assign(total, std::array<uint8_t, 3>{0, 0, 0});
+        color_valid_.assign(total, 0);
+    } else {
+        color_rgb_.clear();
+        color_valid_.clear();
+    }
     map_occupied_count_ = 0;
     initialized_ = true;
     last_time_ns_ = 0;
@@ -180,6 +195,15 @@ void TemporalOccupancyMap::shiftCells(int dx, int dy, int dz) {
     shiftArrayZ(confidence_, width_, height_, depth_, dz);
     shiftArrayZ(last_update_ns_, width_, height_, depth_, dz);
     shiftArrayZ(visible_classes_, width_, height_, depth_, dz);
+
+    if (!color_rgb_.empty()) {
+        shiftArrayX(color_rgb_, width_, height_, depth_, dx);
+        shiftArrayY(color_rgb_, width_, height_, depth_, dy);
+        shiftArrayZ(color_rgb_, width_, height_, depth_, dz);
+        shiftArrayX(color_valid_, width_, height_, depth_, dx);
+        shiftArrayY(color_valid_, width_, height_, depth_, dy);
+        shiftArrayZ(color_valid_, width_, height_, depth_, dz);
+    }
 
     map_occupied_count_ = static_cast<size_t>(
         std::count_if(visible_classes_.begin(), visible_classes_.end(),
@@ -235,6 +259,11 @@ void TemporalOccupancyMap::recenterIfNeeded(float ego_x, float ego_y, float ego_
         std::fill(confidence_.begin(), confidence_.end(), 0.0f);
         std::fill(last_update_ns_.begin(), last_update_ns_.end(), 0);
         std::fill(visible_classes_.begin(), visible_classes_.end(), 0);
+        if (!color_rgb_.empty()) {
+            std::fill(color_rgb_.begin(), color_rgb_.end(),
+                      std::array<uint8_t, 3>{0, 0, 0});
+            std::fill(color_valid_.begin(), color_valid_.end(), 0);
+        }
         map_occupied_count_ = 0;
         origin_x_ = ego_x - static_cast<float>(width_) * resolution_ * 0.5f;
         origin_y_ = ego_y - static_cast<float>(height_) * resolution_ * 0.5f;
@@ -283,6 +312,10 @@ void TemporalOccupancyMap::applyDecaySweep(
         } else {
             visible_classes_[idx] = 0;
         }
+        if (!visible && !color_rgb_.empty() && idx < color_valid_.size()) {
+            color_valid_[idx] = 0;
+            color_rgb_[idx] = {0, 0, 0};
+        }
         if (was_visible && !visible) {
             map_occupied_count_ = map_occupied_count_ > 0 ? map_occupied_count_ - 1 : 0;
             if (snapshot.classes[idx] != 0) snapshot.classes[idx] = 0;
@@ -295,7 +328,7 @@ void TemporalOccupancyMap::applyDecaySweep(
 
 std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::update(
     const core::OccupancyPacket& occupancy, const core::EgoPosePacket& pose,
-    core::TemporalMapStats* stats) {
+    core::TemporalMapStats* stats, const core::CameraColorObservation* camera) {
     const auto start_time = std::chrono::steady_clock::now();
     core::TemporalMapStats local_stats;
     core::TemporalMapStats& out_stats = stats ? *stats : local_stats;
@@ -355,6 +388,35 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     const size_t map_occupied_before = map_occupied_count_;
     size_t touched_visible_before = 0;
 
+    bool use_camera = false;
+    int cam_w = 0;
+    int cam_h = 0;
+    float cam_min_depth = 0.0f;
+    std::array<float, 12> cam_projection{};
+    if (config_.enable_color && camera && camera->rgb && camera->width > 0 &&
+        camera->height > 0) {
+        bool projection_finite = true;
+        for (float v : camera->projection) {
+            if (!std::isfinite(v)) projection_finite = false;
+        }
+        if (projection_finite) {
+            use_camera = true;
+            cam_w = camera->width;
+            cam_h = camera->height;
+            cam_min_depth = std::isfinite(camera->min_depth)
+                                ? std::max(0.0f, camera->min_depth)
+                                : 0.5f;
+            cam_projection = camera->projection;
+        }
+    }
+    std::vector<float> color_zbuf;
+    std::vector<ColorWinner> color_winners;
+    if (use_camera) {
+        const size_t pixels = static_cast<size_t>(cam_w) * static_cast<size_t>(cam_h);
+        color_zbuf.assign(pixels, std::numeric_limits<float>::infinity());
+        color_winners.assign(pixels, ColorWinner{});
+    }
+
     for (int x = 0; x < kW; ++x) {
         const float plx = lx0 + (static_cast<float>(x) + 0.5f) * kVoxel;
         for (int y = 0; y < kH; ++y) {
@@ -390,11 +452,31 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
                 }
 
                 const size_t idx = cellIndex(mx, my, mz);
+                if (use_camera && c != 0) {
+                    float u = 0.0f, v = 0.0f, depth = 0.0f;
+                    if (core::projectLidarPoint(cam_projection, plx, ply, plz, u, v, depth) &&
+                        depth > cam_min_depth && u >= 0.0f && v >= 0.0f &&
+                        u < static_cast<float>(cam_w) &&
+                        v < static_cast<float>(cam_h)) {
+                        const int px = static_cast<int>(u);
+                        const int py = static_cast<int>(v);
+                        if (px >= 0 && py >= 0 && px < cam_w && py < cam_h) {
+                            const size_t pidx =
+                                static_cast<size_t>(py) * static_cast<size_t>(cam_w) +
+                                static_cast<size_t>(px);
+                            if (depth < color_zbuf[pidx]) {
+                                color_zbuf[pidx] = depth;
+                                color_winners[pidx] = ColorWinner{idx, px, py};
+                            }
+                        }
+                    }
+                }
                 uint8_t& cls = classes_[idx];
                 if (c == 0 && cls == 0) {
                     // Empty observation on an already-empty map cell: no state changes.
                     continue;
                 }
+                const uint8_t old_cls = cls;
                 float& conf = confidence_[idx];
                 uint64_t& last = last_update_ns_[idx];
                 const bool was_visible =
@@ -442,10 +524,41 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
                 if (now_visible) {
                     visible_classes_[idx] = cls;
                     if (!was_visible) map_occupied_count_++;
+                    if (!color_rgb_.empty() && cls != old_cls) {
+                        color_valid_[idx] = 0;
+                        color_rgb_[idx] = {0, 0, 0};
+                    }
                 } else {
                     visible_classes_[idx] = 0;
+                    if (!color_rgb_.empty()) {
+                        color_valid_[idx] = 0;
+                        color_rgb_[idx] = {0, 0, 0};
+                    }
                     if (was_visible && map_occupied_count_ > 0) map_occupied_count_--;
                 }
+            }
+        }
+    }
+
+    if (use_camera && !color_rgb_.empty()) {
+        for (int py = 0; py < cam_h; ++py) {
+            const size_t row = static_cast<size_t>(py) * static_cast<size_t>(cam_w);
+            for (int px = 0; px < cam_w; ++px) {
+                const ColorWinner& winner = color_winners[row + static_cast<size_t>(px)];
+                if (winner.map_idx == std::numeric_limits<size_t>::max()) continue;
+                const size_t idx = winner.map_idx;
+                if (classes_[idx] == 0 ||
+                    confidence_[idx] < config_.occupied_threshold) {
+                    continue;
+                }
+                const size_t img_idx =
+                    (static_cast<size_t>(winner.v) * static_cast<size_t>(cam_w) +
+                     static_cast<size_t>(winner.u)) * 3u;
+                color_rgb_[idx] = std::array<uint8_t, 3>{
+                    camera->rgb[img_idx], camera->rgb[img_idx + 1u],
+                    camera->rgb[img_idx + 2u]};
+                color_valid_[idx] = 1;
+                out_stats.color_updated++;
             }
         }
     }
@@ -459,6 +572,13 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     snapshot->origin_y = origin_y_;
     snapshot->origin_z = origin_z_;
     snapshot->classes = visible_classes_;
+    if (config_.enable_color && !color_rgb_.empty() &&
+        color_rgb_.size() == visible_classes_.size() &&
+        color_valid_.size() == visible_classes_.size()) {
+        snapshot->rgb.resize(color_rgb_.size() * 3u);
+        std::memcpy(snapshot->rgb.data(), color_rgb_.data(), snapshot->rgb.size());
+        snapshot->color_valid = color_valid_;
+    }
     out_stats.map_occupied = map_occupied_count_;
     out_stats.retained_occupied =
         map_occupied_before >= touched_visible_before

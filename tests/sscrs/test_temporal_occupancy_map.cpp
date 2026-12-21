@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -325,4 +326,125 @@ TEST(TemporalOccupancyMapTest, RecenterBeyondMapExtentClearsSafely) {
     checkAxis(13.0f, 0.0f, 0.0f);   // > map x extent (64 * 0.2 = 12.8 m)
     checkAxis(0.0f, 13.0f, 0.0f);   // > map y extent
     checkAxis(0.0f, 0.0f, 20.0f);   // > map z extent (32 * 0.2 = 6.4 m)
+}
+
+TEST(TemporalOccupancyMapTest, CameraColorProjectionAndOcclusion) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.use_free_space_clearing = true;
+    TemporalOccupancyMap map(cfg);
+
+    std::vector<uint8_t> rgb(8u * 8u * 3u, 0);
+    auto setPixel = [&](int u, int v, uint8_t r, uint8_t g, uint8_t b) {
+        const size_t p = (static_cast<size_t>(v) * 8u + static_cast<size_t>(u)) * 3u;
+        rgb[p] = r; rgb[p + 1] = g; rgb[p + 2] = b;
+    };
+    setPixel(4, 0, 200, 10, 20);   // winner ray for voxels A (near) and B (far)
+    setPixel(1, 1, 10, 180, 30);   // voxel C
+
+    lidar_core::core::CameraColorObservation camera;
+    camera.rgb = rgb.data();
+    camera.width = 8;
+    camera.height = 8;
+    camera.min_depth = 0.5f;
+    camera.projection = std::array<float, 12>{
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0};
+
+    auto occ = makeEmptyOccupancy(0, 0);
+    setClass(*occ, 25, 128, 15, 1);  // A: p=(5.1,0.1,1.1), depth 1.1, pixel (4,0)
+    setClass(*occ, 29, 128, 16, 1);  // B: p=(5.9,0.1,1.3), depth 1.3, same pixel (4,0)
+    setClass(*occ, 8, 135, 15, 1);   // C: p=(1.7,1.5,1.1), pixel (1,1)
+
+    TemporalMapStats stats;
+    auto snapshot = map.update(*occ, makePose(0.0f, 0.0f, 0.0f), &stats, &camera);
+    ASSERT_NE(snapshot, nullptr);
+    ASSERT_TRUE(snapshot->hasColor());
+    EXPECT_EQ(stats.color_updated, 2u);
+
+    auto cell = [&](float wx, float wy, float wz) -> size_t {
+        const int ix = static_cast<int>(std::floor((wx - snapshot->origin_x) / snapshot->resolution));
+        const int iy = static_cast<int>(std::floor((wy - snapshot->origin_y) / snapshot->resolution));
+        const int iz = static_cast<int>(std::floor((wz - snapshot->origin_z) / snapshot->resolution));
+        return snapshot->index(ix, iy, iz);
+    };
+    const size_t idx_a = cell(5.1f, 0.1f, 1.1f);
+    const size_t idx_b = cell(5.9f, 0.1f, 1.3f);
+    const size_t idx_c = cell(1.7f, 1.5f, 1.1f);
+    EXPECT_EQ(snapshot->color_valid[idx_a], 1);
+    EXPECT_EQ(snapshot->rgb[idx_a * 3u + 0u], 200);
+    EXPECT_EQ(snapshot->rgb[idx_a * 3u + 1u], 10);
+    EXPECT_EQ(snapshot->rgb[idx_a * 3u + 2u], 20);
+    EXPECT_EQ(snapshot->color_valid[idx_b], 0);
+    EXPECT_EQ(snapshot->color_valid[idx_c], 1);
+    EXPECT_EQ(snapshot->rgb[idx_c * 3u + 0u], 10);
+    EXPECT_EQ(snapshot->rgb[idx_c * 3u + 1u], 180);
+    EXPECT_EQ(snapshot->rgb[idx_c * 3u + 2u], 30);
+
+    // Color persists when a later frame does not observe the cells
+    // (ego moved +6m: the world cell is behind the SSC forward footprint).
+    auto occ_empty = makeEmptyOccupancy(1, 0);
+    auto snapshot2 = map.update(*occ_empty, makePose(6.0f, 0.0f, 0.0f), nullptr, nullptr);
+    ASSERT_NE(snapshot2, nullptr);
+    ASSERT_TRUE(snapshot2->hasColor());
+    EXPECT_EQ(snapshot2->color_valid[idx_a], 1);
+    EXPECT_EQ(snapshot2->rgb[idx_a * 3u + 0u], 200);
+
+    // Empty observations of the cell clear occupancy and its color.
+    map.update(*occ_empty, makePose(0.0f, 0.0f, 0.0f), nullptr, nullptr);
+    auto snapshot3 = map.update(*occ_empty, makePose(0.0f, 0.0f, 0.0f), nullptr, nullptr);
+    ASSERT_NE(snapshot3, nullptr);
+    EXPECT_EQ(map.classAtWorld(5.1f, 0.1f, 1.1f), 0);
+    EXPECT_EQ(snapshot3->color_valid[idx_a], 0);
+}
+
+TEST(TemporalOccupancyMapTest, CameraColorDisabledAndShiftColorConsistency) {
+    auto occ = makeEmptyOccupancy(0, 0);
+    setClass(*occ, 25, 128, 15, 1);
+    std::vector<uint8_t> rgb(8u * 8u * 3u, 7);
+    lidar_core::core::CameraColorObservation camera;
+    camera.rgb = rgb.data();
+    camera.width = 8;
+    camera.height = 8;
+    camera.projection = std::array<float, 12>{
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+
+    TemporalOccupancyMap disabled(makeConfig());
+    auto snap_disabled = disabled.update(*occ, makePose(0.0f, 0.0f, 0.0f), nullptr, &camera);
+    ASSERT_NE(snap_disabled, nullptr);
+    EXPECT_FALSE(snap_disabled->hasColor());
+
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.use_free_space_clearing = false;
+    cfg.recenter_threshold_cells = 4;
+    TemporalOccupancyMap map(cfg);
+    auto snap0 = map.update(*occ, makePose(0.0f, 0.0f, 0.0f), nullptr, &camera);
+    ASSERT_NE(snap0, nullptr);
+    ASSERT_TRUE(snap0->hasColor());
+    const int ix0 = static_cast<int>(std::floor((5.1f - snap0->origin_x) / snap0->resolution));
+    const int iy0 = static_cast<int>(std::floor((0.1f - snap0->origin_y) / snap0->resolution));
+    const int iz0 = static_cast<int>(std::floor((1.1f - snap0->origin_z) / snap0->resolution));
+    const size_t idx0 = snap0->index(ix0, iy0, iz0);
+    EXPECT_EQ(snap0->color_valid[idx0], 1);
+    EXPECT_EQ(snap0->rgb[idx0 * 3u + 0u], 7);
+
+    auto occ_empty = makeEmptyOccupancy(1, 0);
+    auto snap1 = map.update(*occ_empty, makePose(10.0f, 0.0f, 0.0f), nullptr, nullptr);
+    ASSERT_NE(snap1, nullptr);
+    ASSERT_TRUE(snap1->hasColor());
+    const int ix1 = static_cast<int>(std::floor((5.1f - snap1->origin_x) / snap1->resolution));
+    const size_t idx1 = snap1->index(ix1, iy0, iz0);
+    EXPECT_EQ(snap1->color_valid[idx1], 1);
+    EXPECT_EQ(snap1->rgb[idx1 * 3u + 0u], 7);
+
+    // reset_map reinitializes colors as empty.
+    auto reset_pose = makePose(20.0f, 0.0f, 0.0f, 0.0f, true, true);
+    auto snap2 = map.update(*occ_empty, reset_pose, nullptr, nullptr);
+    ASSERT_NE(snap2, nullptr);
+    ASSERT_TRUE(snap2->hasColor());
+    for (uint8_t v : snap2->color_valid) {
+        EXPECT_EQ(v, 0);
+    }
 }
