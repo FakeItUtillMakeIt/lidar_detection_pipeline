@@ -112,8 +112,8 @@ Detection[]
 | `cloud_fanout` | 点云广播扇出，同时驱动检测与占用分支 | 无 |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
 | `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
-| `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames` |
-| `temporal_map_visualizer` | 时序局部占用地图 BEV PNG 可视化（含 Ego 标记） | `output_dir`, `output_type`, `scale` |
+| `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth` |
+| `temporal_map_visualizer` | 时序局部占用地图 BEV PNG/MP4 可视化（含 Ego 标记与相机 RGB） | `output_dir`, `output_type`, `scale`, `video_path`, `video_fps` |
 | `tracker` | OC-SORT 跟踪 | `det_thresh`, `max_age`, `iou_threshold` |
 | `attribute` | 属性计算 | `dt` |
 
@@ -354,6 +354,28 @@ bash tests/verify_sscrs_temporal.sh
 - `TemporalOccupancySnapshot` 已预留 `rgb` / `color_valid` 字段与 `hasColor()` 接口，供后续相机彩色投影阶段使用；本阶段不接入相机。
 - 已知限制：SSC-RS 只覆盖自车前方 51.2m；`data/test_1` 没有真值位姿，集成验收以合成单测精度 + 真实序列的位姿健康度/位移/历史保留/PNG 差异指标为准；尚未接入 costmap/规划器或 3D 实时渲染。
 
+#### 相机着色与时序 MP4
+
+`config/pipeline_sscrs_temporal_color.json` 在时序模式基础上开启相机彩色投影（Phase 2）：
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_sscrs_temporal_color.json
+cd ..
+bash tests/verify_sscrs_temporal_color.sh
+```
+
+- 相机参数：`enable_color: true`、`camera_image_dir: "../data/test_1/image"`、`calib_velo_to_cam: "../data/test_1/calib_velo_to_cam.txt"`、`calib_cam_to_cam: "../data/test_1/calib_cam_to_cam.txt"`、`camera_index: 2`、`camera_image_digits: 10`、`camera_min_depth: 0.5`。
+- 标定与投影：C++ `CameraColorProjector` 解析 KITTI 标定并预合成 3×4 `P = P_rect_02 * R_rect_00 * [R|T]_velo_cam`；按 `frame_id` 读取 `%010llu.png` 彩色图像；对当前帧非空占用体素投影并按像素深度缓冲仅保留最近可见表面，遮挡/视野外/无效深度体素不写入颜色。颜色只保存于地图 `rgb/color_valid` 用于可视化，不改变语义类别、costmap 或规划器；被空闲清除/衰减的体素同步清除颜色。
+- 可视化与视频：`temporal_map_visualizer` 支持可选 `video_path`（如 `./out/temporal_map_color.mp4`）与 `video_fps`（默认 10.0），使用 OpenCV `VideoWriter` 写 H.264（`avc1`，不可用时回退 `mp4v`）；未配置 `video_path` 时行为与原 PNG 输出一致。有效相机颜色优先显示，无相机颜色的体素回退 SemanticKITTI 语义色；Ego 标记保持青色。
+- 输出：`build/out/temporal_map_color/temporal_map_*.png`（108 帧彩色 BEV）与 `build/out/temporal_map_color.mp4`（108 帧、640×640、10 FPS、H.264/yuv420p）。
+- 限制：`data/test_1` 只有前视相机 02，后向/侧向/视野外/被遮挡表面无真实 RGB；相机与 LiDAR 为离线帧对齐；当前参考性能约 4.8 FPS（含图像读取、投影与 MP4 编码）。
+
+```bash
+# 彩色验收会检查 108 张 PNG、MP4 帧数/尺寸、color_updated 统计与非语义调色板像素
+bash tests/verify_sscrs_temporal_color.sh
+```
+
 ### 资产与模型准备（首次）
 
 以下资产位于 `build/` 下，默认被 `.gitignore` 忽略：
@@ -385,10 +407,13 @@ build/sscrs_ref/venv/bin/python tools/sscrs_reference/export_fixtures.py
 # 评估/可视化集成测试（需要先编译 lidar_app）
 bash tests/verify_sscrs_files.sh
 
-# 时序局部占用地图集成验收（108 帧 test_1）
+# 时序局部占用地图集成验收（108 帧 test_1，含可选 MP4）
 bash tests/verify_sscrs_temporal.sh
 
-# 全量验收：全部 CTest（当前 18 项）+ benchmark FPS + SSC-RS/现有检测可视化/时序地图回归
+# 相机着色时序地图验收（彩色 PNG + MP4）
+bash tests/verify_sscrs_temporal_color.sh
+
+# 全量验收：全部 CTest（当前 19 项）+ benchmark FPS + SSC-RS/现有检测可视化/时序地图/相机着色回归
 bash tests/verify_sscrs_acceptance.sh
 ```
 
