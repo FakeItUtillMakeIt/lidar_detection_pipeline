@@ -109,6 +109,7 @@ public:
     PoseSource source = PoseSource::LidarOdometry;
     std::array<float, 16> transform{};          // 行主序 4x4 T_world_lidar
     bool degraded = false;                      // 外部缺失降级或 ICP 失败降级标志
+    bool reset_map = false;                     // true 表示世界坐标系发生切换，地图应先清空再融合本帧
 };
 ```
 
@@ -173,13 +174,22 @@ public:
 核心接口：
 
 ```cpp
+struct TemporalMapStats {
+    size_t observed_occupied = 0;
+    size_t observed_empty = 0;
+    size_t map_occupied = 0;       // 当前输出为占用的体素总数
+    size_t retained_occupied = 0;  // 当前占用但本帧未被观测更新（last_update_ns < 当前帧时间）的体素
+    int recenter_count = 0;        // 累计水平/垂直回中次数
+    float update_ms = 0.0f;
+};
+
 class TemporalOccupancyMap {
 public:
     explicit TemporalOccupancyMap(const TemporalMapConfig& config);
     // 输入单帧占用与位姿；返回新的不可变快照（或 nullptr 表示输入无效/丢帧）
     std::shared_ptr<const TemporalOccupancySnapshot> update(
         const OccupancyPacket& occupancy, const EgoPosePacket& pose,
-        float* update_ms = nullptr);
+        TemporalMapStats* stats = nullptr);
     void reset();
     const TemporalMapConfig& config() const;
     // 测试/诊断访问器
@@ -190,11 +200,12 @@ public:
 
 实现语义：
 
-1. **输入校验**：pose.valid 为 false、变换含 NaN/Inf 时返回 `nullptr` 并记日志；`occupancy.classes.size()` 与 `kSpatialNumel` 不符时返回 `nullptr`。
+1. **输入校验**：pose.valid 为 false、变换含 NaN/Inf 时返回 `nullptr` 并记日志；`occupancy.classes.size()` 与 `kSpatialNumel` 不符时返回 `nullptr`。若 `pose.reset_map` 为 true，地图在检查通过后先 `reset()` 再处理本帧（清空历史并在本帧位姿处重新初始化窗口）。
 2. **初始/滚动窗口**：
-   - 首帧根据自车 world 坐标初始化窗口：x/y 以自车为中心（`origin = ego_xy - half_extent`），z 原点 `origin_z = ego_z - 2.0f`（对齐 SSC-RS z 范围）；
-   - 每帧更新前检查自车相对窗口中心 x/y 偏移：超过 `recenter_threshold_cells * resolution` 时按整格平移地图回中（丢弃越界列/行、新边缘清零），更新 origin；z 同理按 `z_recenter_threshold_cells`；
-   - 平移后的地图保留仍在窗口内的历史体素（按新 origin 重新索引）。
+   - 首帧根据自车 world 坐标初始化窗口：x/y 以自车为中心（`origin = ego_xy - half_extent`），z 原点 `origin_z = ego_z - 2.0f`（对齐 SSC-RS z 范围，即自车应位于 z 方向距底边 10 格处）；
+   - 每帧更新前检查自车相对窗口中心 x/y 偏移：超过 `recenter_threshold_cells * resolution` 时按整格平移地图回中（丢弃越界列/行、新边缘清零），更新 origin，`recenter_count++`；
+   - **z 方向回中（明确规则）**：目标偏移保持 `ego_z - origin_z ≈ 2.0m`（10 cells）。以 `deviation = |ego_z - origin_z - 2.0f|` 计算偏差，当 `deviation > z_recenter_threshold_cells * resolution`（默认 `8*0.2=1.6m`）时按整格平移 z 层，使新 `origin_z` 尽量回到 `ego_z - 2.0f`（位于 0.2m 栅格量化误差内），`recenter_count++`；不是把自车放到 6.4m 高窗口的几何中心（几何中心在 `ego_z+1.2m`，会导致顶部/底部裁剪），从而不裁掉 SSC-RS 的 z 范围；
+   - 平移后的地图保留仍在窗口内的历史体素（按新 origin 重新索引），新暴露区域为空。z 平移对 x/y 历史体素同样按新 z origin 重新索引。
 3. **时间基准**：`t = occupancy.timestamp_ns`；若该帧或上一帧 timestamp 无效（0/非递增），使用 `nominal_frame_dt_s` 推导等效时间。创建/更新体素时记录 `last_update_ns`。
 4. **懒衰减 + 周期扫描**：每次触碰某体素时先按 `dt` 做 `conf *= 0.5^(dt / half_life)`；每 `decay_sweep_interval_frames` 帧对全图做一次衰减和清理（低于 `min_confidence` 清空）。衰减在 Phase 1 默认启用，可通过配置调长半衰期以保留静态环境。
 5. **单帧融合**：遍历 `OccupancyPacket` 的 `256×256×32` 个体素中心 `p_l = origin_s + (i+0.5)*0.2`，用当前位姿变换到 world：`p_w = R*p_l + t`；映射到滚动窗口 index；越界丢弃。
@@ -204,8 +215,8 @@ public:
      - `class != c`（冲突）：`conf -= conflict_alpha`；若 `conf <= 0` 则切换 `class = c`, `conf = hit_alpha`；
    - `c == 0`（空闲观测，`use_free_space_clearing` 为 true）：`conf = max(0, conf - miss_alpha)`；`conf <= 0` 时 `class = 0`, `conf = 0`；
    - 所有更新后 clamp 到 [0,1]；只更新观测窗口内的体素，窗口外历史不受影响（保留）。
-6. **快照输出**：从地图内部状态生成 `TemporalOccupancySnapshot`：`classes` 仅输出 `class != 0 && conf >= occupied_threshold` 的体素，否则 0；附带回传当前帧 `ego_x/y/z/yaw`（从位姿取平移与 yaw = `atan2(R10, R00)`）和 `pose_source`。Phase 1 `rgb/color_valid` 为空。
-7. **性能**：只遍历输入 2,097,152 个体素；更新使用预先计算的浮点变换系数与连续索引；视 profiling 结果决定是否后续加 OpenMP/分块。周期衰减扫描不需要每帧进行。要求 `update_ms` 可在日志中输出，供验收统计。
+6. **快照输出**：从地图内部状态生成 `TemporalOccupancySnapshot`：`classes` 仅输出 `class != 0 && conf >= occupied_threshold` 的体素，否则 0；附带回传当前帧 `ego_x/y/z/yaw`（从位姿取平移与 yaw = `atan2(R10, R00)`）和 `pose_source`。Phase 1 `rgb/color_valid` 为空。`stats->map_occupied` 为输出为占用的体素总数，`stats->retained_occupied` 为其中 `last_update_ns < 当前帧时间`（本帧未被观测）的数量，`observed_occupied/observed_empty` 为本帧观测落入窗口内的非空/空体素数。
+7. **性能**：只遍历输入 2,097,152 个体素；更新使用预先计算的浮点变换系数与连续索引；视 profiling 结果决定是否后续加 OpenMP/分块。周期衰减扫描不需要每帧进行。`update_ms` 及上述统计写入日志，供验收脚本解析。
 
 ### 6.2 LiDAR 里程计 `LidarOdometry`
 
@@ -220,6 +231,7 @@ public:
   - 拒绝条件：有效对应点 < `min_points`（默认 50）、配准平移超过 `max_translation`（默认 2.0m）、旋转超过 `max_rotation_deg`（默认 20°）或矩阵非有限；
   - 失败时返回 predicted transform（恒定速度/上一帧位姿）并设置 `degraded=true`，记录警告，不崩溃。
 - 第一帧返回 `T_world_lidar = I` 并保存降采样点云作为下一帧目标。
+- 上述 point-to-point ICP 是首版基线，**不是不可更改的最终算法**：若在 `data/test_1` 108 帧上出现降级率过高或轨迹明显退化，允许在不改变 `LidarOdometry` 接口、配置语义和确定性的前提下调整参数或升级配准方法（如 point-to-plane / GICP）；合成单测误差门槛与集成验收指标保持有效，并在设计/实现记录中说明最终采用的方法。合成单测目标：对已知 0.5–3m 平移、2–10° 旋转的变换，恢复平移误差 ≤ 0.15m、旋转误差 ≤ 2°（具体夹具在计划中固定）。
 
 ### 6.3 位姿节点 `PoseEstimatorNode`
 
@@ -240,6 +252,8 @@ public:
 | `odom_max_rotation_deg` | `20.0f` | 单帧最大允许旋转（度） |
 | `odom_max_range` | `50.0f` | 参与配准的最大距离（m） |
 | `odom_max_points` | `8000` | 降采样后最大点数 |
+| `pose_reset_translation` | `1.0f` | auto 模式外部回归/切换时与里程计预测差异超过该平移（m）则令 `reset_map=true` |
+| `pose_reset_rotation_deg` | `10.0f` | 同上，旋转差异阈值（度） |
 
 外部位姿文件格式：
 
@@ -252,15 +266,19 @@ public:
 位姿合成逻辑（`auto`/`external`/`lidar_odometry` 通用）：
 
 1. 节点 `start()` 时若 `pose_file` 非空且模式不是 `lidar_odometry`，尝试加载外部位姿表（按 frame_id 查表）。解析错误不阻止启动。
-2. 每帧接收 `PointCloudPacket`（frame_id/timestamp 传入）：
-   - 若外部位姿可用（auto/external 且表中有该 frame）：采用外部位姿，`source=External`，更新最近 world 位姿与内部位姿锚点；
+2. **auto 模式首帧规则（明确世界系一致性）**：
+   - 收到第一个 `PointCloudPacket`（其 `frame_id` 记为 `first_frame_id`）时，若表中存在该 frame 的外部位姿，则本序列接受外部文件，后续逐帧按优先级使用；
+   - 若表中没有 `first_frame_id`（例如外部位姿文件只有中间一段，或文件损坏/为空），`auto` 模式记录警告并**完全忽略外部文件**，整段序列都使用 LiDAR 里程计（世界系 = 第一帧自车系），不会在序列中途从 LO 世界系切换到外部世界系；
+   - 若文件包含 `first_frame_id` 但中间缺帧，缺失帧用相对上一已接受位姿的 LO 累计；外部位姿恢复时以其为准。恢复时的 external 位姿与 LO 累计预测若平移差 > `pose_reset_translation` 或旋转差 > `pose_reset_rotation_deg`，则本帧 `reset_map=true`（时序地图清空旧历史并从当前外部世界位姿重新开始），否则 `reset_map=false` 继续融合；两种情况都记录日志。
+   - `external` 模式不做忽略兜底：任一帧表中无位姿就广播 `valid=false`；地图跳过这些帧，首个有效外部位姿自然成为地图首帧。若 `external` 模式后续再出现有效位姿，因为都是同一外部坐标系，直接采用（若超过跳变阈值仍按下面原则置 `reset_map=true`）。
+3. 每帧接收 `PointCloudPacket`（frame_id/timestamp 传入）：
+   - 若外部位姿可用（auto/external 且表中有该 frame 且 auto 未被禁用）：采用外部位姿，`source=External`，按第 2 条判断 `reset_map`，更新最近 world 位姿与内部位姿锚点；
    - 否则若允许 LiDAR 里程计（auto/lidar_odometry）：
      - 首帧无上一帧：若外部不可用则 `T_world_lidar=I`；`source=LidarOdometry`, `degraded=false`（首帧正常初始化）；
      - 后续帧：用 `LidarOdometry` 估计 `T_prev_curr`（当前帧点云在上一帧自车系下的位姿），`T_world_curr = T_world_prev * T_prev_curr`；更新 `T_world_prev`；`source=LidarOdometry`；
      - ICP 失败：采用预测位姿（`T_world_prev * T_pred`）并 `degraded=true`；若打开日志可见警告；
    - 若 `external` 模式且该帧无外部位姿：广播 `valid=false` 的 `EgoPosePacket`（下游地图跳过该帧并记录日志）。
-3. 广播 `EgoPosePacket`；所有点云无论是否产生有效位姿都要更新上一帧点云/内部状态，避免后续帧漂移。
-4. 外部位姿自洽性：如果 `auto` 模式从 LiDAR 里程计切换/切换回外部位姿，直接以外部位姿为准更新 `T_world_prev`；若外部位姿出现 > 配置阈值跳变，记录警告（地图仍接受该位姿，后续可由用户检查标定）。
+4. 广播 `EgoPosePacket`；所有点云无论是否产生有效位姿都要更新上一帧点云/内部状态，避免后续帧漂移。
 
 节点不修改输入 `PointCloudPacket`；使用 `broadcast()` 输出。
 
@@ -273,7 +291,8 @@ public:
   - 收到 `OccupancyPacket` 存 `occupancy`（按 `frame_id`）；
   - 收到 `EgoPosePacket` 存 `pose`；
   - 当同一 frame_id 的占用与位姿都到达时，按 frame_id 递增处理；跳过 `frame_id <= last_processed_frame` 的旧包；
-  - 处理时调用 `TemporalOccupancyMap::update`，成功则将 `TemporalOccupancyPacket`（含 snapshot 与 ego 信息）`broadcast` 给下游；失败（无效位姿/尺寸错误）记录警告并丢弃该帧；
+  - 处理时调用 `TemporalOccupancyMap::update`（`pose.reset_map=true` 时会先清空地图再融合本帧，并记录日志），成功则将 `TemporalOccupancyPacket`（含 snapshot 与 ego 信息）`broadcast` 给下游；失败（无效位姿/尺寸错误）记录警告并丢弃该帧；
+  - 每帧成功处理输出 INFO 日志，包含 `frame_id`、`pose_source`、`degraded`、`observed_occupied`、`observed_empty`、`map_occupied`、`retained_occupied`、`recenter_count`、`update_ms`，供集成脚本解析；
   - 超出 pending 上限时丢弃最旧帧并记录警告。
 - 参数解析由 `PipelineManager` 按节点 type 包含 `"temporal_map"`/`temporal_occupancy_map` 分发 `TemporalMapConfig` 全部字段，并在 `start()` 前设置。
 - `start()/stop()` 管理运行状态；无 OpenCV/CUDA 额外依赖。
@@ -329,23 +348,32 @@ public:
    - 相同 world 位置在自车平移/旋转后仍融合到同一体素（验证位姿变换与跨帧保留）；
    - 空闲观测衰减/清除；冲突类别不因单帧噪声立刻翻转；
    - 置信度累积、时间衰减、动态目标过期清空；
-   - 滚动窗口回中：origin 改变、旧体素坐标迁移正确、越界体素丢弃、新窗口为空；
+   - 滚动窗口 x/y 回中：origin 改变、旧体素坐标迁移正确、越界体素丢弃、新窗口为空；
+   - z 方向回中：自车 z 变化超过阈值后 `origin_z` 重新满足 `ego_z - origin_z ≈ 2.0m`（量化误差内），SSC z 范围与历史 z 层保留正确；
+   - `pose.reset_map=true` 清空历史并从当前位姿重建窗口；
+   - `retained_occupied` 统计在未观测区域保留旧占用时 >0，被当前帧空观测清除后正确变化；
    - 无效位姿/错误尺寸/NaN 输入返回 nullptr 不崩溃；空占用快照全空。
 2. **LiDAR 里程计单测**（`tests/sscrs/test_lidar_odometry.cpp`）：
-   - 合成点云平移/平移+旋转后 ICP 恢复真值（误差容限按配置定义）；
+   - 合成点云平移/平移+旋转后 ICP 恢复真值：0.5–3m 平移、2–10° 旋转夹具，平移误差 ≤ 0.15m、旋转误差 ≤ 2°；
    - 空点云/退化点数/超范围/NaN 点安全失败或降级，不崩溃；
    - 失败降级返回有限预测变换并标记 degraded。
 3. **位姿节点单测**（`tests/sscrs/test_pose_estimator_node.cpp`）：
    - 外部 KITTI、CSV 两种文件解析与 frame_id 匹配；
-   - `auto`：外部存在时优先、缺失帧用 LiDAR 里程计兜底；`external` 缺失输出 invalid；`lidar_odometry` 忽略外部文件；
+   - `auto`：外部存在时优先、缺失帧用 LiDAR 里程计兜底；外部首帧存在但中途缺帧后恢复且差异超阈值时 `reset_map=true`；外部文件没有首帧时 auto 忽略外部文件、整段用 LO；`external` 缺失输出 invalid；`lidar_odometry` 忽略外部文件；
    - 损坏/缺失文件启动不崩溃并记录降级。
 4. **地图节点与可视化测试**（`tests/sscrs/test_temporal_map_nodes.cpp`、`test_temporal_map_visualizer.cpp`）：
-   - 占用/位姿任意到达顺序都能输出 `TemporalOccupancyPacket`；缺位姿/重复帧/旧帧不崩溃；
+   - 占用/位姿任意到达顺序都能输出 `TemporalOccupancyPacket`；缺位姿/重复帧/旧帧不崩溃；`reset_map` 包清空历史；
    - 可视化写出合法 `temporal_map_000000.png`；尺寸与 `scale` 匹配；类别颜色、移动 Ego 标记像素校验；无 DISPLAY 时仍写文件；空地图输出合法 PNG。
-5. **集成验收**（`tests/verify_sscrs_temporal.sh`）：
-   - 从 `build/` 运行 `./lidar_app --config ../config/pipeline_sscrs_temporal.json` 处理 `data/test_1` 108 帧；
-   - 断言退出码 0、生成 108 张 `build/out/temporal_map/temporal_map_*.png`、日志含帧处理与位姿降级信息、无 error/fatal 关键错误；
-   - 记录运行日志中的地图融合耗时与总耗时/FPS，校验端到端 ≥5 FPS（或在未达标时作为性能待优化项报告）。
+5. **集成验收**（`tests/verify_sscrs_temporal.sh`，`data/test_1` 108 帧无真值位姿，采用指标+可视线下验证）：
+   - 从 `build/` 运行 `./lidar_app --config ../config/pipeline_sscrs_temporal.json` 处理 108 帧，断言退出码 0、生成 108 张 `build/out/temporal_map/temporal_map_*.png`、无 error/fatal 关键错误；
+   - 解析地图节点每帧 INFO 统计日志，校验：
+     - 108 帧均有处理记录，有效位姿帧 = 108；
+     - `degraded=true` 帧占比 ≤ 10%（若不满足，允许按 6.2 调参/升级配准后重测，不得直接放宽）；
+     - 首末帧自车位姿平移距离 ≥ 1.0m（证明里程计产生了真实运动，不是全零退化）；
+     - 至少 50 帧的 `retained_occupied > 0`（证明跨帧历史占用被保留，而不是每帧只有当前观测）；
+     - 三张代表帧 PNG（如 0/50/107）内容哈希互不相同（车辆/地图确实更新）；生成 PNG 数量、尺寸正确；
+   - 记录帧平均 `update_ms`、端到端 wall-clock FPS，校验端到端 ≥ 5 FPS（包含 PNG 写盘）；若低于目标先做 profiling/优化再验收；
+   - 合成单测已从真值变换上严格验证坐标对齐/保留指标；真实数据验收以上述可观测指标 + PNG 序列为准，不要求无真值条件下的绝对轨迹精度。
 6. **回归**：`ctest --test-dir build --output-on-failure` 全通过；`verify_sscrs_files.sh`、`verify_sscrs_planning.sh`、`verify_sscrs_acceptance.sh`、`verify_visualizer_files.sh` 全通过。
 7. **文档**：README 增加时序地图节点、位姿文件格式、参数表、配置运行方式、输出说明、已知限制与 Phase 2 说明。
 
@@ -366,3 +394,9 @@ public:
 - 位姿两者都做：外部输入优先 + LiDAR 点云里程计兜底；`auto` 为默认模式。
 - 相机彩色信息投影到占用画面可行，Phase 2 单独分支实现，Phase 1 只预留 RGB 字段与快照接口。
 - 本阶段不接入规划器/costmap、不加入相机输入、不实现全局 SLAM。
+
+### Builder-check 后由设计方确定的实现约定
+
+- z 方向回中保持 `ego_z - origin_z ≈ 2.0m`（SSC-RS z 范围对齐），不把自车置于 6.4m 窗口几何中心；按相对该目标的偏差触发整格平移。
+- `auto` 模式下外部位姿仅在首个处理帧存在外部位姿时启用；首帧不存在则忽略外部文件、整段用 LO。中途从 LO/缺帧回到外部位姿且差异超阈值时，通过 `EgoPosePacket::reset_map` 清空地图历史，避免世界系错位；`external` 模式缺失帧为 invalid 并跳过。
+- LiDAR 里程计首版采用 point-to-point ICP，但允许后续调参或升级为 point-to-plane/GICP 以同时满足合成精度测试与真实序列降级率/运动/保留指标；集成验收加入可量化日志指标（有效帧、降级率、移动距离、retained 计数、PNG 数量/差异、FPS）。
