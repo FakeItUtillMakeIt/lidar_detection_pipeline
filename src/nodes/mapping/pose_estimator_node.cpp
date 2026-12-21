@@ -260,6 +260,8 @@ bool PoseEstimatorNode::start() {
     has_world_prev_ = false;
     world_prev_ = core::identityTransform();
     need_handoff_check_ = false;
+    has_skipped_external_ = false;
+    lo_predicted_prev_ = core::identityTransform();
 
     if (config_.mode != PoseEstimatorMode::LidarOdometry &&
         !config_.pose_file.empty()) {
@@ -333,9 +335,36 @@ void PoseEstimatorNode::pushData(std::shared_ptr<core::BasePacket> packet) {
             out.transform = external_transform;
             out.degraded = false;
             out.reset_map = false;
+            if (has_skipped_external_ && has_world_prev_) {
+                const core::Transform4f predicted =
+                    core::composeTransform(lo_predicted_prev_, odom_result.transform);
+                const double dt =
+                    core::transformTranslationDiff(external_transform, predicted);
+                const double dr =
+                    core::transformRotationDiffDeg(external_transform, predicted);
+                if (dt > static_cast<double>(config_.reset_translation) ||
+                    dr > static_cast<double>(config_.reset_rotation_deg)) {
+                    out.reset_map = true;
+                    LOG_WARN_FMT(
+                        "[PoseEstimatorNode] External pose returned after missing frames "
+                        "with discontinuity (dt={:.3f}m, dr={:.2f}deg); requesting map reset",
+                        dt, dr);
+                }
+            }
+            has_skipped_external_ = false;
             world_prev_ = external_transform;
             has_world_prev_ = true;
         } else {
+            if (has_world_prev_) {
+                if (!has_skipped_external_) {
+                    lo_predicted_prev_ =
+                        core::composeTransform(world_prev_, odom_result.transform);
+                } else {
+                    lo_predicted_prev_ =
+                        core::composeTransform(lo_predicted_prev_, odom_result.transform);
+                }
+                has_skipped_external_ = true;
+            }
             out.valid = false;
             out.source = core::PoseSource::External;
             out.transform = has_world_prev_ ? world_prev_ : core::identityTransform();

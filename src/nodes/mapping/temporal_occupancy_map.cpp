@@ -18,6 +18,10 @@ constexpr float kZOriginOffset = -core::OccupancyPacket::kOriginZ;  // 2.0 m
 template <typename T>
 void shiftArrayX(std::vector<T>& a, int w, int h, int d, int dx) {
     if (dx == 0) return;
+    if (dx >= w || dx <= -w) {
+        std::fill(a.begin(), a.end(), T{});
+        return;
+    }
     const size_t plane = static_cast<size_t>(h) * static_cast<size_t>(d);
     T* base = a.data();
     if (dx > 0) {
@@ -36,6 +40,10 @@ void shiftArrayX(std::vector<T>& a, int w, int h, int d, int dx) {
 template <typename T>
 void shiftArrayY(std::vector<T>& a, int w, int h, int d, int dy) {
     if (dy == 0) return;
+    if (dy >= h || dy <= -h) {
+        std::fill(a.begin(), a.end(), T{});
+        return;
+    }
     const size_t plane = static_cast<size_t>(h) * static_cast<size_t>(d);
     for (int x = 0; x < w; ++x) {
         T* base = a.data() + static_cast<size_t>(x) * plane;
@@ -56,6 +64,10 @@ void shiftArrayY(std::vector<T>& a, int w, int h, int d, int dy) {
 template <typename T>
 void shiftArrayZ(std::vector<T>& a, int w, int h, int d, int dz) {
     if (dz == 0) return;
+    if (dz >= d || dz <= -d) {
+        std::fill(a.begin(), a.end(), T{});
+        return;
+    }
     const size_t rows = static_cast<size_t>(w) * static_cast<size_t>(h);
     for (size_t r = 0; r < rows; ++r) {
         T* base = a.data() + r * static_cast<size_t>(d);
@@ -175,38 +187,72 @@ void TemporalOccupancyMap::shiftCells(int dx, int dy, int dz) {
 }
 
 void TemporalOccupancyMap::recenterIfNeeded(float ego_x, float ego_y, float ego_z) {
-    const float threshold_xy = static_cast<float>(config_.recenter_threshold_cells) * resolution_;
-    const float center_x = origin_x_ + static_cast<float>(width_) * resolution_ * 0.5f;
-    const float center_y = origin_y_ + static_cast<float>(height_) * resolution_ * 0.5f;
-    const float offset_x = ego_x - center_x;
-    const float offset_y = ego_y - center_y;
+    const double threshold_xy =
+        static_cast<double>(config_.recenter_threshold_cells) * resolution_;
+    const double center_x =
+        origin_x_ + static_cast<double>(width_) * resolution_ * 0.5;
+    const double center_y =
+        origin_y_ + static_cast<double>(height_) * resolution_ * 0.5;
+    const double offset_x = static_cast<double>(ego_x) - center_x;
+    const double offset_y = static_cast<double>(ego_y) - center_y;
     int shift_x = 0;
     int shift_y = 0;
+    int shift_z = 0;
+    bool overflow = false;
     if (std::fabs(offset_x) > threshold_xy) {
-        shift_x = static_cast<int>(std::lround(offset_x / resolution_));
+        const double raw = offset_x / resolution_;
+        if (!std::isfinite(raw) || std::fabs(raw) >= static_cast<double>(width_)) {
+            overflow = true;
+        } else {
+            shift_x = static_cast<int>(std::lround(raw));
+        }
     }
     if (std::fabs(offset_y) > threshold_xy) {
-        shift_y = static_cast<int>(std::lround(offset_y / resolution_));
+        const double raw = offset_y / resolution_;
+        if (!std::isfinite(raw) || std::fabs(raw) >= static_cast<double>(height_)) {
+            overflow = true;
+        } else {
+            shift_y = static_cast<int>(std::lround(raw));
+        }
     }
+
+    const double deviation_z = std::fabs(
+        static_cast<double>(ego_z) - origin_z_ - kZOriginOffset);
+    const double threshold_z =
+        static_cast<double>(config_.z_recenter_threshold_cells) * resolution_;
+    if (deviation_z > threshold_z) {
+        const double target_origin_z = static_cast<double>(ego_z) - kZOriginOffset;
+        const double raw = (target_origin_z - origin_z_) / resolution_;
+        if (!std::isfinite(raw) || std::fabs(raw) >= static_cast<double>(depth_)) {
+            overflow = true;
+        } else {
+            shift_z = static_cast<int>(std::lround(raw));
+        }
+    }
+
+    if (overflow) {
+        std::fill(classes_.begin(), classes_.end(), 0);
+        std::fill(confidence_.begin(), confidence_.end(), 0.0f);
+        std::fill(last_update_ns_.begin(), last_update_ns_.end(), 0);
+        std::fill(visible_classes_.begin(), visible_classes_.end(), 0);
+        map_occupied_count_ = 0;
+        origin_x_ = ego_x - static_cast<float>(width_) * resolution_ * 0.5f;
+        origin_y_ = ego_y - static_cast<float>(height_) * resolution_ * 0.5f;
+        origin_z_ = ego_z - kZOriginOffset;
+        recenter_count_++;
+        return;
+    }
+
     if (shift_x != 0 || shift_y != 0) {
         shiftCells(shift_x, shift_y, 0);
         origin_x_ += static_cast<float>(shift_x) * resolution_;
         origin_y_ += static_cast<float>(shift_y) * resolution_;
         recenter_count_++;
     }
-
-    const float deviation_z = std::fabs(ego_z - origin_z_ - kZOriginOffset);
-    const float threshold_z =
-        static_cast<float>(config_.z_recenter_threshold_cells) * resolution_;
-    if (deviation_z > threshold_z) {
-        const float target_origin_z = ego_z - kZOriginOffset;
-        const int shift_z =
-            static_cast<int>(std::lround((target_origin_z - origin_z_) / resolution_));
-        if (shift_z != 0) {
-            shiftCells(0, 0, shift_z);
-            origin_z_ += static_cast<float>(shift_z) * resolution_;
-            recenter_count_++;
-        }
+    if (shift_z != 0) {
+        shiftCells(0, 0, shift_z);
+        origin_z_ += static_cast<float>(shift_z) * resolution_;
+        recenter_count_++;
     }
 }
 

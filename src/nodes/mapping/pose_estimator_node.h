@@ -53,6 +53,8 @@ private:
     bool has_world_prev_ = false;
     core::Transform4f world_prev_ = core::identityTransform();
     bool need_handoff_check_ = false;
+    bool has_skipped_external_ = false;
+    core::Transform4f lo_predicted_prev_ = core::identityTransform();
 };
 
 }  // namespace nodes

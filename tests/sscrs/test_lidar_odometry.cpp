@@ -196,3 +196,18 @@ TEST(LidarOdometryTest, RejectsExcessiveJump) {
     EXPECT_TRUE(result.degraded);
     EXPECT_TRUE(allFinite(result.transform));
 }
+
+TEST(LidarOdometryTest, RejectsLargeYawJump) {
+    const auto cloud_prev = makeCloud();
+    for (float yaw_deg : {25.0f, 45.0f, 90.0f}) {
+        LidarOdometry odom(makeRecoveryConfig());
+        ASSERT_TRUE(odom.estimate(cloud_prev).success);
+        const float yaw = yaw_deg * static_cast<float>(M_PI / 180.0);
+        const Transform4f vehicle = makeVehiclePose(1.0f, 0.2f, 0.0f, yaw);
+        const auto cloud_curr = makeCurrentCloud(cloud_prev, vehicle);
+        const auto result = odom.estimate(cloud_curr);
+        EXPECT_FALSE(result.success) << "yaw=" << yaw_deg;
+        EXPECT_TRUE(result.degraded) << "yaw=" << yaw_deg;
+        EXPECT_TRUE(allFinite(result.transform)) << "yaw=" << yaw_deg;
+    }
+}

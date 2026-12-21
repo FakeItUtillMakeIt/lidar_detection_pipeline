@@ -157,6 +157,14 @@ public:
     }
 
     int nearest(const Eigen::Vector3f& query, float max_dist_sq) const {
+        int idx = -1;
+        float d2 = max_dist_sq;
+        nearestWithDistance(query, max_dist_sq, idx, d2);
+        return idx;
+    }
+
+    bool nearestWithDistance(const Eigen::Vector3f& query, float max_dist_sq,
+                             int& out_idx, float& out_d2) const {
         const VoxelKey center = keyOf(query);
         const int radius = 1;
         int best_idx = -1;
@@ -177,7 +185,9 @@ public:
                 }
             }
         }
-        return best_idx;
+        out_idx = best_idx;
+        out_d2 = best_d2;
+        return best_idx >= 0;
     }
 
 private:
@@ -208,6 +218,75 @@ bool runIcp(const std::vector<Eigen::Vector3f>& source,
     NearestNeighborGrid grid(target, std::max(max_corr, cfg.voxel_size));
     core::Transform4f T = initial_guess;
     out_correspondences = 0;
+
+    // Coarse yaw search (relative to the predicted heading) to escape local
+    // minima on large angular jumps; small heading corrections keep the
+    // existing prediction (translation/odometry prior) untouched.
+    if (source.size() >= 3 && target.size() >= 3) {
+        const double pi = std::acos(-1.0);
+        const double initial_yaw =
+            std::atan2(static_cast<double>(T[4]), static_cast<double>(T[0]));
+        const Eigen::Vector3f cs = centroid(source);
+        const Eigen::Vector3f ct = centroid(target);
+        const size_t subset_size =
+            std::min<size_t>(192, source.size());
+        std::vector<Eigen::Vector3f> subset;
+        subset.reserve(subset_size);
+        for (size_t i = 0; i < subset_size; ++i) {
+            const size_t idx = (subset_size == source.size())
+                                   ? i
+                                   : (i * source.size()) / subset_size;
+            subset.push_back(source[idx]);
+        }
+        const double step_deg = 10.0;
+        const int max_k = static_cast<int>(180.0 / step_deg);
+        double best_cost = std::numeric_limits<double>::infinity();
+        double best_yaw = initial_yaw;
+        auto evaluate = [&](double yaw) {
+            const float c = static_cast<float>(std::cos(yaw));
+            const float s = static_cast<float>(std::sin(yaw));
+            Eigen::Matrix3f R;
+            R << c, -s, 0.0f, s, c, 0.0f, 0.0f, 0.0f, 1.0f;
+            const Eigen::Vector3f t = ct - R * cs;
+            double cost = 0.0;
+            for (const auto& p : subset) {
+                const Eigen::Vector3f q = R * p + t;
+                int nn_idx = -1;
+                float d2 = max_dist_sq;
+                if (!grid.nearestWithDistance(q, max_dist_sq, nn_idx, d2)) {
+                    cost += static_cast<double>(max_dist_sq);
+                } else {
+                    cost += static_cast<double>(d2);
+                }
+            }
+            return cost / static_cast<double>(subset.size());
+        };
+        const double initial_cost = evaluate(initial_yaw);
+        best_cost = initial_cost;
+        for (int k = 1; k <= max_k; ++k) {
+            const double delta = static_cast<double>(k) * step_deg * pi / 180.0;
+            for (double signed_delta : {delta, -delta}) {
+                const double candidate = initial_yaw + signed_delta;
+                const double cost = evaluate(candidate);
+                if (cost < best_cost - 1e-9) {
+                    best_cost = cost;
+                    best_yaw = candidate;
+                }
+            }
+        }
+        double diff = best_yaw - initial_yaw;
+        while (diff > pi) diff -= 2.0 * pi;
+        while (diff < -pi) diff += 2.0 * pi;
+        const double switch_threshold = 5.0 * pi / 180.0;
+        if (std::fabs(diff) > switch_threshold) {
+            const float c = static_cast<float>(std::cos(best_yaw));
+            const float s = static_cast<float>(std::sin(best_yaw));
+            Eigen::Matrix3f R;
+            R << c, -s, 0.0f, s, c, 0.0f, 0.0f, 0.0f, 1.0f;
+            const Eigen::Vector3f t = ct - R * cs;
+            T = toTransform(R, t);
+        }
+    }
 
     for (int iter = 0; iter < max_iterations; ++iter) {
         const Eigen::Matrix3f R = rotationOf(T);

@@ -292,3 +292,37 @@ TEST(TemporalOccupancyMapTest, InvalidInputsReturnNullAndEmptyIsValid) {
     EXPECT_EQ(map.classAtWorld(kObjX, kObjY, kObjZ), 0);
     EXPECT_FLOAT_EQ(map.confidenceAtWorld(kObjX, kObjY, kObjZ), 0.0f);
 }
+
+TEST(TemporalOccupancyMapTest, RecenterBeyondMapExtentClearsSafely) {
+    auto checkAxis = [](float tx, float ty, float tz) {
+        TemporalMapConfig cfg = makeConfig();
+        cfg.use_free_space_clearing = false;
+        cfg.recenter_threshold_cells = 4;
+        cfg.z_recenter_threshold_cells = 4;
+        TemporalOccupancyMap map(cfg);
+        auto occ0 = makeEmptyOccupancy(0, 0);
+        setClass(*occ0, 25, 128, 15, 1);
+        ASSERT_NE(map.update(*occ0, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+        auto occ1 = makeEmptyOccupancy(1, 0);
+        auto snapshot = map.update(*occ1, makePose(tx, ty, tz));
+        ASSERT_NE(snapshot, nullptr);
+        EXPECT_TRUE(snapshot->width == 64 && snapshot->height == 64 &&
+                    snapshot->depth == 32);
+        // Ego-centered re-anchor within one cell quantization.
+        EXPECT_LE(std::fabs(snapshot->origin_x - (tx - 6.4f)), cfg.resolution + 1e-3f);
+        EXPECT_LE(std::fabs(snapshot->origin_y - (ty - 6.4f)), cfg.resolution + 1e-3f);
+        EXPECT_LE(std::fabs(snapshot->origin_z - (tz - 2.0f)), cfg.resolution + 1e-3f);
+        bool all_zero = true;
+        for (uint8_t v : snapshot->classes) {
+            if (v != 0) {
+                all_zero = false;
+                break;
+            }
+        }
+        EXPECT_TRUE(all_zero);
+    };
+    checkAxis(13.0f, 0.0f, 0.0f);   // > map x extent (64 * 0.2 = 12.8 m)
+    checkAxis(0.0f, 13.0f, 0.0f);   // > map y extent
+    checkAxis(0.0f, 0.0f, 20.0f);   // > map z extent (32 * 0.2 = 6.4 m)
+}

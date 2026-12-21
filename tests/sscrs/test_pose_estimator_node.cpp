@@ -359,3 +359,33 @@ TEST(PoseEstimatorNodeTest, MissingOrCorruptPoseFileFallsBackSafely) {
         EXPECT_TRUE(finite);
     }
 }
+
+TEST(PoseEstimatorNodeTest, ExternalModeResetsAfterGapJump) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    const std::string file = tmp.path() + "/poses.csv";
+    writeFile(file,
+              "0,0,0,0,0,0,0,1\n"
+              "2,10,0,0,0,0,0,1\n");
+
+    auto node = std::make_shared<PoseEstimatorNode>(
+        makeConfig(PoseEstimatorMode::External, file));
+    auto capture = std::make_shared<CaptureNode<EgoPosePacket>>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+    const auto cloud = makeSmallCloud();
+    node->pushData(makeCloud(0, cloud));
+    node->pushData(makeCloud(1, cloud));
+    node->pushData(makeCloud(2, cloud));
+    node->stop();
+
+    ASSERT_EQ(capture->packets.size(), 3u);
+    EXPECT_TRUE(capture->packets[0]->valid);
+    EXPECT_EQ(capture->packets[0]->source, PoseSource::External);
+    EXPECT_FALSE(capture->packets[0]->reset_map);
+    EXPECT_FALSE(capture->packets[1]->valid);
+    EXPECT_TRUE(capture->packets[2]->valid);
+    EXPECT_EQ(capture->packets[2]->source, PoseSource::External);
+    EXPECT_TRUE(capture->packets[2]->reset_map);
+    EXPECT_NEAR(capture->packets[2]->transform[3], 10.0f, 1e-4f);
+}
