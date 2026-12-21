@@ -180,6 +180,7 @@ set(SOURCE_NODE_SOURCES
 # 时序地图与位姿节点
 set(MAPPING_NODE_SOURCES
     src/nodes/mapping/temporal_occupancy_map.cpp
+    src/nodes/mapping/temporal_occupancy_map_node.cpp
     src/nodes/mapping/lidar_odometry.cpp
     src/nodes/mapping/pose_estimator_node.cpp
 )
@@ -748,6 +749,31 @@ set_target_properties(test_pose_estimator_node PROPERTIES
 )
 
 add_test(NAME pose_estimator_node COMMAND test_pose_estimator_node)
+
+add_executable(test_temporal_map_nodes tests/sscrs/test_temporal_map_nodes.cpp)
+
+target_include_directories(test_temporal_map_nodes
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_temporal_map_nodes
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_temporal_map_nodes PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME temporal_map_nodes COMMAND test_temporal_map_nodes)
 
 # ------------------------------------------------------------------------------
 # 7.2 SSC-RS 性能基准
