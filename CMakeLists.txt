@@ -177,6 +177,11 @@ set(SOURCE_NODE_SOURCES
     src/nodes/source/cloud_fanout_node.cpp
 )
 
+# 时序地图与位姿节点
+set(MAPPING_NODE_SOURCES
+    src/nodes/mapping/temporal_occupancy_map.cpp
+)
+
 # 推理节点 (包含 CUDA 文件)
 set(INFER_NODE_SOURCES
     src/nodes/infer/pointpillar/engine.cpp
@@ -241,6 +246,7 @@ endif()
 
 add_library(lidar_nodes SHARED
     ${SOURCE_NODE_SOURCES}
+    ${MAPPING_NODE_SOURCES}
     ${INFER_NODE_SOURCES}
     ${OUTPUT_NODE_SOURCES}
     ${TRACK_NODE_SOURCES}
@@ -254,6 +260,7 @@ target_include_directories(lidar_nodes
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/registry
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/pointpillar
@@ -664,6 +671,31 @@ set_target_properties(test_temporal_map_types PROPERTIES
 )
 
 add_test(NAME temporal_map_types COMMAND test_temporal_map_types)
+
+add_executable(test_temporal_occupancy_map tests/sscrs/test_temporal_occupancy_map.cpp)
+
+target_include_directories(test_temporal_occupancy_map
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_temporal_occupancy_map
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_temporal_occupancy_map PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME temporal_occupancy_map COMMAND test_temporal_occupancy_map)
 
 # ------------------------------------------------------------------------------
 # 7.2 SSC-RS 性能基准
