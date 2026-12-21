@@ -448,3 +448,46 @@ TEST(TemporalOccupancyMapTest, CameraColorDisabledAndShiftColorConsistency) {
         EXPECT_EQ(v, 0);
     }
 }
+
+TEST(TemporalOccupancyMapTest, DecaySweepClearsSnapshotColor) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.use_free_space_clearing = false;
+    cfg.decay_half_life_s = 1.0f;
+    cfg.decay_sweep_interval_frames = 1;
+    TemporalOccupancyMap map(cfg);
+
+    std::vector<uint8_t> rgb(8u * 8u * 3u, 0);
+    rgb[(0u * 8u + 4u) * 3u + 0u] = 200;
+    rgb[(0u * 8u + 4u) * 3u + 1u] = 10;
+    rgb[(0u * 8u + 4u) * 3u + 2u] = 20;
+    lidar_core::core::CameraColorObservation camera;
+    camera.rgb = rgb.data();
+    camera.width = 8;
+    camera.height = 8;
+    camera.min_depth = 0.5f;
+    camera.projection = std::array<float, 12>{
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+
+    auto occ0 = makeEmptyOccupancy(0, 1000000000ULL);
+    setClass(*occ0, 25, 128, 15, 1);
+    auto snap0 = map.update(*occ0, makePose(0.0f, 0.0f, 0.0f), nullptr, &camera);
+    ASSERT_NE(snap0, nullptr);
+    ASSERT_TRUE(snap0->hasColor());
+    const int ix = static_cast<int>(std::floor((5.1f - snap0->origin_x) / snap0->resolution));
+    const int iy = static_cast<int>(std::floor((0.1f - snap0->origin_y) / snap0->resolution));
+    const int iz = static_cast<int>(std::floor((1.1f - snap0->origin_z) / snap0->resolution));
+    const size_t idx = snap0->index(ix, iy, iz);
+    EXPECT_EQ(snap0->color_valid[idx], 1);
+
+    auto occ1 = makeEmptyOccupancy(1, 11000000000ULL);
+    TemporalMapStats stats;
+    auto snap1 = map.update(*occ1, makePose(0.0f, 0.0f, 0.0f), &stats, nullptr);
+    ASSERT_NE(snap1, nullptr);
+    ASSERT_TRUE(snap1->hasColor());
+    EXPECT_EQ(snap1->classes[idx], 0);
+    EXPECT_EQ(snap1->color_valid[idx], 0);
+    EXPECT_EQ(snap1->rgb[idx * 3u + 0u], 0);
+    EXPECT_EQ(snap1->rgb[idx * 3u + 1u], 0);
+    EXPECT_EQ(snap1->rgb[idx * 3u + 2u], 0);
+}

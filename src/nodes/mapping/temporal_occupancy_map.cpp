@@ -312,9 +312,17 @@ void TemporalOccupancyMap::applyDecaySweep(
         } else {
             visible_classes_[idx] = 0;
         }
-        if (!visible && !color_rgb_.empty() && idx < color_valid_.size()) {
-            color_valid_[idx] = 0;
-            color_rgb_[idx] = {0, 0, 0};
+        if (!visible) {
+            if (!color_rgb_.empty() && idx < color_valid_.size()) {
+                color_valid_[idx] = 0;
+                color_rgb_[idx] = {0, 0, 0};
+            }
+            if (snapshot.hasColor() && idx < snapshot.color_valid.size()) {
+                snapshot.color_valid[idx] = 0;
+                snapshot.rgb[idx * 3u + 0u] = 0;
+                snapshot.rgb[idx * 3u + 1u] = 0;
+                snapshot.rgb[idx * 3u + 2u] = 0;
+            }
         }
         if (was_visible && !visible) {
             map_occupied_count_ = map_occupied_count_ > 0 ? map_occupied_count_ - 1 : 0;
