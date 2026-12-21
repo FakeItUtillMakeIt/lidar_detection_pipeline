@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <vector>
 
+#include "temporal_map_3d_renderer.h"
+
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "node_factory.h"
 
@@ -80,22 +82,46 @@ void TemporalMapVisualizerNode::setVideoFps(double fps) {
     video_fps_ = (std::isfinite(fps) && fps > 0.0) ? fps : 10.0;
 }
 
+void TemporalMapVisualizerNode::setRender3DConfig(const Render3DConfig& config) {
+    const Render3DConfig defaults;
+    Render3DConfig sanitized = config;
+    sanitized.width = std::max(8, sanitized.width);
+    sanitized.height = std::max(8, sanitized.height);
+    if (!std::isfinite(sanitized.fov_deg) || sanitized.fov_deg <= 5.0f ||
+        sanitized.fov_deg >= 120.0f) {
+        sanitized.fov_deg = defaults.fov_deg;
+    }
+    if (!std::isfinite(sanitized.max_distance) || sanitized.max_distance <= 0.0f) {
+        sanitized.max_distance = defaults.max_distance;
+    }
+    auto finiteVec = [](const std::array<float, 3>& v) {
+        return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+    };
+    if (!finiteVec(sanitized.view_pos)) sanitized.view_pos = defaults.view_pos;
+    if (!finiteVec(sanitized.view_target)) sanitized.view_target = defaults.view_target;
+    render3d_config_ = sanitized;
+}
+
 void TemporalMapVisualizerNode::close() {
 #ifdef WITH_OPENCV
-    if (video_state_) {
-        if (video_state_->writer) {
-            if (video_state_->writer->isOpened()) {
-                video_state_->writer->release();
+    auto releaseState = [](std::unique_ptr<VideoWriterState>& state) {
+        if (!state) return;
+        if (state->writer) {
+            if (state->writer->isOpened()) {
+                state->writer->release();
             }
-            video_state_->writer.reset();
+            state->writer.reset();
         }
-        video_state_->failed = false;
-    }
+        state->failed = false;
+    };
+    releaseState(video_state_);
+    releaseState(video_state3d_);
     if (show_window_) {
         cv::destroyAllWindows();
     }
 #else
     video_state_.reset();
+    video_state3d_.reset();
 #endif
 }
 
@@ -108,6 +134,12 @@ bool TemporalMapVisualizerNode::start() {
         video_state_->writer.reset();
         video_state_->failed = false;
     }
+    if (!video_state3d_) {
+        video_state3d_ = std::make_unique<VideoWriterState>();
+    } else {
+        video_state3d_->writer.reset();
+        video_state3d_->failed = false;
+    }
     if (!output_dir_.empty()) {
         ensureDirectoryExists(output_dir_);
     }
@@ -115,6 +147,17 @@ bool TemporalMapVisualizerNode::start() {
         const std::filesystem::path vp(video_path_);
         if (vp.has_parent_path()) {
             ensureDirectoryExists(vp.parent_path().string());
+        }
+    }
+    if (render3d_config_.enabled) {
+        if (!render3d_config_.output_dir.empty()) {
+            ensureDirectoryExists(render3d_config_.output_dir);
+        }
+        if (!render3d_config_.video_path.empty()) {
+            const std::filesystem::path vp(render3d_config_.video_path);
+            if (vp.has_parent_path()) {
+                ensureDirectoryExists(vp.parent_path().string());
+            }
         }
     }
     if (show_window_) {
@@ -132,6 +175,17 @@ bool TemporalMapVisualizerNode::start() {
     running_ = true;
     LOG_INFO_FMT("[TemporalMapVisualizerNode] Started, output: {}, scale: {}, video: '{}' fps={:.2f}",
                  output_dir_, scale_, video_path_, video_fps_);
+    if (render3d_config_.enabled) {
+        LOG_INFO_FMT("[TemporalMapVisualizerNode] 3D render enabled: output_dir='{}', "
+                     "video='{}', {}x{}, fov={:.1f}, max_dist={:.1f}, "
+                     "view_pos=({:.2f},{:.2f},{:.2f}), target=({:.2f},{:.2f},{:.2f})",
+                     render3d_config_.output_dir, render3d_config_.video_path,
+                     render3d_config_.width, render3d_config_.height,
+                     render3d_config_.fov_deg, render3d_config_.max_distance,
+                     render3d_config_.view_pos[0], render3d_config_.view_pos[1],
+                     render3d_config_.view_pos[2], render3d_config_.view_target[0],
+                     render3d_config_.view_target[1], render3d_config_.view_target[2]);
+    }
     return true;
 }
 
@@ -157,7 +211,12 @@ void TemporalMapVisualizerNode::pushData(std::shared_ptr<core::BasePacket> packe
 
 void TemporalMapVisualizerNode::render(const core::TemporalOccupancyPacket& packet) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (output_dir_.empty() && video_path_.empty() && !show_window_) return;
+    const bool has_3d_output = render3d_config_.enabled &&
+                               (!render3d_config_.output_dir.empty() ||
+                                !render3d_config_.video_path.empty());
+    if (output_dir_.empty() && video_path_.empty() && !show_window_ && !has_3d_output) {
+        return;
+    }
     if (!packet.snapshot) {
         LOG_WARN_FMT("[TemporalMapVisualizerNode] Null snapshot (frame_id={})", packet.frame_id);
         return;
@@ -184,28 +243,7 @@ void TemporalMapVisualizerNode::render(const core::TemporalOccupancyPacket& pack
         return;
     }
 
-    static const cv::Vec3b kClassColors[20] = {
-        cv::Vec3b(0, 0, 0),
-        cv::Vec3b(245, 150, 100),
-        cv::Vec3b(245, 230, 100),
-        cv::Vec3b(150, 60, 30),
-        cv::Vec3b(180, 30, 80),
-        cv::Vec3b(255, 0, 0),
-        cv::Vec3b(30, 30, 255),
-        cv::Vec3b(200, 40, 255),
-        cv::Vec3b(90, 30, 150),
-        cv::Vec3b(255, 0, 255),
-        cv::Vec3b(255, 150, 255),
-        cv::Vec3b(75, 0, 75),
-        cv::Vec3b(75, 0, 175),
-        cv::Vec3b(0, 200, 255),
-        cv::Vec3b(50, 120, 255),
-        cv::Vec3b(0, 175, 0),
-        cv::Vec3b(0, 60, 135),
-        cv::Vec3b(80, 240, 150),
-        cv::Vec3b(150, 240, 255),
-        cv::Vec3b(0, 0, 255),
-    };
+    const auto& class_colors = temporalMapSemanticColors();
 
     const int scale = scale_ > 0 ? scale_ : 1;
     const int img_w = snapshot.width * scale;
@@ -226,7 +264,7 @@ void TemporalMapVisualizerNode::render(const core::TemporalOccupancyPacket& pack
                 }
             }
             if (best_z < 0 || cls == 0) continue;
-            cv::Vec3b color = kClassColors[cls < 20 ? cls : 0];
+            cv::Vec3b color = class_colors[cls < 20 ? cls : 0];
             if (has_color) {
                 const size_t idx = snapshot.index(x, y, best_z);
                 if (snapshot.color_valid[idx] != 0) {
@@ -332,6 +370,68 @@ void TemporalMapVisualizerNode::render(const core::TemporalOccupancyPacket& pack
         } catch (const cv::Exception& e) {
             LOG_WARN_FMT("[TemporalMapVisualizerNode] Display error: {}", e.what());
             show_window_ = false;
+        }
+    }
+
+    if (has_3d_output) {
+        cv::Mat img3d = renderTemporalMap3D(snapshot, packet, render3d_config_);
+        if (!img3d.empty()) {
+            if (!render3d_config_.output_dir.empty()) {
+                ensureDirectoryExists(render3d_config_.output_dir);
+                char suffix[64];
+                snprintf(suffix, sizeof(suffix), "temporal_map_3d_%06" PRIu64 ".png",
+                         packet.frame_id);
+                const std::string filename = render3d_config_.output_dir + "/" + suffix;
+                if (!cv::imwrite(filename, img3d)) {
+                    LOG_WARN_FMT("[TemporalMapVisualizerNode] Failed to write {}", filename);
+                }
+            }
+            if (!render3d_config_.video_path.empty()) {
+                if (!video_state3d_) {
+                    video_state3d_ = std::make_unique<VideoWriterState>();
+                }
+                if (!video_state3d_->writer && !video_state3d_->failed) {
+                    const std::filesystem::path vp(render3d_config_.video_path);
+                    if (vp.has_parent_path()) {
+                        ensureDirectoryExists(vp.parent_path().string());
+                    }
+                    auto openWriter = [&](const char* tag) {
+                        auto writer = std::make_unique<cv::VideoWriter>();
+                        writer->open(render3d_config_.video_path,
+                                     cv::VideoWriter::fourcc(tag[0], tag[1], tag[2], tag[3]),
+                                     video_fps_, cv::Size(img3d.cols, img3d.rows));
+                        return writer;
+                    };
+                    auto writer = openWriter("avc1");
+                    if (!writer->isOpened()) {
+                        LOG_WARN_FMT("[TemporalMapVisualizerNode] avc1 writer unavailable for {}; "
+                                     "trying mp4v", render3d_config_.video_path);
+                        writer = openWriter("mp4v");
+                    }
+                    if (!writer->isOpened()) {
+                        LOG_WARN_FMT("[TemporalMapVisualizerNode] Failed to open 3D video writer "
+                                     "for {}", render3d_config_.video_path);
+                        video_state3d_->failed = true;
+                    } else {
+                        video_state3d_->size = cv::Size(img3d.cols, img3d.rows);
+                        video_state3d_->writer = std::move(writer);
+                        LOG_INFO_FMT("[TemporalMapVisualizerNode] Recording 3D video: {} "
+                                     "({}x{}, fps={:.2f})",
+                                     render3d_config_.video_path,
+                                     video_state3d_->size.width,
+                                     video_state3d_->size.height, video_fps_);
+                    }
+                }
+                if (video_state3d_->writer) {
+                    if (img3d.cols != video_state3d_->size.width ||
+                        img3d.rows != video_state3d_->size.height) {
+                        LOG_WARN_FMT("[TemporalMapVisualizerNode] 3D frame size changed; "
+                                     "skipping video write");
+                    } else {
+                        video_state3d_->writer->write(img3d);
+                    }
+                }
+            }
         }
     }
 }

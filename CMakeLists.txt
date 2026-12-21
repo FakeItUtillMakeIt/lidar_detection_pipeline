@@ -213,6 +213,7 @@ set(OUTPUT_NODE_SOURCES
     src/nodes/output/bev_visualizer_node.cpp
     src/nodes/output/occupancy_visualizer_node.cpp
     src/nodes/output/temporal_map_visualizer_node.cpp
+    src/nodes/output/temporal_map_3d_renderer.cpp
 )
 
 # 跟踪节点
