@@ -2,6 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：`feat/occupancy-camera-color`（基于 `feat/occupancy-temporal-map`）
+- 状态：已实现并合并至 `main`（PR #3，2026-12-21）
 - 目标：把 `data/test_1` 前视彩色相机图像的颜色按 KITTI 标定投影到跨帧局部占用地图，输出彩色 PNG 序列与 MP4。
 - 非目标：多相机/实时相机驱动、相机与 LiDAR 硬件时间同步、RGB 反向修改语义类别/costmap/规划器。
 

@@ -2,6 +2,7 @@
 
 - 日期：2026-12-21
 - 分支：`feat/occupancy-temporal-map`（基于 `feat/ssc-rs-trt`）
+- 状态：Phase 1 已实现并合并至 `main`（PR #3，2026-12-21）；Phase 2 相机着色见 `2026-12-21-occupancy-camera-color-design.md`
 - 范围：在既有 SSC-RS 单帧占用推理之后，新增基于位姿的跨帧局部占用地图（滚动稠密体素栅格），支持外部位姿与 LiDAR 里程计两种输入并自动降级
 - 后续阶段：相机彩色信息投影到占用画面（Phase 2，另开 `feat/occupancy-camera-color` 分支，本设计只预留存储/数据包字段）
 

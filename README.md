@@ -6,45 +6,34 @@
 
 ```
 lidar_detection_pipeline/
+├── CMakeLists.txt
+├── include/lidar_core/
+│   ├── core/                    # Packet/Pipeline/代价地图/时序地图类型与变换辅助
+│   └── nodes/                   # 源/推理/输出/跟踪/规划/控制节点接口
 ├── src/
-│   ├── main.cpp                    # 入口：JSON config → Pipeline
-│   ├── core/                       # CUDA 检测核心（由 src/nodes/infer/ 引用）
-│   │   ├── common/
-│   │   │   ├── tensorrt.cpp/.hpp   # TensorRT 引擎封装
-│   │   │   ├── check.hpp           # CUDA 错误检查
-│   │   │   ├── launch.cuh          # 核函数启动辅助
-│   │   │   └── dtype.hpp           # 数据类型
-│   │   └── nodes/
-│   │       ├── i_source_node.h     # 源节点接口
-│   │       ├── i_infer_node.h      # 推理节点接口
-│   │       └── i_output_node.h     # 输出节点接口
-│   ├── nodes/
-│   │   ├── infer/
-│   │   │   ├── lidar-voxelization.cu/.hpp  # GPU 体素化（FP16→10特征）
-│   │   │   ├── lidar-backbone.cu/.hpp      # TRT 引擎推理 + FP16→FP32
-│   │   │   ├── lidar-postprocess.cu/.hpp   # Anchor 解码 + NMS（GPU）
-│   │   │   ├── pointpillar-scatter.cu      # (已废弃) 旧版 PPScatter 插件
-│   │   │   ├── detector.cpp/.hpp           # Detector 接口封装
-│   │   │   ├── engine.hpp/.cpp             # PointPillarsEngine（同步/异步）
-│   │   │   ├── detection_infer_node.h/.cpp # 推理节点实现
-│   │   │   └── second-*                    # SECOND 管线（独立，不用于 PointPillar）
-│   │   ├── source/
-│   │   │   ├── bin_source_node.h/.cpp      # KITTI .bin 文件读取
-│   │   │   └── bin_reader.cpp              # .bin 解析
-│   │   ├── output/
-│   │   │   ├── file_output_node.h/.cpp     # 文本文件输出
-│   │   │   └── bev_visualizer_node.h/.cpp  # OpenCV BEV 可视化
-│   │   ├── track/                 # 跟踪 (OC-SORT)
-│   │   ├── attribute/             # 属性计算
-│   │   ├── planner/               # 路径规划
-│   │   ├── control/               # 控制
-│   │   └── registry/              # 节点工厂注册
-│   ├── config/                    # JSON 管线配置
-│   ├── model/                     # TRT 引擎文件
-│   ├── data/                      # KITTI 测试数据（000000.bin ~ 000009.bin）
-│   ├── out/                       # 检测输出
-│   └── tools/                     # 模型导出/验证工具
+│   ├── core/                    # Pipeline、PipelineManager、AsyncPipeline
+│   └── nodes/
+│       ├── source/              # bin_source、cloud_fanout、点云 reader
+│       ├── infer/               # PointPillar / SECOND / SSC-RS 推理与 TensorRT
+│       ├── mapping/             # LiDAR 里程计、位姿融合、时序占用地图、相机投影
+│       ├── output/              # BEV / occupancy / trajectory 可视化与 PNG/MP4 输出
+│       ├── planner/             # occupancy_costmap、A*、势场规划
+│       ├── track/ attribute/ control/ registry/
+├── example/main.cpp             # lidar_app 入口
+├── config/                      # JSON 管线配置（检测/SSC-RS/规划/时序地图/相机着色）
+├── model/                       # 模型引擎与权重（model/sscrs 大文件由 Git LFS 跟踪）
+├── data/test_1/                 # 108 帧点云、彩色图像、KITTI 标定
+├── tools/                       # 模型导出、PLY、参考验证与辅助脚本（开发期）
+├── tests/                       # GTest 单元测试与 shell 集成/验收脚本
+├── docs/superpowers/            # 设计文档（specs）与实现计划（plans）
+└── build/                       # 构建与运行输出（被 .gitignore 忽略）
 ```
+
+## 文档
+
+- SSC-RS TensorRT 部署：[设计](docs/superpowers/specs/2026-12-16-ssc-rs-trt-design.md) / [计划](docs/superpowers/plans/2026-12-16-ssc-rs-trt.md)
+- 时序局部占用地图（跨帧融合/位姿/滚动窗口）：[设计](docs/superpowers/specs/2026-12-21-occupancy-temporal-map-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-temporal-map.md)
+- 相机着色时序占用地图与 MP4：[设计](docs/superpowers/specs/2026-12-21-occupancy-camera-color-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-camera-color.md)
 
 ## 架构
 
@@ -119,12 +108,14 @@ Detection[]
 
 ## 环境依赖
 
-- CUDA 13.1 + cuDNN
-- TensorRT 11.0+
-- g++-9
-- OpenCV 4.x（BEV 可视化必需）
+- CUDA + cuDNN（按本机环境设置 `CUDA_Inc` / `CUDA_Lib`）
+- TensorRT（按本机环境设置 `TensorRT_Inc` / `TensorRT_Lib`）
+- C++17 编译器（g++）
+- Eigen3（位姿/ICP 与时序地图必需，如 `libeigen3-dev`）
+- OpenCV 4.x（BEV/占用/代价图/时序地图可视化及 MP4 输出，需包含 `core`/`imgproc`/`highgui`/`videoio`）
 - CMake ≥ 3.18
-- nlohmann-json（submodule）
+- nlohmann-json、spdlog、GTest（随工程/系统提供）
+- Python 仅用于离线模型导出/参考/工具脚本，运行时 C++/CUDA/TensorRT 不依赖 Python
 
 ## 编译
 
@@ -351,8 +342,8 @@ bash tests/verify_sscrs_temporal.sh
 
 - 每帧遍历 `256×256×32` 占用体素，变换到世界坐标系后与地图体素融合：占用累积置信度、冲突类别衰减不立即翻转、空闲观测衰减清除、时间半衰期衰减；自车偏离窗口中心超过阈值时按整格滚动回中。
 - 输出 `build/out/temporal_map/temporal_map_<frame_id:06>.png`：world 坐标系俯视 BEV、20 类 SemanticKITTI 配色，青色三角形为朝向 `ego_yaw` 的 Ego 标记；`scale` 控制像素放大倍数。
-- `TemporalOccupancySnapshot` 已预留 `rgb` / `color_valid` 字段与 `hasColor()` 接口，供后续相机彩色投影阶段使用；本阶段不接入相机。
-- 已知限制：SSC-RS 只覆盖自车前方 51.2m；`data/test_1` 没有真值位姿，集成验收以合成单测精度 + 真实序列的位姿健康度/位移/历史保留/PNG 差异指标为准；尚未接入 costmap/规划器或 3D 实时渲染。
+- Phase 2 已支持相机着色：`TemporalOccupancySnapshot` 的 `rgb` / `color_valid` / `hasColor()` 由 `enable_color` 与相机标定/图像路径启用，前视相机 RGB 经像素深度缓冲投影到占用体素（详见下方“相机着色与时序 MP4”）；未着色、视野外或被遮挡体素回退 SemanticKITTI 语义色。
+- 已知限制：SSC-RS 只覆盖自车前方 51.2m；`data/test_1` 没有真值位姿，集成验收以合成单测精度 + 真实序列的位姿健康度/位移/历史保留/PNG 差异指标为准；时序局部地图尚未直接接入 costmap/规划器，也未实现 3D 实时渲染（当前输出 BEV PNG/MP4）。
 
 #### 相机着色与时序 MP4
 
@@ -369,7 +360,7 @@ bash tests/verify_sscrs_temporal_color.sh
 - 标定与投影：C++ `CameraColorProjector` 解析 KITTI 标定并预合成 3×4 `P = P_rect_02 * R_rect_00 * [R|T]_velo_cam`；按 `frame_id` 读取 `%010llu.png` 彩色图像；对当前帧非空占用体素投影并按像素深度缓冲仅保留最近可见表面，遮挡/视野外/无效深度体素不写入颜色。颜色只保存于地图 `rgb/color_valid` 用于可视化，不改变语义类别、costmap 或规划器；被空闲清除/衰减的体素同步清除颜色。
 - 可视化与视频：`temporal_map_visualizer` 支持可选 `video_path`（如 `./out/temporal_map_color.mp4`）与 `video_fps`（默认 10.0），使用 OpenCV `VideoWriter` 写 H.264（`avc1`，不可用时回退 `mp4v`）；未配置 `video_path` 时行为与原 PNG 输出一致。有效相机颜色优先显示，无相机颜色的体素回退 SemanticKITTI 语义色；Ego 标记保持青色。
 - 输出：`build/out/temporal_map_color/temporal_map_*.png`（108 帧彩色 BEV）与 `build/out/temporal_map_color.mp4`（108 帧、640×640、10 FPS、H.264/yuv420p）。
-- 限制：`data/test_1` 只有前视相机 02，后向/侧向/视野外/被遮挡表面无真实 RGB；相机与 LiDAR 为离线帧对齐；当前参考性能约 4.8 FPS（含图像读取、投影与 MP4 编码）。
+- 限制：`data/test_1` 只有前视相机 02，后向/侧向/视野外/被遮挡表面无真实 RGB；相机与 LiDAR 为离线帧对齐；当前参考性能约 4.5–4.8 FPS（含图像读取、投影与 MP4 编码）。
 
 ```bash
 # 彩色验收会检查 108 张 PNG、MP4 帧数/尺寸、color_updated 统计与非语义调色板像素
