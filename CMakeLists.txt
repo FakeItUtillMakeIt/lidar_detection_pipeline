@@ -209,6 +209,7 @@ set(OUTPUT_NODE_SOURCES
     src/nodes/output/file_output_node.cpp
     src/nodes/output/bev_visualizer_node.cpp
     src/nodes/output/occupancy_visualizer_node.cpp
+    src/nodes/output/temporal_map_visualizer_node.cpp
 )
 
 # 跟踪节点
@@ -774,6 +775,36 @@ set_target_properties(test_temporal_map_nodes PROPERTIES
 )
 
 add_test(NAME temporal_map_nodes COMMAND test_temporal_map_nodes)
+
+if(WITH_OPENCV)
+    add_executable(test_temporal_map_visualizer tests/sscrs/test_temporal_map_visualizer.cpp)
+
+    target_include_directories(test_temporal_map_visualizer
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/output
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+    )
+
+    target_compile_definitions(test_temporal_map_visualizer PRIVATE WITH_OPENCV)
+
+    target_link_libraries(test_temporal_map_visualizer
+        PRIVATE
+            lidar_nodes
+            lidar_core
+            GTest::gtest_main
+            ${OpenCV_LIBS}
+    )
+
+    set_target_properties(test_temporal_map_visualizer PROPERTIES
+        LINKER_LANGUAGE CXX
+        CUDA_SEPARABLE_COMPILATION OFF
+        CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+    )
+
+    add_test(NAME temporal_map_visualizer COMMAND test_temporal_map_visualizer)
+endif()
 
 # ------------------------------------------------------------------------------
 # 7.2 SSC-RS 性能基准
