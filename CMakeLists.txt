@@ -34,10 +34,8 @@ if(WITH_OPENCV)
     find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
 endif()
 
-# Eigen (用于跟踪)
-if(WITH_TRACK)
-    find_package(Eigen3 REQUIRED)
-endif()
+# Eigen (跟踪与位姿/点云里程计)
+find_package(Eigen3 REQUIRED)
 
 # ------------------------------------------------------------------------------
 # 2. 全局编译设置
@@ -127,6 +125,7 @@ target_include_directories(lidar_core
 target_link_libraries(lidar_core
     PUBLIC
         nlohmann_json::nlohmann_json
+        Eigen3::Eigen
 )
 
 # ------------------------------------------------------------------------------
@@ -271,6 +270,7 @@ target_link_libraries(lidar_nodes
     PUBLIC
         spdlog::spdlog
         lidar_core
+        Eigen3::Eigen
     PRIVATE
         lidar_sscrs
         libnvinfer.so
@@ -284,7 +284,6 @@ endif()
 
 if(WITH_TRACK)
     target_compile_definitions(lidar_nodes PRIVATE WITH_TRACK)
-    target_link_libraries(lidar_nodes PRIVATE Eigen3::Eigen)
 endif()
 
 # ------------------------------------------------------------------------------
@@ -640,6 +639,31 @@ set_target_properties(test_planner_costmap PROPERTIES
 )
 
 add_test(NAME planner_costmap COMMAND test_planner_costmap)
+
+add_executable(test_temporal_map_types tests/sscrs/test_temporal_map_types.cpp)
+
+target_include_directories(test_temporal_map_types
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_temporal_map_types
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_temporal_map_types PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME temporal_map_types COMMAND test_temporal_map_types)
 
 # ------------------------------------------------------------------------------
 # 7.2 SSC-RS 性能基准

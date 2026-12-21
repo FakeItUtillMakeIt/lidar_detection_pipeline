@@ -1,6 +1,7 @@
 // include/lidar_core/core/packet.h
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 #include <cstddef>
@@ -191,6 +192,69 @@ public:
     bool is_feasible = false;                      // 轨迹是否可行
     std::string planning_status;                   // 规划状态信息
     uint64_t planning_timestamp_ns = 0;           // 规划时间戳
+};
+
+// 位姿来源
+enum class PoseSource : uint8_t {
+    External = 0,
+    LidarOdometry = 1,
+};
+
+// 自车位姿数据包 (T_world_lidar 行主序 4x4)
+class EgoPosePacket : public BasePacket {
+public:
+    std::shared_ptr<BasePacket> clone() const override {
+        return std::make_shared<EgoPosePacket>(*this);
+    }
+    bool valid = false;
+    PoseSource source = PoseSource::LidarOdometry;
+    std::array<float, 16> transform{{
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+    }};
+    bool degraded = false;
+    bool reset_map = false;
+};
+
+// 时序局部占用地图快照 (world 坐标系)
+struct TemporalOccupancySnapshot {
+    int width = 0;
+    int height = 0;
+    int depth = 0;
+    float resolution = 0.2f;
+    float origin_x = 0.0f;
+    float origin_y = 0.0f;
+    float origin_z = 0.0f;
+    std::vector<uint8_t> classes;      // width*height*depth, 0=empty/1..19
+    std::vector<uint8_t> rgb;          // Phase 2 预留: numel*3
+    std::vector<uint8_t> color_valid;  // Phase 2 预留: numel
+
+    size_t index(int x, int y, int z) const {
+        return (static_cast<size_t>(x) * static_cast<size_t>(height) +
+                static_cast<size_t>(y)) * static_cast<size_t>(depth) +
+               static_cast<size_t>(z);
+    }
+
+    bool hasColor() const {
+        return !classes.empty() && rgb.size() == classes.size() * 3u &&
+               color_valid.size() == classes.size();
+    }
+};
+
+// 时序局部占用地图输出包
+class TemporalOccupancyPacket : public BasePacket {
+public:
+    std::shared_ptr<BasePacket> clone() const override {
+        return std::make_shared<TemporalOccupancyPacket>(*this);
+    }
+    std::shared_ptr<const TemporalOccupancySnapshot> snapshot;
+    float ego_x = 0.0f;
+    float ego_y = 0.0f;
+    float ego_z = 0.0f;
+    float ego_yaw = 0.0f;
+    PoseSource pose_source = PoseSource::LidarOdometry;
 };
 
 } // namespace core
