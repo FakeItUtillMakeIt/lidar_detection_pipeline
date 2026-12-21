@@ -50,6 +50,8 @@ private:
     std::vector<uint8_t> classes_;
     std::vector<float> confidence_;
     std::vector<uint64_t> last_update_ns_;
+    std::vector<uint8_t> visible_classes_;
+    size_t map_occupied_count_ = 0;
     uint64_t last_time_ns_ = 0;
     uint64_t frame_counter_ = 0;
     int recenter_count_ = 0;

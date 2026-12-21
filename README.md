@@ -111,6 +111,9 @@ Detection[]
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `cloud_fanout` | 点云广播扇出，同时驱动检测与占用分支 | 无 |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
+| `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
+| `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames` |
+| `temporal_map_visualizer` | 时序局部占用地图 BEV PNG 可视化（含 Ego 标记） | `output_dir`, `output_type`, `scale` |
 | `tracker` | OC-SORT 跟踪 | `det_thresh`, `max_age`, `iou_threshold` |
 | `attribute` | 属性计算 | `dt` |
 
@@ -315,6 +318,42 @@ bash tests/verify_sscrs_planning.sh
 
 输出位于 `build/out/sscrs_astar/` 与 `build/out/sscrs_pf/`：检测 `.txt`、2D 代价图 `costmap/costmap_*.png`、BEV 图 `bev/bev_*.png`、规划轨迹图 `trajectory/trajectory_*.png`。单元测试 `planner_costmap`（`tests/sscrs/test_planner_costmap.cpp`）覆盖 A*/势场法的 costmap 避障、`costmap_only` 触发与纯检测向后兼容；`tests/verify_sscrs_planning.sh` 会检查两条管线的轨迹图与代价图落盘数量。
 
+### 时序局部占用地图（跨帧）
+
+`config/pipeline_sscrs_temporal.json` 在每帧 SSC-RS 推理后，通过自车位姿把单帧占用融合到 odom/world 坐标系下的滚动局部地图（默认 `640×640×32`、0.2m，约 128m×128m×6.4m），实现跨帧历史保留、空闲清除、动态目标衰减与窗口回中：
+
+```
+source(bin_source) -> infer(cloud_fanout)
+infer(cloud_fanout) -> occ_infer(occupancy_infer) -> temporal_map(temporal_occupancy_map)
+infer(cloud_fanout) -> pose_estimator(pose_estimator) -> temporal_map
+temporal_map -> map_vis(temporal_map_visualizer)
+```
+
+运行（输入为 `data/test_1` 的 108 帧点云，输出到 `build/out/temporal_map/`）：
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_sscrs_temporal.json
+# 自动验证 108 帧、PNG 数量/差异、位姿降级率、历史保留与 FPS
+cd ..
+bash tests/verify_sscrs_temporal.sh
+```
+
+位姿来源（`pose_estimator`）：
+
+- `pose_source: "auto"`（默认）：优先使用外部位姿文件；外部位姿文件只有在首个处理帧存在对应位姿时才启用，否则整段忽略外部文件并改用 LiDAR 里程计，避免中途切换世界系。
+- `pose_source: "external"`：仅使用外部位姿，缺帧输出 `valid=false` 并被地图跳过；`pose_source: "lidar_odometry"`：忽略外部位姿文件，仅用 Eigen 点云 ICP 里程计。
+- 外部位姿格式：`kitti` 每行 12 个浮点数（行主序 3×4 的 `T_world_lidar`，数据行索引=frame_id，支持 `#` 注释）；`csv` 支持 `frame_id tx ty tz qx qy qz qw` 或 `frame_id` + 12 个矩阵元素；`pose_format: "auto"` 按 `.csv` 扩展名选择 csv，否则 kitti。
+- 外部位姿在序列中途缺失时用相对 LiDAR 里程计从上次外部世界位姿继续累计；外部恢复时若与里程计预测差异超过 `pose_reset_translation=1.0m` 或 `pose_reset_rotation_deg=10°`，设置 `reset_map=true` 清空历史后从外部世界位姿重新开始。
+- 纯 LiDAR 里程计时首帧 `T_world_lidar = I`；ICP 失败/降级会标记 `degraded=true` 并沿用预测位姿，不崩溃。当前示例配置为满足实时性将 `odom_max_points=2000`、`odom_max_iterations=12`（类默认值仍为 8000/20）。
+
+地图与可视化：
+
+- 每帧遍历 `256×256×32` 占用体素，变换到世界坐标系后与地图体素融合：占用累积置信度、冲突类别衰减不立即翻转、空闲观测衰减清除、时间半衰期衰减；自车偏离窗口中心超过阈值时按整格滚动回中。
+- 输出 `build/out/temporal_map/temporal_map_<frame_id:06>.png`：world 坐标系俯视 BEV、20 类 SemanticKITTI 配色，青色三角形为朝向 `ego_yaw` 的 Ego 标记；`scale` 控制像素放大倍数。
+- `TemporalOccupancySnapshot` 已预留 `rgb` / `color_valid` 字段与 `hasColor()` 接口，供后续相机彩色投影阶段使用；本阶段不接入相机。
+- 已知限制：SSC-RS 只覆盖自车前方 51.2m；`data/test_1` 没有真值位姿，集成验收以合成单测精度 + 真实序列的位姿健康度/位移/历史保留/PNG 差异指标为准；尚未接入 costmap/规划器或 3D 实时渲染。
+
 ### 资产与模型准备（首次）
 
 以下资产位于 `build/` 下，默认被 `.gitignore` 忽略：
@@ -346,11 +385,14 @@ build/sscrs_ref/venv/bin/python tools/sscrs_reference/export_fixtures.py
 # 评估/可视化集成测试（需要先编译 lidar_app）
 bash tests/verify_sscrs_files.sh
 
-# 全量验收：10 个 CTest + benchmark FPS + SSC-RS/现有检测可视化回归
+# 时序局部占用地图集成验收（108 帧 test_1）
+bash tests/verify_sscrs_temporal.sh
+
+# 全量验收：全部 CTest（当前 18 项）+ benchmark FPS + SSC-RS/现有检测可视化/时序地图回归
 bash tests/verify_sscrs_acceptance.sh
 ```
 
-当前机器（RTX 5060 8GB）参考结果：推理路径 benchmark 约 **18 FPS**（3 帧固定夹具的 argmax 一致率 ≥ 0.9999，参考 mIoU 见 `build/sscrs_assets/fixtures/frame_*/meta.json`）。
+当前机器（RTX 5060 8GB）参考结果：推理路径 benchmark 约 **18 FPS**（3 帧固定夹具的 argmax 一致率 ≥ 0.9999，参考 mIoU 见 `build/sscrs_assets/fixtures/frame_*/meta.json`）；时序地图管线 108 帧（含 PNG 写盘）参考约 **6.4 FPS**，pose 降级 0 帧，历史保留帧 107/108。
 
 ## PLY 体素图导出（tools/to_ply）
 

@@ -16,6 +16,9 @@
 #include "lidar_core/nodes/i_costmap_node.h"
 #include "lidar_core/nodes/i_planner_node.h"
 #include "lidar_core/nodes/i_control_node.h"
+#include "nodes/mapping/pose_estimator_node.h"
+#include "nodes/mapping/temporal_occupancy_map_node.h"
+#include "nodes/output/temporal_map_visualizer_node.h"
 
 namespace lidar_core {
 namespace core {
@@ -82,6 +85,81 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                 if (output_node) {
                     output_node->setOutputDir(params.value("output_dir", "./out"));
                     output_node->setOutputType(params.value("output_type", "file"));
+                }
+                if (type.find("temporal_map_visualizer") != std::string::npos) {
+                    auto temporal_vis = std::dynamic_pointer_cast<nodes::TemporalMapVisualizerNode>(node);
+                    if (temporal_vis) {
+                        temporal_vis->setScale(params.value("scale", 1));
+                        LOG_INFO_FMT("[Pipeline {}] Temporal map visualizer config: output_dir='{}', output_type='{}', scale={}",
+                                     id_, temporal_vis->getOutputDir(),
+                                     params.value("output_type", std::string("file")),
+                                     temporal_vis->getScale());
+                    }
+                }
+            }
+
+            if (type.find("pose_estimator") != std::string::npos) {
+                auto pose_node = std::dynamic_pointer_cast<nodes::PoseEstimatorNode>(node);
+                if (pose_node) {
+                    nodes::PoseEstimatorConfig pose_cfg;
+                    const std::string pose_source = params.value("pose_source", std::string("auto"));
+                    if (pose_source == "external") {
+                        pose_cfg.mode = nodes::PoseEstimatorMode::External;
+                    } else if (pose_source == "lidar_odometry") {
+                        pose_cfg.mode = nodes::PoseEstimatorMode::LidarOdometry;
+                    } else {
+                        if (pose_source != "auto") {
+                            LOG_WARN_FMT("[Pipeline {}] Unknown pose_source '{}', using 'auto'",
+                                         id_, pose_source);
+                        }
+                        pose_cfg.mode = nodes::PoseEstimatorMode::Auto;
+                    }
+                    pose_cfg.pose_file = params.value("pose_file", std::string(""));
+                    pose_cfg.pose_format = params.value("pose_format", std::string("auto"));
+                    pose_cfg.odom.voxel_size = params.value("odom_voxel_size", pose_cfg.odom.voxel_size);
+                    pose_cfg.odom.max_correspondence = params.value("odom_max_correspondence", pose_cfg.odom.max_correspondence);
+                    pose_cfg.odom.max_iterations = params.value("odom_max_iterations", pose_cfg.odom.max_iterations);
+                    pose_cfg.odom.min_points = params.value("odom_min_points", pose_cfg.odom.min_points);
+                    pose_cfg.odom.max_translation = params.value("odom_max_translation", pose_cfg.odom.max_translation);
+                    pose_cfg.odom.max_rotation_deg = params.value("odom_max_rotation_deg", pose_cfg.odom.max_rotation_deg);
+                    pose_cfg.odom.max_range = params.value("odom_max_range", pose_cfg.odom.max_range);
+                    pose_cfg.odom.max_points = params.value("odom_max_points", pose_cfg.odom.max_points);
+                    pose_cfg.odom.convergence_threshold = params.value("odom_convergence_threshold", pose_cfg.odom.convergence_threshold);
+                    pose_cfg.reset_translation = params.value("pose_reset_translation", pose_cfg.reset_translation);
+                    pose_cfg.reset_rotation_deg = params.value("pose_reset_rotation_deg", pose_cfg.reset_rotation_deg);
+                    pose_node->setPoseEstimatorConfig(pose_cfg);
+                    LOG_INFO_FMT("[Pipeline {}] Pose estimator config: source={}, pose_file='{}', format='{}', odom_voxel={}, odom_max_corr={}",
+                                 id_, pose_source, pose_cfg.pose_file, pose_cfg.pose_format,
+                                 pose_cfg.odom.voxel_size, pose_cfg.odom.max_correspondence);
+                }
+            }
+
+            if (type.find("temporal_occupancy_map") != std::string::npos) {
+                auto map_node = std::dynamic_pointer_cast<nodes::TemporalOccupancyMapNode>(node);
+                if (map_node) {
+                    core::TemporalMapConfig map_cfg;
+                    map_cfg.resolution = params.value("resolution", map_cfg.resolution);
+                    map_cfg.map_width = params.value("map_width", map_cfg.map_width);
+                    map_cfg.map_height = params.value("map_height", map_cfg.map_height);
+                    map_cfg.map_depth = params.value("map_depth", map_cfg.map_depth);
+                    map_cfg.recenter_threshold_cells = params.value("recenter_threshold_cells", map_cfg.recenter_threshold_cells);
+                    map_cfg.z_recenter_threshold_cells = params.value("z_recenter_threshold_cells", map_cfg.z_recenter_threshold_cells);
+                    map_cfg.hit_alpha = params.value("hit_alpha", map_cfg.hit_alpha);
+                    map_cfg.conflict_alpha = params.value("conflict_alpha", map_cfg.conflict_alpha);
+                    map_cfg.miss_alpha = params.value("miss_alpha", map_cfg.miss_alpha);
+                    map_cfg.occupied_threshold = params.value("occupied_threshold", map_cfg.occupied_threshold);
+                    map_cfg.min_confidence = params.value("min_confidence", map_cfg.min_confidence);
+                    map_cfg.decay_half_life_s = params.value("decay_half_life_s", map_cfg.decay_half_life_s);
+                    map_cfg.decay_sweep_interval_frames = params.value("decay_sweep_interval_frames", map_cfg.decay_sweep_interval_frames);
+                    map_cfg.nominal_frame_dt_s = params.value("nominal_frame_dt_s", map_cfg.nominal_frame_dt_s);
+                    map_cfg.use_free_space_clearing = params.value("use_free_space_clearing", map_cfg.use_free_space_clearing);
+                    map_cfg.enable_color = params.value("enable_color", map_cfg.enable_color);
+                    map_cfg.max_pending_frames = params.value("max_pending_frames", map_cfg.max_pending_frames);
+                    map_node->setTemporalMapConfig(map_cfg);
+                    LOG_INFO_FMT("[Pipeline {}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s",
+                                 id_, map_cfg.map_width, map_cfg.map_height, map_cfg.map_depth,
+                                 map_cfg.resolution, map_cfg.recenter_threshold_cells,
+                                 map_cfg.decay_half_life_s);
                 }
             }
 

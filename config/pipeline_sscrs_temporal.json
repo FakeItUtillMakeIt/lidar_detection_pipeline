@@ -1,0 +1,87 @@
+{
+    "pipeline": {
+        "id": "lidar_detection_pipeline_sscrs_temporal"
+    },
+    "nodes": [
+        {
+            "id": "source",
+            "type": "bin_source",
+            "params": {
+                "input_path": "../data/test_1/pointcloud",
+                "input_type": "bin"
+            }
+        },
+        {
+            "id": "infer",
+            "type": "cloud_fanout",
+            "params": {}
+        },
+        {
+            "id": "occ_infer",
+            "type": "occupancy_infer",
+            "params": {
+                "model_path": "../model/sscrs/dense_head.engine",
+                "weights_path": "../model/sscrs/sscrs_weights.bin"
+            }
+        },
+        {
+            "id": "pose_estimator",
+            "type": "pose_estimator",
+            "params": {
+                "pose_source": "auto",
+                "pose_file": "",
+                "pose_format": "auto",
+                "odom_voxel_size": 0.4,
+                "odom_max_correspondence": 1.0,
+                "odom_max_iterations": 12,
+                "odom_min_points": 50,
+                "odom_max_translation": 2.0,
+                "odom_max_rotation_deg": 20.0,
+                "odom_max_range": 50.0,
+                "odom_max_points": 2000,
+                "pose_reset_translation": 1.0,
+                "pose_reset_rotation_deg": 10.0
+            }
+        },
+        {
+            "id": "temporal_map",
+            "type": "temporal_occupancy_map",
+            "params": {
+                "resolution": 0.2,
+                "map_width": 640,
+                "map_height": 640,
+                "map_depth": 32,
+                "recenter_threshold_cells": 48,
+                "z_recenter_threshold_cells": 8,
+                "hit_alpha": 0.55,
+                "conflict_alpha": 0.30,
+                "miss_alpha": 0.35,
+                "occupied_threshold": 0.30,
+                "min_confidence": 0.02,
+                "decay_half_life_s": 8.0,
+                "decay_sweep_interval_frames": 10,
+                "nominal_frame_dt_s": 0.1,
+                "use_free_space_clearing": true,
+                "enable_color": false,
+                "max_pending_frames": 8
+            }
+        },
+        {
+            "id": "map_vis",
+            "type": "temporal_map_visualizer",
+            "params": {
+                "output_dir": "./out/temporal_map",
+                "output_type": "file",
+                "scale": 1
+            }
+        }
+    ],
+    "edges": [
+        {"from": "source", "to": "infer"},
+        {"from": "infer", "to": "occ_infer"},
+        {"from": "infer", "to": "pose_estimator"},
+        {"from": "occ_infer", "to": "temporal_map"},
+        {"from": "pose_estimator", "to": "temporal_map"},
+        {"from": "temporal_map", "to": "map_vis"}
+    ]
+}

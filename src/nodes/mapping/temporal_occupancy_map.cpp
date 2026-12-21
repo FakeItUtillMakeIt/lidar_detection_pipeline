@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 #include "3rd_party/log_mgr/log_mgr.h"
@@ -13,7 +14,64 @@ namespace nodes {
 
 namespace {
 constexpr float kZOriginOffset = -core::OccupancyPacket::kOriginZ;  // 2.0 m
+
+template <typename T>
+void shiftArrayX(std::vector<T>& a, int w, int h, int d, int dx) {
+    if (dx == 0) return;
+    const size_t plane = static_cast<size_t>(h) * static_cast<size_t>(d);
+    T* base = a.data();
+    if (dx > 0) {
+        const size_t kept = static_cast<size_t>(w - dx);
+        std::memmove(base, base + static_cast<size_t>(dx) * plane,
+                     kept * plane * sizeof(T));
+        std::memset(base + kept * plane, 0, static_cast<size_t>(dx) * plane * sizeof(T));
+    } else {
+        const size_t s = static_cast<size_t>(-dx);
+        const size_t kept = static_cast<size_t>(w) - s;
+        std::memmove(base + s * plane, base, kept * plane * sizeof(T));
+        std::memset(base, 0, s * plane * sizeof(T));
+    }
 }
+
+template <typename T>
+void shiftArrayY(std::vector<T>& a, int w, int h, int d, int dy) {
+    if (dy == 0) return;
+    const size_t plane = static_cast<size_t>(h) * static_cast<size_t>(d);
+    for (int x = 0; x < w; ++x) {
+        T* base = a.data() + static_cast<size_t>(x) * plane;
+        if (dy > 0) {
+            const size_t kept_rows = static_cast<size_t>(h - dy);
+            std::memmove(base, base + static_cast<size_t>(dy) * d,
+                         kept_rows * d * sizeof(T));
+            std::memset(base + kept_rows * d, 0, static_cast<size_t>(dy) * d * sizeof(T));
+        } else {
+            const size_t s = static_cast<size_t>(-dy);
+            const size_t kept_rows = static_cast<size_t>(h) - s;
+            std::memmove(base + s * d, base, kept_rows * d * sizeof(T));
+            std::memset(base, 0, s * d * sizeof(T));
+        }
+    }
+}
+
+template <typename T>
+void shiftArrayZ(std::vector<T>& a, int w, int h, int d, int dz) {
+    if (dz == 0) return;
+    const size_t rows = static_cast<size_t>(w) * static_cast<size_t>(h);
+    for (size_t r = 0; r < rows; ++r) {
+        T* base = a.data() + r * static_cast<size_t>(d);
+        if (dz > 0) {
+            const size_t kept = static_cast<size_t>(d - dz);
+            std::memmove(base, base + dz, kept * sizeof(T));
+            std::memset(base + kept, 0, static_cast<size_t>(dz) * sizeof(T));
+        } else {
+            const size_t s = static_cast<size_t>(-dz);
+            const size_t kept = static_cast<size_t>(d) - s;
+            std::memmove(base + s, base, kept * sizeof(T));
+            std::memset(base, 0, s * sizeof(T));
+        }
+    }
+}
+}  // namespace
 
 TemporalOccupancyMap::TemporalOccupancyMap(const core::TemporalMapConfig& config)
     : config_(config) {
@@ -37,6 +95,8 @@ void TemporalOccupancyMap::reset() {
     classes_.clear();
     confidence_.clear();
     last_update_ns_.clear();
+    visible_classes_.clear();
+    map_occupied_count_ = 0;
     origin_x_ = 0.0f;
     origin_y_ = 0.0f;
     origin_z_ = 0.0f;
@@ -61,6 +121,8 @@ void TemporalOccupancyMap::initializeAtPose(const core::EgoPosePacket& pose) {
     classes_.assign(total, 0);
     confidence_.assign(total, 0.0f);
     last_update_ns_.assign(total, 0);
+    visible_classes_.assign(total, 0);
+    map_occupied_count_ = 0;
     initialized_ = true;
     last_time_ns_ = 0;
     frame_counter_ = 0;
@@ -92,31 +154,24 @@ bool TemporalOccupancyMap::worldToCell(float wx, float wy, float wz,
 
 void TemporalOccupancyMap::shiftCells(int dx, int dy, int dz) {
     if (!initialized_ || (dx == 0 && dy == 0 && dz == 0)) return;
-    const size_t total = classes_.size();
-    std::vector<uint8_t> new_classes(total, 0);
-    std::vector<float> new_confidence(total, 0.0f);
-    std::vector<uint64_t> new_last(total, 0);
-    for (int x = 0; x < width_; ++x) {
-        const int nx = x - dx;
-        if (nx < 0 || nx >= width_) continue;
-        for (int y = 0; y < height_; ++y) {
-            const int ny = y - dy;
-            if (ny < 0 || ny >= height_) continue;
-            for (int z = 0; z < depth_; ++z) {
-                const int nz = z - dz;
-                if (nz < 0 || nz >= depth_) continue;
-                const size_t old_idx = cellIndex(x, y, z);
-                if (classes_[old_idx] == 0 && confidence_[old_idx] == 0.0f) continue;
-                const size_t new_idx = cellIndex(nx, ny, nz);
-                new_classes[new_idx] = classes_[old_idx];
-                new_confidence[new_idx] = confidence_[old_idx];
-                new_last[new_idx] = last_update_ns_[old_idx];
-            }
-        }
-    }
-    classes_.swap(new_classes);
-    confidence_.swap(new_confidence);
-    last_update_ns_.swap(new_last);
+    shiftArrayX(classes_, width_, height_, depth_, dx);
+    shiftArrayX(confidence_, width_, height_, depth_, dx);
+    shiftArrayX(last_update_ns_, width_, height_, depth_, dx);
+    shiftArrayX(visible_classes_, width_, height_, depth_, dx);
+
+    shiftArrayY(classes_, width_, height_, depth_, dy);
+    shiftArrayY(confidence_, width_, height_, depth_, dy);
+    shiftArrayY(last_update_ns_, width_, height_, depth_, dy);
+    shiftArrayY(visible_classes_, width_, height_, depth_, dy);
+
+    shiftArrayZ(classes_, width_, height_, depth_, dz);
+    shiftArrayZ(confidence_, width_, height_, depth_, dz);
+    shiftArrayZ(last_update_ns_, width_, height_, depth_, dz);
+    shiftArrayZ(visible_classes_, width_, height_, depth_, dz);
+
+    map_occupied_count_ = static_cast<size_t>(
+        std::count_if(visible_classes_.begin(), visible_classes_.end(),
+                      [](uint8_t v) { return v != 0; }));
 }
 
 void TemporalOccupancyMap::recenterIfNeeded(float ego_x, float ego_y, float ego_z) {
@@ -164,8 +219,7 @@ void TemporalOccupancyMap::applyDecaySweep(
         if (classes_[idx] == 0) continue;
         const uint64_t last = last_update_ns_[idx];
         float conf = confidence_[idx];
-        bool was_visible = conf >= config_.occupied_threshold;
-        bool was_retained = false;
+        const bool was_visible = snapshot.classes[idx] != 0;
         if (last != 0 && time_ns > last) {
             const double dt = static_cast<double>(time_ns - last) * 1e-9;
             conf *= static_cast<float>(std::pow(0.5, dt / config_.decay_half_life_s));
@@ -176,17 +230,20 @@ void TemporalOccupancyMap::applyDecaySweep(
                 confidence_[idx] = conf;
             }
         }
-        if (was_visible && snapshot.classes[idx] != 0 && last < time_ns) {
-            was_retained = true;
-        }
-        last_update_ns_[idx] = time_ns;
         const bool visible = classes_[idx] != 0 &&
                              confidence_[idx] >= config_.occupied_threshold;
-        if (!visible && snapshot.classes[idx] != 0) {
-            snapshot.classes[idx] = 0;
-            if (stats.map_occupied > 0) stats.map_occupied--;
-            if (was_retained && stats.retained_occupied > 0) stats.retained_occupied--;
+        if (visible) {
+            visible_classes_[idx] = classes_[idx];
+        } else {
+            visible_classes_[idx] = 0;
         }
+        if (was_visible && !visible) {
+            map_occupied_count_ = map_occupied_count_ > 0 ? map_occupied_count_ - 1 : 0;
+            if (snapshot.classes[idx] != 0) snapshot.classes[idx] = 0;
+            if (stats.map_occupied > 0) stats.map_occupied--;
+            if (last < time_ns && stats.retained_occupied > 0) stats.retained_occupied--;
+        }
+        last_update_ns_[idx] = time_ns;
     }
 }
 
@@ -248,6 +305,9 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     const float lx0 = core::OccupancyPacket::kOriginX;
     const float ly0 = core::OccupancyPacket::kOriginY;
     const float lz0 = core::OccupancyPacket::kOriginZ;
+    const float inv_res = 1.0f / resolution_;
+    const size_t map_occupied_before = map_occupied_count_;
+    size_t touched_visible_before = 0;
 
     for (int x = 0; x < kW; ++x) {
         const float plx = lx0 + (static_cast<float>(x) + 0.5f) * kVoxel;
@@ -263,8 +323,17 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
                 const float pwx = r0x_plus_r1y + R[2] * plz + tx;
                 const float pwy = r4x_plus_r5y + R[6] * plz + ty;
                 const float pwz = r8x_plus_r9y + R[10] * plz + tz;
-                int mx, my, mz;
-                if (!worldToCell(pwx, pwy, pwz, mx, my, mz)) continue;
+                const float fxf = std::floor((pwx - origin_x_) * inv_res);
+                const float fyf = std::floor((pwy - origin_y_) * inv_res);
+                const float fzf = std::floor((pwz - origin_z_) * inv_res);
+                if (!(fxf >= 0.0f) || fxf >= static_cast<float>(width_) ||
+                    !(fyf >= 0.0f) || fyf >= static_cast<float>(height_) ||
+                    !(fzf >= 0.0f) || fzf >= static_cast<float>(depth_)) {
+                    continue;
+                }
+                const int mx = static_cast<int>(fxf);
+                const int my = static_cast<int>(fyf);
+                const int mz = static_cast<int>(fzf);
 
                 const uint8_t c = occupancy.classes[row_base + static_cast<size_t>(z)];
                 if (c != 0) {
@@ -276,8 +345,18 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
 
                 const size_t idx = cellIndex(mx, my, mz);
                 uint8_t& cls = classes_[idx];
+                if (c == 0 && cls == 0) {
+                    // Empty observation on an already-empty map cell: no state changes.
+                    continue;
+                }
                 float& conf = confidence_[idx];
                 uint64_t& last = last_update_ns_[idx];
+                const bool was_visible =
+                    cls != 0 && conf >= config_.occupied_threshold;
+                const bool first_touch = (last != time_ns);
+                if (first_touch && was_visible) {
+                    touched_visible_before++;
+                }
 
                 if (last != 0 && time_ns > last && config_.decay_half_life_s > 0.0f) {
                     const double dt = static_cast<double>(time_ns - last) * 1e-9;
@@ -311,6 +390,16 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
                     }
                 }
                 last = time_ns;
+
+                const bool now_visible =
+                    cls != 0 && conf >= config_.occupied_threshold;
+                if (now_visible) {
+                    visible_classes_[idx] = cls;
+                    if (!was_visible) map_occupied_count_++;
+                } else {
+                    visible_classes_[idx] = 0;
+                    if (was_visible && map_occupied_count_ > 0) map_occupied_count_--;
+                }
             }
         }
     }
@@ -323,16 +412,12 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     snapshot->origin_x = origin_x_;
     snapshot->origin_y = origin_y_;
     snapshot->origin_z = origin_z_;
-    snapshot->classes.assign(classes_.size(), 0);
-    for (size_t idx = 0; idx < classes_.size(); ++idx) {
-        if (classes_[idx] != 0 && confidence_[idx] >= config_.occupied_threshold) {
-            snapshot->classes[idx] = classes_[idx];
-            out_stats.map_occupied++;
-            if (last_update_ns_[idx] < time_ns) {
-                out_stats.retained_occupied++;
-            }
-        }
-    }
+    snapshot->classes = visible_classes_;
+    out_stats.map_occupied = map_occupied_count_;
+    out_stats.retained_occupied =
+        map_occupied_before >= touched_visible_before
+            ? map_occupied_before - touched_visible_before
+            : 0u;
 
     if (config_.decay_sweep_interval_frames > 0 &&
         frame_counter_ % static_cast<uint64_t>(config_.decay_sweep_interval_frames) == 0) {
