@@ -98,6 +98,7 @@ Detection[]
 | `file_output` | 输出检测结果的 .txt 文件 | `output_dir`, `output_type` |
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
+| `occupancy_file_infer` | 离线回放预生成占用栅格（FlashOCC 评估/替换占用源） | `input_dir`, `file_pattern`（默认 `%06llu.bin`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `cloud_fanout` | 点云广播扇出，同时驱动检测与占用分支 | 无 |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
@@ -396,6 +397,27 @@ bash tests/verify_sscrs_nuscenes_color.sh
 - `nuscenes_color` 配置输出 `build/out/nuscenes_multicam/temporal_map_*.png` 与 `build/out/nuscenes_multicam.mp4`（`scene-0103` 40 帧、640×640、H.264/yuv420p、4 FPS 回放 2 Hz 关键帧、10s、约 1.9MB）。
 - 实测 `scene-0103`：40 帧全部 `color_views=6`、每帧 `color_updated>0`、总计约 1897 万次着色；耗时约 16.5s（~2.4 FPS，32 线 LiDAR + SSC-RS 推理 + 6 相机投影/PNG/MP4 编码）。
 - 已知限制：SSC-RS 使用 SemanticKITTI 64 线预训练权重，直接用于 nuScenes 32 线存在域差异；SSC-RS 仍只输出前方 `51.2m×51.2m×6.4m` 占用，6 相机可利用历史地图表面着色，但无法生成网络从未观测到的侧后方新几何。
+
+#### FlashOCC 离线占用评估（第一步）
+
+`config/pipeline_flashocc_nuscenes_color.json` 用 `occupancy_file_infer` 回放离线 FlashOCC（6 相机、`200×200×16 @ 0.4m`）占用，替换 `occupancy_infer` 后复用同一套 `temporal_occupancy_map` + 6 相机着色 + MP4 可视化，用于评估 FlashOCC 替换占用源的效果（暂不做 TensorRT/MMDeploy 生产化）：
+
+```bash
+# 1. FlashOCC 离线结果 -> 现有 256x256x32 占用栅格（需 FlashOCC 环境与 prepared/scene-0103）
+/home/sevnce/project/Occ/.venv_flashocc/bin/python tools/flashocc/convert_flashocc_to_packets.py \
+  --out-dir build/out/flashocc_packets
+
+# 2. 现有 C++ 管线分别输出彩色/语义时序 BEV
+cd build
+./lidar_app --config ../config/pipeline_flashocc_nuscenes_color.json
+./lidar_app --config ../config/pipeline_flashocc_nuscenes_semantic.json
+cd ..
+
+# 3. 生成 SSC-RS vs FlashOCC 对比视频与 3D 彩色占用视频
+/home/sevnce/project/Occ/.venv_flashocc/bin/python tools/flashocc/render_flashocc_eval.py
+```
+
+评估产物位于 `build/out/flashocc_eval/`：`flashocc_vs_sscrs_scene0103.mp4`、`flashocc_scene0103_3d_colored.mp4`、`contact_sheet.png`；管线原始输出位于 `build/out/flashocc_nuscenes*.mp4`。方法与结论见 [FlashOCC 离线评估](docs/superpowers/specs/2026-12-21-flashocc-offline-eval.md)。
 
 ### 资产与模型准备（首次）
 

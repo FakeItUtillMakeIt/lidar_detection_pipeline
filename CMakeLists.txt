@@ -192,6 +192,7 @@ set(INFER_NODE_SOURCES
     src/nodes/infer/pointpillar/engine.cpp
     src/nodes/infer/detection_infer_node.cpp
     src/nodes/infer/occupancy_infer_node.cpp
+    src/nodes/infer/occupancy_file_infer_node.cpp
     src/nodes/infer/common/tensorrt.cpp
     src/nodes/infer/pointpillar/detector.cpp
     src/nodes/infer/pointpillar/pointpillar-scatter.cpp
