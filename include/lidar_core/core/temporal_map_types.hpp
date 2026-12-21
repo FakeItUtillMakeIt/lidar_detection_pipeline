@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "lidar_core/core/packet.h"
 
@@ -30,6 +31,31 @@ struct TemporalMapConfig {
     bool use_free_space_clearing = true;
     bool enable_color = false;
     int max_pending_frames = 8;
+
+    // Camera color projection (Phase 2)
+    std::string camera_image_dir;
+    std::string calib_velo_to_cam;
+    std::string calib_cam_to_cam;
+    int camera_index = 2;
+    int camera_image_digits = 10;
+    float camera_min_depth = 0.5f;
+};
+
+struct CameraColorObservation {
+    const uint8_t* rgb = nullptr;        // width*height*3, row-major RGB
+    int width = 0;
+    int height = 0;
+    std::array<float, 12> projection{};  // row-major 3x4 LiDAR -> pixel homography
+    float min_depth = 0.5f;
+};
+
+struct CameraProjectorConfig {
+    std::string image_dir;
+    std::string calib_velo_to_cam;
+    std::string calib_cam_to_cam;
+    int camera_index = 2;
+    int image_digits = 10;
+    float min_depth = 0.5f;
 };
 
 struct TemporalMapStats {
@@ -37,6 +63,7 @@ struct TemporalMapStats {
     size_t observed_empty = 0;
     size_t map_occupied = 0;
     size_t retained_occupied = 0;
+    size_t color_updated = 0;
     int recenter_count = 0;
     float update_ms = 0.0f;
 };
@@ -86,6 +113,22 @@ inline void transformPoint(const Transform4f& t, float x, float y, float z,
 
 inline float yawFromTransform(const Transform4f& t) {
     return std::atan2(t[4], t[0]);
+}
+
+// Project LiDAR point through a row-major 3x4 matrix [u*s, v*s, s].
+inline bool projectLidarPoint(const std::array<float, 12>& p, float x, float y, float z,
+                              float& u, float& v, float& depth) {
+    const float uh = p[0] * x + p[1] * y + p[2] * z + p[3];
+    const float vh = p[4] * x + p[5] * y + p[6] * z + p[7];
+    const float sh = p[8] * x + p[9] * y + p[10] * z + p[11];
+    if (!std::isfinite(uh) || !std::isfinite(vh) || !std::isfinite(sh) || sh <= 0.0f) {
+        return false;
+    }
+    const float inv = 1.0f / sh;
+    u = uh * inv;
+    v = vh * inv;
+    depth = sh;
+    return std::isfinite(u) && std::isfinite(v);
 }
 
 inline double transformTranslationDiff(const Transform4f& a, const Transform4f& b) {

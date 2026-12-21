@@ -183,6 +183,7 @@ set(MAPPING_NODE_SOURCES
     src/nodes/mapping/temporal_occupancy_map_node.cpp
     src/nodes/mapping/lidar_odometry.cpp
     src/nodes/mapping/pose_estimator_node.cpp
+    src/nodes/mapping/camera_color_projector.cpp
 )
 
 # 推理节点 (包含 CUDA 文件)
@@ -777,6 +778,33 @@ set_target_properties(test_temporal_map_nodes PROPERTIES
 add_test(NAME temporal_map_nodes COMMAND test_temporal_map_nodes)
 
 if(WITH_OPENCV)
+    add_executable(test_camera_color_projector tests/sscrs/test_camera_color_projector.cpp)
+
+    target_include_directories(test_camera_color_projector
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+    )
+
+    target_compile_definitions(test_camera_color_projector PRIVATE WITH_OPENCV)
+
+    target_link_libraries(test_camera_color_projector
+        PRIVATE
+            lidar_nodes
+            lidar_core
+            GTest::gtest_main
+            ${OpenCV_LIBS}
+    )
+
+    set_target_properties(test_camera_color_projector PROPERTIES
+        LINKER_LANGUAGE CXX
+        CUDA_SEPARABLE_COMPILATION OFF
+        CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+    )
+
+    add_test(NAME camera_color_projector COMMAND test_camera_color_projector)
+
     add_executable(test_temporal_map_visualizer tests/sscrs/test_temporal_map_visualizer.cpp)
 
     target_include_directories(test_temporal_map_visualizer
