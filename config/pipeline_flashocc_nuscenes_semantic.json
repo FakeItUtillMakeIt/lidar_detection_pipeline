@@ -1,6 +1,6 @@
 {
     "pipeline": {
-        "id": "lidar_detection_pipeline_flashocc_nuscenes_semantic"
+        "id": "lidar_detection_pipeline_flashocc_nuscenes_native_semantic"
     },
     "nodes": [
         {
@@ -20,7 +20,7 @@
             "id": "occ_infer",
             "type": "occupancy_file_infer",
             "params": {
-                "input_dir": "./out/flashocc_packets"
+                "input_dir": "./out/flashocc_packets_native"
             }
         },
         {
@@ -46,12 +46,12 @@
             "id": "temporal_map",
             "type": "temporal_occupancy_map",
             "params": {
-                "resolution": 0.2,
-                "map_width": 640,
-                "map_height": 640,
-                "map_depth": 32,
-                "recenter_threshold_cells": 48,
-                "z_recenter_threshold_cells": 8,
+                "resolution": 0.4,
+                "map_width": 400,
+                "map_height": 400,
+                "map_depth": 16,
+                "recenter_threshold_cells": 24,
+                "z_recenter_threshold_cells": 4,
                 "hit_alpha": 0.55,
                 "conflict_alpha": 0.3,
                 "miss_alpha": 0.35,
@@ -71,38 +71,21 @@
             "id": "map_vis",
             "type": "temporal_map_visualizer",
             "params": {
-                "output_dir": "./out/flashocc_nuscenes_semantic",
+                "output_dir": "./out/flashocc_nuscenes_native_semantic",
                 "output_type": "file",
                 "scale": 1,
-                "video_path": "./out/flashocc_nuscenes_semantic.mp4",
-                "video_fps": 4.0
+                "video_path": "./out/flashocc_nuscenes_native_semantic.mp4",
+                "video_fps": 4.0,
+                "enable_3d": false
             }
         }
     ],
     "edges": [
-        {
-            "from": "source",
-            "to": "infer"
-        },
-        {
-            "from": "infer",
-            "to": "occ_infer"
-        },
-        {
-            "from": "infer",
-            "to": "pose_estimator"
-        },
-        {
-            "from": "occ_infer",
-            "to": "temporal_map"
-        },
-        {
-            "from": "pose_estimator",
-            "to": "temporal_map"
-        },
-        {
-            "from": "temporal_map",
-            "to": "map_vis"
-        }
+        {"from": "source", "to": "infer"},
+        {"from": "infer", "to": "occ_infer"},
+        {"from": "infer", "to": "pose_estimator"},
+        {"from": "occ_infer", "to": "temporal_map"},
+        {"from": "pose_estimator", "to": "temporal_map"},
+        {"from": "temporal_map", "to": "map_vis"}
     ]
 }
