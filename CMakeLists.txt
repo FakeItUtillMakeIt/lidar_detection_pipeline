@@ -34,10 +34,8 @@ if(WITH_OPENCV)
     find_package(OpenCV REQUIRED COMPONENTS core imgproc highgui)
 endif()
 
-# Eigen (用于跟踪)
-if(WITH_TRACK)
-    find_package(Eigen3 REQUIRED)
-endif()
+# Eigen (跟踪与位姿/点云里程计)
+find_package(Eigen3 REQUIRED)
 
 # ------------------------------------------------------------------------------
 # 2. 全局编译设置
@@ -127,6 +125,7 @@ target_include_directories(lidar_core
 target_link_libraries(lidar_core
     PUBLIC
         nlohmann_json::nlohmann_json
+        Eigen3::Eigen
 )
 
 # ------------------------------------------------------------------------------
@@ -175,6 +174,16 @@ set(SOURCE_NODE_SOURCES
     src/nodes/source/velodyne_reader.cpp
     src/nodes/source/raw_udp_reader.cpp
     src/nodes/source/bin_source_node.cpp
+    src/nodes/source/cloud_fanout_node.cpp
+)
+
+# 时序地图与位姿节点
+set(MAPPING_NODE_SOURCES
+    src/nodes/mapping/temporal_occupancy_map.cpp
+    src/nodes/mapping/temporal_occupancy_map_node.cpp
+    src/nodes/mapping/lidar_odometry.cpp
+    src/nodes/mapping/pose_estimator_node.cpp
+    src/nodes/mapping/camera_color_projector.cpp
 )
 
 # 推理节点 (包含 CUDA 文件)
@@ -201,6 +210,7 @@ set(OUTPUT_NODE_SOURCES
     src/nodes/output/file_output_node.cpp
     src/nodes/output/bev_visualizer_node.cpp
     src/nodes/output/occupancy_visualizer_node.cpp
+    src/nodes/output/temporal_map_visualizer_node.cpp
 )
 
 # 跟踪节点
@@ -231,6 +241,7 @@ endif()
 # 规划节点
 if(WITH_PLANNER)
     set(PLANNER_NODE_SOURCES
+        src/nodes/planner/occupancy_costmap_node.cpp
         src/nodes/planner/potential_field_planner.cpp
         src/nodes/planner/astar_planner.cpp
         src/nodes/output/trajectory_visualizer_node.cpp
@@ -240,6 +251,7 @@ endif()
 
 add_library(lidar_nodes SHARED
     ${SOURCE_NODE_SOURCES}
+    ${MAPPING_NODE_SOURCES}
     ${INFER_NODE_SOURCES}
     ${OUTPUT_NODE_SOURCES}
     ${TRACK_NODE_SOURCES}
@@ -253,6 +265,7 @@ target_include_directories(lidar_nodes
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/registry
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/common
         ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/infer/pointpillar
@@ -269,6 +282,7 @@ target_link_libraries(lidar_nodes
     PUBLIC
         spdlog::spdlog
         lidar_core
+        Eigen3::Eigen
     PRIVATE
         lidar_sscrs
         libnvinfer.so
@@ -282,13 +296,12 @@ endif()
 
 if(WITH_TRACK)
     target_compile_definitions(lidar_nodes PRIVATE WITH_TRACK)
-    target_link_libraries(lidar_nodes PRIVATE Eigen3::Eigen)
 endif()
 
 # ------------------------------------------------------------------------------
 # 6. 主程序构建
 # ------------------------------------------------------------------------------
-add_executable(lidar_app example/pointpillar_main.cpp 
+add_executable(lidar_app example/main.cpp 
     ${PROJECT_SOURCE_DIR}/3rd_party/log_mgr/log_mgr.cpp)
 
 target_link_libraries(lidar_app
@@ -579,6 +592,251 @@ if(WITH_OPENCV)
     )
 
     add_test(NAME occupancy_visualizer COMMAND test_occupancy_visualizer)
+endif()
+
+add_executable(test_occupancy_costmap tests/sscrs/test_occupancy_costmap.cpp)
+
+target_include_directories(test_occupancy_costmap
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/planner
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+)
+
+if(WITH_OPENCV)
+    target_compile_definitions(test_occupancy_costmap PRIVATE WITH_OPENCV)
+endif()
+
+target_link_libraries(test_occupancy_costmap
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+)
+
+if(WITH_OPENCV)
+    target_link_libraries(test_occupancy_costmap PRIVATE ${OpenCV_LIBS})
+endif()
+
+set_target_properties(test_occupancy_costmap PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME occupancy_costmap COMMAND test_occupancy_costmap)
+
+add_executable(test_planner_costmap tests/sscrs/test_planner_costmap.cpp)
+
+target_include_directories(test_planner_costmap
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/planner
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/source
+)
+
+target_link_libraries(test_planner_costmap
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+)
+
+set_target_properties(test_planner_costmap PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME planner_costmap COMMAND test_planner_costmap)
+
+add_executable(test_temporal_map_types tests/sscrs/test_temporal_map_types.cpp)
+
+target_include_directories(test_temporal_map_types
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_temporal_map_types
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_temporal_map_types PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME temporal_map_types COMMAND test_temporal_map_types)
+
+add_executable(test_temporal_occupancy_map tests/sscrs/test_temporal_occupancy_map.cpp)
+
+target_include_directories(test_temporal_occupancy_map
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_temporal_occupancy_map
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_temporal_occupancy_map PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME temporal_occupancy_map COMMAND test_temporal_occupancy_map)
+
+add_executable(test_lidar_odometry tests/sscrs/test_lidar_odometry.cpp)
+
+target_include_directories(test_lidar_odometry
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_lidar_odometry
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_lidar_odometry PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME lidar_odometry COMMAND test_lidar_odometry)
+
+add_executable(test_pose_estimator_node tests/sscrs/test_pose_estimator_node.cpp)
+
+target_include_directories(test_pose_estimator_node
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_pose_estimator_node
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_pose_estimator_node PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME pose_estimator_node COMMAND test_pose_estimator_node)
+
+add_executable(test_temporal_map_nodes tests/sscrs/test_temporal_map_nodes.cpp)
+
+target_include_directories(test_temporal_map_nodes
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_temporal_map_nodes
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+if(WITH_OPENCV)
+    target_compile_definitions(test_temporal_map_nodes PRIVATE WITH_OPENCV)
+    target_link_libraries(test_temporal_map_nodes PRIVATE ${OpenCV_LIBS})
+endif()
+
+set_target_properties(test_temporal_map_nodes PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME temporal_map_nodes COMMAND test_temporal_map_nodes)
+
+if(WITH_OPENCV)
+    add_executable(test_camera_color_projector tests/sscrs/test_camera_color_projector.cpp)
+
+    target_include_directories(test_camera_color_projector
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+    )
+
+    target_compile_definitions(test_camera_color_projector PRIVATE WITH_OPENCV)
+
+    target_link_libraries(test_camera_color_projector
+        PRIVATE
+            lidar_nodes
+            lidar_core
+            GTest::gtest_main
+            ${OpenCV_LIBS}
+    )
+
+    set_target_properties(test_camera_color_projector PROPERTIES
+        LINKER_LANGUAGE CXX
+        CUDA_SEPARABLE_COMPILATION OFF
+        CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+    )
+
+    add_test(NAME camera_color_projector COMMAND test_camera_color_projector)
+
+    add_executable(test_temporal_map_visualizer tests/sscrs/test_temporal_map_visualizer.cpp)
+
+    target_include_directories(test_temporal_map_visualizer
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/output
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+    )
+
+    target_compile_definitions(test_temporal_map_visualizer PRIVATE WITH_OPENCV)
+
+    target_link_libraries(test_temporal_map_visualizer
+        PRIVATE
+            lidar_nodes
+            lidar_core
+            GTest::gtest_main
+            ${OpenCV_LIBS}
+    )
+
+    set_target_properties(test_temporal_map_visualizer PROPERTIES
+        LINKER_LANGUAGE CXX
+        CUDA_SEPARABLE_COMPILATION OFF
+        CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+    )
+
+    add_test(NAME temporal_map_visualizer COMMAND test_temporal_map_visualizer)
 endif()
 
 # ------------------------------------------------------------------------------

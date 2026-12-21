@@ -1,0 +1,277 @@
+#include <gtest/gtest.h>
+
+#include <opencv2/opencv.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+#include "lidar_core/core/packet.h"
+#include "nodes/output/temporal_map_visualizer_node.h"
+
+namespace {
+
+using lidar_core::core::OccupancyPacket;
+using lidar_core::core::TemporalOccupancyPacket;
+using lidar_core::core::TemporalOccupancySnapshot;
+using lidar_core::nodes::TemporalMapVisualizerNode;
+
+class TempDir {
+public:
+    TempDir() {
+        char tmpl[] = "/tmp/opencode/temporal_map_vis_test_XXXXXX";
+        char* created = mkdtemp(tmpl);
+        if (created != nullptr) {
+            path_ = created;
+        }
+    }
+    ~TempDir() {
+        if (!path_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+        }
+    }
+    bool valid() const { return !path_.empty(); }
+    const std::string& path() const { return path_; }
+private:
+    std::string path_;
+};
+
+std::shared_ptr<TemporalOccupancySnapshot> makeSnapshot() {
+    auto s = std::make_shared<TemporalOccupancySnapshot>();
+    s->width = 8;
+    s->height = 8;
+    s->depth = 2;
+    s->resolution = 1.0f;
+    s->origin_x = -4.0f;
+    s->origin_y = -4.0f;
+    s->origin_z = -2.0f;
+    s->classes.assign(8u * 8u * 2u, 0);
+    return s;
+}
+
+std::shared_ptr<TemporalOccupancyPacket> makePacket(
+    uint64_t frame_id, std::shared_ptr<TemporalOccupancySnapshot> snapshot,
+    float ego_x = -3.5f, float ego_y = -3.5f, float ego_yaw = 0.0f) {
+    auto packet = std::make_shared<TemporalOccupancyPacket>();
+    packet->frame_id = frame_id;
+    packet->snapshot = std::move(snapshot);
+    packet->ego_x = ego_x;
+    packet->ego_y = ego_y;
+    packet->ego_z = 0.0f;
+    packet->ego_yaw = ego_yaw;
+    return packet;
+}
+
+int countCyan(const cv::Mat& img) {
+    int count = 0;
+    for (int r = 0; r < img.rows; ++r) {
+        for (int c = 0; c < img.cols; ++c) {
+            const cv::Vec3b& px = img.at<cv::Vec3b>(r, c);
+            if (px[0] == 255 && px[1] == 255 && px[2] == 0) count++;
+        }
+    }
+    return count;
+}
+
+}  // namespace
+
+TEST(TemporalMapVisualizerNodeTest, WritesMapPngWithSemanticColorsAndEgo) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto snapshot = makeSnapshot();
+    snapshot->classes[snapshot->index(7, 2, 0)] = 1;
+
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setScale(2);
+    ASSERT_EQ(node->getScale(), 2);
+    ASSERT_TRUE(node->start());
+    // Face -x (away from the checked cell) so the large test-scale triangle
+    // does not cover the class-1 pixel block in this tiny 8x8 map.
+    node->pushData(makePacket(42, snapshot, -3.5f, -3.5f,
+                              static_cast<float>(M_PI)));
+    node->stop();
+
+    const std::string file = tmp.path() + "/temporal_map_000042.png";
+    ASSERT_TRUE(std::filesystem::exists(file)) << file;
+    cv::Mat img = cv::imread(file, cv::IMREAD_COLOR);
+    ASSERT_FALSE(img.empty());
+    ASSERT_EQ(img.cols, 16);
+    ASSERT_EQ(img.rows, 16);
+
+    const int base_col = 7 * 2;
+    const int base_row = (8 - 1 - 2) * 2;
+    for (int dy = 0; dy < 2; ++dy) {
+        for (int dx = 0; dx < 2; ++dx) {
+            const cv::Vec3b& px = img.at<cv::Vec3b>(base_row + dy, base_col + dx);
+            EXPECT_EQ(px[0], 245);
+            EXPECT_EQ(px[1], 150);
+            EXPECT_EQ(px[2], 100);
+        }
+    }
+    EXPECT_GT(countCyan(img), 0);
+}
+
+TEST(TemporalMapVisualizerNodeTest, EmptyMapStillWritesWithEgo) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setScale(2);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(1, makeSnapshot()));
+    node->stop();
+
+    const std::string file = tmp.path() + "/temporal_map_000001.png";
+    ASSERT_TRUE(std::filesystem::exists(file)) << file;
+    cv::Mat img = cv::imread(file, cv::IMREAD_COLOR);
+    ASSERT_FALSE(img.empty());
+    ASSERT_EQ(img.cols, 16);
+    ASSERT_EQ(img.rows, 16);
+    const cv::Vec3b& bg = img.at<cv::Vec3b>(0, 15);
+    EXPECT_EQ(bg[0], 0);
+    EXPECT_EQ(bg[1], 0);
+    EXPECT_EQ(bg[2], 0);
+    EXPECT_GT(countCyan(img), 0);
+}
+
+TEST(TemporalMapVisualizerNodeTest, EgoMovesAndRotatesImage) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setScale(2);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(10, makeSnapshot(), -2.0f, -2.0f, 0.0f));
+    node->pushData(makePacket(11, makeSnapshot(), 1.0f, 1.0f,
+                              static_cast<float>(M_PI / 2.0)));
+    node->stop();
+
+    cv::Mat a = cv::imread(tmp.path() + "/temporal_map_000010.png", cv::IMREAD_COLOR);
+    cv::Mat b = cv::imread(tmp.path() + "/temporal_map_000011.png", cv::IMREAD_COLOR);
+    ASSERT_FALSE(a.empty());
+    ASSERT_FALSE(b.empty());
+    EXPECT_EQ(a.size(), b.size());
+    EXPECT_GT(cv::norm(a, b, cv::NORM_L1), 0.0);
+}
+
+TEST(TemporalMapVisualizerNodeTest, ScaleAndColorHook) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setScale(1);
+    ASSERT_EQ(node->getScale(), 1);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(20, makeSnapshot()));
+    node->setScale(3);
+    ASSERT_EQ(node->getScale(), 3);
+    node->pushData(makePacket(21, makeSnapshot()));
+    node->setScale(0);
+    EXPECT_EQ(node->getScale(), 1);
+    node->stop();
+
+    cv::Mat img1 = cv::imread(tmp.path() + "/temporal_map_000020.png", cv::IMREAD_COLOR);
+    cv::Mat img3 = cv::imread(tmp.path() + "/temporal_map_000021.png", cv::IMREAD_COLOR);
+    ASSERT_FALSE(img1.empty());
+    ASSERT_FALSE(img3.empty());
+    EXPECT_EQ(img1.cols, 8);
+    EXPECT_EQ(img1.rows, 8);
+    EXPECT_EQ(img3.cols, 24);
+    EXPECT_EQ(img3.rows, 24);
+
+    // Color hook: RGB red with valid flag, and invalid-color semantic fallback.
+    auto color_snap = makeSnapshot();
+    const size_t red_idx = color_snap->index(6, 2, 0);
+    color_snap->classes[red_idx] = 1;
+    color_snap->rgb.assign(color_snap->classes.size() * 3u, 0);
+    color_snap->color_valid.assign(color_snap->classes.size(), 0);
+    color_snap->rgb[red_idx * 3u + 0u] = 255;  // R
+    color_snap->color_valid[red_idx] = 1;
+    const size_t sem_idx = color_snap->index(6, 4, 0);
+    color_snap->classes[sem_idx] = 2;
+    color_snap->color_valid[sem_idx] = 0;
+
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setScale(2);
+    node->start();
+    // start() resets only running state; node already configured. Push frame 30.
+    node->pushData(makePacket(30, color_snap, -3.5f, -3.5f,
+                              static_cast<float>(M_PI)));
+    node->stop();
+    cv::Mat color_img = cv::imread(tmp.path() + "/temporal_map_000030.png", cv::IMREAD_COLOR);
+    ASSERT_FALSE(color_img.empty());
+    // RGB red -> BGR (0,0,255) at cell (6,2) block: col 12..13, row 10..11.
+    const cv::Vec3b red_px = color_img.at<cv::Vec3b>(10, 12);
+    EXPECT_EQ(red_px[0], 0);
+    EXPECT_EQ(red_px[1], 0);
+    EXPECT_EQ(red_px[2], 255);
+    // Invalid color falls back to class 2 semantic BGR (245,230,100).
+    const cv::Vec3b sem_px = color_img.at<cv::Vec3b>((8 - 1 - 4) * 2, 6 * 2);
+    EXPECT_EQ(sem_px[0], 245);
+    EXPECT_EQ(sem_px[1], 230);
+    EXPECT_EQ(sem_px[2], 100);
+}
+
+TEST(TemporalMapVisualizerNodeTest, InvalidOrNullPacketDoesNotCrash) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    ASSERT_TRUE(node->start());
+
+    node->pushData(nullptr);
+    node->pushData(std::make_shared<OccupancyPacket>());
+    node->pushData(std::make_shared<TemporalOccupancyPacket>());
+    auto bad = makePacket(0, makeSnapshot());
+    auto empty_snap = std::make_shared<TemporalOccupancySnapshot>();
+    bad = makePacket(0, empty_snap);
+    node->pushData(bad);
+    node->stop();
+
+    EXPECT_FALSE(std::filesystem::exists(tmp.path() + "/temporal_map_000000.png"));
+}
+
+TEST(TemporalMapVisualizerNodeTest, WritesMp4Video) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path() + "/png");
+    node->setOutputType("file");
+    node->setScale(2);
+    node->setVideoPath(tmp.path() + "/temporal_map.mp4");
+    node->setVideoFps(10.0);
+    EXPECT_EQ(node->getVideoPath(), tmp.path() + "/temporal_map.mp4");
+    EXPECT_DOUBLE_EQ(node->getVideoFps(), 10.0);
+    node->setVideoFps(-1.0);
+    EXPECT_DOUBLE_EQ(node->getVideoFps(), 10.0);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(0, makeSnapshot()));
+    node->pushData(makePacket(1, makeSnapshot()));
+    node->stop();
+
+    const std::string video = tmp.path() + "/temporal_map.mp4";
+    ASSERT_TRUE(std::filesystem::exists(video)) << video;
+    EXPECT_GT(std::filesystem::file_size(video), 0u);
+    cv::VideoCapture cap(video);
+    ASSERT_TRUE(cap.isOpened()) << video;
+    int frames = 0;
+    cv::Mat frame;
+    while (cap.read(frame)) {
+        EXPECT_EQ(frame.cols, 16);
+        EXPECT_EQ(frame.rows, 16);
+        frames++;
+    }
+    EXPECT_EQ(frames, 2);
+}

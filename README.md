@@ -109,6 +109,11 @@ Detection[]
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
+| `cloud_fanout` | 点云广播扇出，同时驱动检测与占用分支 | 无 |
+| `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
+| `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
+| `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth` |
+| `temporal_map_visualizer` | 时序局部占用地图 BEV PNG/MP4 可视化（含 Ego 标记与相机 RGB） | `output_dir`, `output_type`, `scale`, `video_path`, `video_fps` |
 | `tracker` | OC-SORT 跟踪 | `det_thresh`, `max_age`, `iou_threshold` |
 | `attribute` | 属性计算 | `dt` |
 
@@ -237,7 +242,7 @@ x y z w l h rt id score -1 0 0 0 0
 
 ## BEV 可视化
 
-`bev_visualizer_node` 生成俯视 BEV 图像（PNG），显示点云（灰度）和检测框（彩色），z > -1.5m 的框高亮显示。
+`bev_visualizer_node` 生成俯视 BEV 图像（PNG），显示点云（灰度）和检测框（彩色），z > -1.5m 的框高亮显示；在 LiDAR 世界原点绘制青色三角形自车（Ego）标记。
 
 ## SSC-RS 语义占用预测（纯 LiDAR）
 
@@ -263,7 +268,113 @@ cd build
 - 权重：`./sscrs_assets/export/sscrs_weights.bin`
 - 输出 PNG：`build/out/occupancy/occupancy_000000.png` …
 
-每个非空 `(x,y)` 取 z 方向最高的非空语义类别，按 SemanticKITTI 颜色表着色，输出 `512×512` PNG。
+每个非空 `(x,y)` 取 z 方向最高的非空语义类别，按 SemanticKITTI 颜色表着色，输出 `512×512` PNG；并在世界原点 `(0,0)` 绘制青色三角形自车（Ego）标记。
+
+### 占用代价地图与规划融合
+
+`occupancy_infer → occupancy_costmap` 将语义占用栅格转换为 `CostmapPacket`，再与检测分支共用规划器：
+
+- 2D BEV 代价图：把 `min_obstacle_z..max_obstacle_z` z 带内的非空语义体素按类别代价投影到 BEV 网格，障碍单元做硬膨胀（`inflation_radius`）并在 `influence_dist` 内按距离线性衰减软代价。
+- 3D 代价图：`cost_3d` 逐体素保存类别代价（布局与 `OccupancyPacket` 相同，供 3D 规划扩展使用）。
+- 规划器默认使用 2D 代价图；A* 将非 lethal 代价作为加权通行代价，势场法将 local cost 梯度作为斥力，并检测 lethal 碰撞。
+
+`occupancy_costmap` 配置参数：
+
+| 参数 | 默认值 | 说明 |
+|------|--------|------|
+| `resolution` | `0.2` | 2D BEV 栅格分辨率（m） |
+| `inflation_radius` | `0.5` | 障碍物硬膨胀半径（m），膨胀区内为 `lethal_cost` |
+| `influence_dist` | `2.0` | 软代价衰减影响距离（m） |
+| `min_obstacle_z` | `-2.0` | 2D 投影最小 z（m，含） |
+| `max_obstacle_z` | `1.0` | 2D 投影最大 z（m，含） |
+| `lethal_cost` | `1.0` | lethal 单元代价 |
+| `lethal_threshold` | `0.5` | 判定 lethal / 碰撞的阈值 |
+| `class_costs` | 20 项数组 | 语义类别 0..19 的代价（默认道路/空闲 0，人行道 0.25，其他地面/地形 0.15，其余障碍 1.0） |
+| `output_dir` | `""`（不保存） | 非空时每帧保存 2D 代价图 `costmap_<frame_id:06>.png`（2× 缩放），需要 OpenCV 编译 |
+
+2D 代价图 PNG 颜色约定：黑色 = 空闲/零代价，黄色→绿色渐变 = 软代价（代价越高越接近绿色），红色 = lethal/膨胀障碍区；世界原点 `(0,0)` 处叠加青色三角形自车（Ego）标记。`cost_3d` 保存在 `CostmapPacket` 中供下游使用，不写 PNG。
+
+联合管线配置 `config/pipeline_sscrs_astar.json`（A*）与 `config/pipeline_sscrs_pf.json`（势场法）通过节点 `infer`（类型 `cloud_fanout`）扇出点云，并行执行：
+
+```
+infer(cloud_fanout) -> occ_infer(occupancy_infer) -> costmap(occupancy_costmap) -> planner
+infer(cloud_fanout) -> det_infer(detection_infer) -> tracker -> attribute -> planner
+```
+
+- 边顺序很重要：配置中 `infer -> occ_infer -> costmap -> planner` 必须排在检测分支边之前，确保规划器在同一帧先收到当前帧 `CostmapPacket` 再收到 `DetectionPacket`。
+- 规划器参数 `costmap_cost_weight`：A* 的 costmap 通行代价权重（默认 `2.0`，`new_g = g + step * (1 + weight * cost)`；势场法使用 `repulsive_gain` 缩放 costmap 梯度斥力）。
+- 规划器参数 `costmap_only`：为 `true` 时收到 `CostmapPacket` 即刻以空检测结果触发规划（occupancy-only 模式）；为 `false` 时缓存 costmap，由同帧 `DetectionPacket` 触发规划，帧号不匹配或无 costmap 时回退为纯检测规划。
+
+运行：
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_sscrs_astar.json
+./lidar_app --config ../config/pipeline_sscrs_pf.json
+
+# 在仓库根目录运行联合管线与规划 PNG 自动验证
+bash tests/verify_sscrs_planning.sh
+```
+
+输出位于 `build/out/sscrs_astar/` 与 `build/out/sscrs_pf/`：检测 `.txt`、2D 代价图 `costmap/costmap_*.png`、BEV 图 `bev/bev_*.png`、规划轨迹图 `trajectory/trajectory_*.png`。单元测试 `planner_costmap`（`tests/sscrs/test_planner_costmap.cpp`）覆盖 A*/势场法的 costmap 避障、`costmap_only` 触发与纯检测向后兼容；`tests/verify_sscrs_planning.sh` 会检查两条管线的轨迹图与代价图落盘数量。
+
+### 时序局部占用地图（跨帧）
+
+`config/pipeline_sscrs_temporal.json` 在每帧 SSC-RS 推理后，通过自车位姿把单帧占用融合到 odom/world 坐标系下的滚动局部地图（默认 `640×640×32`、0.2m，约 128m×128m×6.4m），实现跨帧历史保留、空闲清除、动态目标衰减与窗口回中：
+
+```
+source(bin_source) -> infer(cloud_fanout)
+infer(cloud_fanout) -> occ_infer(occupancy_infer) -> temporal_map(temporal_occupancy_map)
+infer(cloud_fanout) -> pose_estimator(pose_estimator) -> temporal_map
+temporal_map -> map_vis(temporal_map_visualizer)
+```
+
+运行（输入为 `data/test_1` 的 108 帧点云，输出到 `build/out/temporal_map/`）：
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_sscrs_temporal.json
+# 自动验证 108 帧、PNG 数量/差异、位姿降级率、历史保留与 FPS
+cd ..
+bash tests/verify_sscrs_temporal.sh
+```
+
+位姿来源（`pose_estimator`）：
+
+- `pose_source: "auto"`（默认）：优先使用外部位姿文件；外部位姿文件只有在首个处理帧存在对应位姿时才启用，否则整段忽略外部文件并改用 LiDAR 里程计，避免中途切换世界系。
+- `pose_source: "external"`：仅使用外部位姿，缺帧输出 `valid=false` 并被地图跳过；`pose_source: "lidar_odometry"`：忽略外部位姿文件，仅用 Eigen 点云 ICP 里程计。
+- 外部位姿格式：`kitti` 每行 12 个浮点数（行主序 3×4 的 `T_world_lidar`，数据行索引=frame_id，支持 `#` 注释）；`csv` 支持 `frame_id tx ty tz qx qy qz qw` 或 `frame_id` + 12 个矩阵元素；`pose_format: "auto"` 按 `.csv` 扩展名选择 csv，否则 kitti。
+- 外部位姿在序列中途缺失时用相对 LiDAR 里程计从上次外部世界位姿继续累计；外部恢复时若与里程计预测差异超过 `pose_reset_translation=1.0m` 或 `pose_reset_rotation_deg=10°`，设置 `reset_map=true` 清空历史后从外部世界位姿重新开始。
+- 纯 LiDAR 里程计时首帧 `T_world_lidar = I`；ICP 失败/降级会标记 `degraded=true` 并沿用预测位姿，不崩溃。当前示例配置为满足实时性将 `odom_max_points=2000`、`odom_max_iterations=12`（类默认值仍为 8000/20）。
+
+地图与可视化：
+
+- 每帧遍历 `256×256×32` 占用体素，变换到世界坐标系后与地图体素融合：占用累积置信度、冲突类别衰减不立即翻转、空闲观测衰减清除、时间半衰期衰减；自车偏离窗口中心超过阈值时按整格滚动回中。
+- 输出 `build/out/temporal_map/temporal_map_<frame_id:06>.png`：world 坐标系俯视 BEV、20 类 SemanticKITTI 配色，青色三角形为朝向 `ego_yaw` 的 Ego 标记；`scale` 控制像素放大倍数。
+- `TemporalOccupancySnapshot` 已预留 `rgb` / `color_valid` 字段与 `hasColor()` 接口，供后续相机彩色投影阶段使用；本阶段不接入相机。
+- 已知限制：SSC-RS 只覆盖自车前方 51.2m；`data/test_1` 没有真值位姿，集成验收以合成单测精度 + 真实序列的位姿健康度/位移/历史保留/PNG 差异指标为准；尚未接入 costmap/规划器或 3D 实时渲染。
+
+#### 相机着色与时序 MP4
+
+`config/pipeline_sscrs_temporal_color.json` 在时序模式基础上开启相机彩色投影（Phase 2）：
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_sscrs_temporal_color.json
+cd ..
+bash tests/verify_sscrs_temporal_color.sh
+```
+
+- 相机参数：`enable_color: true`、`camera_image_dir: "../data/test_1/image"`、`calib_velo_to_cam: "../data/test_1/calib_velo_to_cam.txt"`、`calib_cam_to_cam: "../data/test_1/calib_cam_to_cam.txt"`、`camera_index: 2`、`camera_image_digits: 10`、`camera_min_depth: 0.5`。
+- 标定与投影：C++ `CameraColorProjector` 解析 KITTI 标定并预合成 3×4 `P = P_rect_02 * R_rect_00 * [R|T]_velo_cam`；按 `frame_id` 读取 `%010llu.png` 彩色图像；对当前帧非空占用体素投影并按像素深度缓冲仅保留最近可见表面，遮挡/视野外/无效深度体素不写入颜色。颜色只保存于地图 `rgb/color_valid` 用于可视化，不改变语义类别、costmap 或规划器；被空闲清除/衰减的体素同步清除颜色。
+- 可视化与视频：`temporal_map_visualizer` 支持可选 `video_path`（如 `./out/temporal_map_color.mp4`）与 `video_fps`（默认 10.0），使用 OpenCV `VideoWriter` 写 H.264（`avc1`，不可用时回退 `mp4v`）；未配置 `video_path` 时行为与原 PNG 输出一致。有效相机颜色优先显示，无相机颜色的体素回退 SemanticKITTI 语义色；Ego 标记保持青色。
+- 输出：`build/out/temporal_map_color/temporal_map_*.png`（108 帧彩色 BEV）与 `build/out/temporal_map_color.mp4`（108 帧、640×640、10 FPS、H.264/yuv420p）。
+- 限制：`data/test_1` 只有前视相机 02，后向/侧向/视野外/被遮挡表面无真实 RGB；相机与 LiDAR 为离线帧对齐；当前参考性能约 4.8 FPS（含图像读取、投影与 MP4 编码）。
+
+```bash
+# 彩色验收会检查 108 张 PNG、MP4 帧数/尺寸、color_updated 统计与非语义调色板像素
+bash tests/verify_sscrs_temporal_color.sh
+```
 
 ### 资产与模型准备（首次）
 
@@ -296,11 +407,17 @@ build/sscrs_ref/venv/bin/python tools/sscrs_reference/export_fixtures.py
 # 评估/可视化集成测试（需要先编译 lidar_app）
 bash tests/verify_sscrs_files.sh
 
-# 全量验收：10 个 CTest + benchmark FPS + SSC-RS/现有检测可视化回归
+# 时序局部占用地图集成验收（108 帧 test_1，含可选 MP4）
+bash tests/verify_sscrs_temporal.sh
+
+# 相机着色时序地图验收（彩色 PNG + MP4）
+bash tests/verify_sscrs_temporal_color.sh
+
+# 全量验收：全部 CTest（当前 19 项）+ benchmark FPS + SSC-RS/现有检测可视化/时序地图/相机着色回归
 bash tests/verify_sscrs_acceptance.sh
 ```
 
-当前机器（RTX 5060 8GB）参考结果：推理路径 benchmark 约 **18 FPS**（3 帧固定夹具的 argmax 一致率 ≥ 0.9999，参考 mIoU 见 `build/sscrs_assets/fixtures/frame_*/meta.json`）。
+当前机器（RTX 5060 8GB）参考结果：推理路径 benchmark 约 **18 FPS**（3 帧固定夹具的 argmax 一致率 ≥ 0.9999，参考 mIoU 见 `build/sscrs_assets/fixtures/frame_*/meta.json`）；时序地图管线 108 帧（含 PNG 写盘）参考约 **6.4 FPS**，pose 降级 0 帧，历史保留帧 107/108。
 
 ## PLY 体素图导出（tools/to_ply）
 
@@ -309,6 +426,7 @@ bash tests/verify_sscrs_acceptance.sh
 - 顶点坐标：体素中心 `x = (ix + 0.5)*0.2`，`y = -25.6 + (iy + 0.5)*0.2`，`z = -2.0 + (iz + 0.5)*0.2`
 - 顶点属性：`float x, y, z` + `uchar red, green, blue, label`
 - 类别 0（empty）和 255（GT invalid）跳过；颜色使用内置 SemanticKITTI 语义 RGB 表
+- 默认在世界原点附近附加一个青色自车线框盒（x[-2.0,2.0]、y[-0.9,0.9]、z[-1.6,-0.4]m，`label=255`）；可用 `--no-ego` 关闭
 - 依赖：Python 3 + numpy（不依赖 PyYAML/OpenCV）
 - 支持 `binary_little_endian`（默认，体积小）与 `ascii` 两种 PLY 格式
 
@@ -326,6 +444,8 @@ python3 tools/to_ply/sscrs_to_ply.py \
 
 - `build/out/ply/pred_000000.ply` …（来自 `frame_*/pred_argmax.bin`）
 - `build/out/ply/gt_000000.ply` …（来自 `frame_*/target_labels.bin`）
+
+每个 PLY 默认包含青色自车线框标记；如只需语义体素可加 `--no-ego`。
 
 可用 `--frames 0 1 2` 只导出指定帧，或 `--kinds pred` / `--kinds gt` 只导出其中一类。
 

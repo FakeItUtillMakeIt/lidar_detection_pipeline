@@ -8,9 +8,33 @@
 
 namespace pipeline {
 
+namespace {
+void ensureDirectoryTree(const std::string& path) {
+    if (path.empty()) return;
+    std::string current;
+    size_t i = 0;
+    if (path[0] == '/') {
+        current = "/";
+        i = 1;
+    }
+    while (i < path.size()) {
+        const size_t slash = path.find('/', i);
+        const std::string part = path.substr(
+            i, slash == std::string::npos ? std::string::npos : slash - i);
+        if (!part.empty()) {
+            if (!current.empty() && current.back() != '/') current += '/';
+            current += part;
+            mkdir(current.c_str(), 0755);
+        }
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+    }
+}
+}  // namespace
+
 bool FileWriter::init(const OutputConfig& config) {
     output_dir_ = config.output_dir;
-    mkdir(output_dir_.c_str(), 0755);
+    ensureDirectoryTree(output_dir_);
     return true;
 }
 

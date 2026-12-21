@@ -11,10 +11,10 @@ BENCH_LOG="/tmp/opencode/sscrs_benchmark.log"
 
 mkdir -p /tmp/opencode
 
-# 1. Unit/integration tests (existing SSC-RS test suite).
-echo "==> ctest SSC-RS suite"
+# 1. Unit/integration tests (existing SSC-RS + temporal map test suite).
+echo "==> ctest SSC-RS + temporal suite"
 ctest --test-dir "$BUILD_DIR" \
-    -R "sscrs|occupancy|preprocess|sparse|weights|semantic|dense" \
+    -R "sscrs|occupancy|preprocess|sparse|weights|semantic|dense|planner|temporal|lidar_odometry|pose_estimator|camera_color" \
     --output-on-failure
 
 # 2. Benchmark stage timings and FPS threshold.
@@ -56,5 +56,21 @@ echo "==> verify_visualizer_files"
     bash tests/verify_visualizer_files.sh
 )
 echo "PASS: verify_visualizer_files"
+
+# 5. Temporal occupancy map integration check.
+echo "==> verify_sscrs_temporal"
+(
+    cd "$REPO_ROOT"
+    bash tests/verify_sscrs_temporal.sh
+)
+echo "PASS: verify_sscrs_temporal"
+
+# 6. Camera-colored temporal occupancy map + MP4 check.
+echo "==> verify_sscrs_temporal_color"
+(
+    cd "$REPO_ROOT"
+    bash tests/verify_sscrs_temporal_color.sh
+)
+echo "PASS: verify_sscrs_temporal_color"
 
 echo "PASS: all SSC-RS acceptance checks passed"

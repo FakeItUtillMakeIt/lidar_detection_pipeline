@@ -1,10 +1,12 @@
 // include/lidar_core/core/packet.h
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 #include <cstddef>
 #include <cstdint>
+#include <cmath>
 #include <string>
 
 namespace lidar_core {
@@ -87,6 +89,79 @@ public:
     std::vector<uint8_t> classes;  // 256*256*32, 值域 0..19
 };
 
+// 由语义占用栅格生成的 2D/3D 代价地图数据包
+class CostmapPacket : public BasePacket {
+public:
+    std::shared_ptr<BasePacket> clone() const override {
+        return std::make_shared<CostmapPacket>(*this);
+    }
+
+    // 2D BEV costmap: width x height, index = ix * height + iy;
+    // cell ix covers [origin_x+ix*resolution, ...)
+    int width = 0;
+    int height = 0;
+    float resolution = 0.2f;
+    float origin_x = 0.0f;
+    float origin_y = -25.6f;
+    float lethal_threshold = 0.5f;
+    float lethal_cost = 1.0f;
+    float inflation_radius = 0.5f;
+    float influence_dist = 2.0f;
+    std::vector<float> cost_2d;
+
+    // 3D costmap (same grid layout as OccupancyPacket by default)
+    int width_3d = 0;
+    int height_3d = 0;
+    int depth_3d = 0;
+    float voxel_size = 0.2f;
+    float origin_x_3d = 0.0f;
+    float origin_y_3d = -25.6f;
+    float origin_z_3d = -2.0f;
+    std::vector<float> cost_3d;  // index = (x*height_3d + y)*depth_3d + z
+
+    bool hasCostmap2D() const {
+        return width > 0 && height > 0 &&
+               cost_2d.size() == static_cast<size_t>(width) * static_cast<size_t>(height);
+    }
+
+    bool hasCostmap3D() const {
+        return width_3d > 0 && height_3d > 0 && depth_3d > 0 &&
+               cost_3d.size() == static_cast<size_t>(width_3d) *
+                                     static_cast<size_t>(height_3d) *
+                                     static_cast<size_t>(depth_3d);
+    }
+
+    float cost2DAt(float x, float y) const {
+        if (!hasCostmap2D() || resolution <= 0.0f ||
+            !std::isfinite(resolution)) {
+            return 0.0f;
+        }
+        const float fx = std::floor((x - origin_x) / resolution);
+        const float fy = std::floor((y - origin_y) / resolution);
+        if (!(fx >= 0.0f) || fx >= static_cast<float>(width) ||
+            !(fy >= 0.0f) || fy >= static_cast<float>(height)) {
+            return 0.0f;
+        }
+        const int ix = static_cast<int>(fx);
+        const int iy = static_cast<int>(fy);
+        return cost_2d[static_cast<size_t>(ix) * static_cast<size_t>(height) +
+                       static_cast<size_t>(iy)];
+    }
+
+    float cost3DAt(int x, int y, int z) const {
+        if (!hasCostmap3D() || x < 0 || x >= width_3d || y < 0 || y >= height_3d ||
+            z < 0 || z >= depth_3d) {
+            return 0.0f;
+        }
+        const size_t idx =
+            (static_cast<size_t>(x) * static_cast<size_t>(height_3d) +
+             static_cast<size_t>(y)) *
+                static_cast<size_t>(depth_3d) +
+            static_cast<size_t>(z);
+        return cost_3d[idx];
+    }
+};
+
 // 规划结果数据包
 class PlanningPacket : public BasePacket {
 public:
@@ -117,6 +192,69 @@ public:
     bool is_feasible = false;                      // 轨迹是否可行
     std::string planning_status;                   // 规划状态信息
     uint64_t planning_timestamp_ns = 0;           // 规划时间戳
+};
+
+// 位姿来源
+enum class PoseSource : uint8_t {
+    External = 0,
+    LidarOdometry = 1,
+};
+
+// 自车位姿数据包 (T_world_lidar 行主序 4x4)
+class EgoPosePacket : public BasePacket {
+public:
+    std::shared_ptr<BasePacket> clone() const override {
+        return std::make_shared<EgoPosePacket>(*this);
+    }
+    bool valid = false;
+    PoseSource source = PoseSource::LidarOdometry;
+    std::array<float, 16> transform{{
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f,
+    }};
+    bool degraded = false;
+    bool reset_map = false;
+};
+
+// 时序局部占用地图快照 (world 坐标系)
+struct TemporalOccupancySnapshot {
+    int width = 0;
+    int height = 0;
+    int depth = 0;
+    float resolution = 0.2f;
+    float origin_x = 0.0f;
+    float origin_y = 0.0f;
+    float origin_z = 0.0f;
+    std::vector<uint8_t> classes;      // width*height*depth, 0=empty/1..19
+    std::vector<uint8_t> rgb;          // Phase 2 预留: numel*3
+    std::vector<uint8_t> color_valid;  // Phase 2 预留: numel
+
+    size_t index(int x, int y, int z) const {
+        return (static_cast<size_t>(x) * static_cast<size_t>(height) +
+                static_cast<size_t>(y)) * static_cast<size_t>(depth) +
+               static_cast<size_t>(z);
+    }
+
+    bool hasColor() const {
+        return !classes.empty() && rgb.size() == classes.size() * 3u &&
+               color_valid.size() == classes.size();
+    }
+};
+
+// 时序局部占用地图输出包
+class TemporalOccupancyPacket : public BasePacket {
+public:
+    std::shared_ptr<BasePacket> clone() const override {
+        return std::make_shared<TemporalOccupancyPacket>(*this);
+    }
+    std::shared_ptr<const TemporalOccupancySnapshot> snapshot;
+    float ego_x = 0.0f;
+    float ego_y = 0.0f;
+    float ego_z = 0.0f;
+    float ego_yaw = 0.0f;
+    PoseSource pose_source = PoseSource::LidarOdometry;
 };
 
 } // namespace core

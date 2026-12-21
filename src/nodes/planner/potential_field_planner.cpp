@@ -63,24 +63,51 @@ void PotentialFieldPlanner::stop() {
 }
 
 void PotentialFieldPlanner::pushData(std::shared_ptr<core::BasePacket> packet) {
+    auto costmap_packet = std::dynamic_pointer_cast<core::CostmapPacket>(packet);
+    if (costmap_packet) {
+        latest_costmap_ = costmap_packet;
+        if (config_.costmap_only) {
+            // occupancy-only 模式：收到代价地图后立即以空检测结果规划
+            planAndBroadcast(costmap_packet, {}, {},
+                             costmap_packet->frame_id,
+                             costmap_packet->timestamp_ns);
+        }
+        return;
+    }
+
     auto det_packet = std::dynamic_pointer_cast<core::DetectionPacket>(packet);
     if (!det_packet) {
         LOG_ERROR_FMT("[PotentialFieldPlanner] Invalid packet type");
         return;
     }
 
+    // 仅在同帧代价地图可用时融合 costmap，保持只检测配置的向后兼容
+    std::shared_ptr<core::CostmapPacket> costmap;
+    if (latest_costmap_ && latest_costmap_->frame_id == det_packet->frame_id) {
+        costmap = latest_costmap_;
+    }
+    planAndBroadcast(costmap, det_packet->detections, det_packet->cloud_points,
+                     det_packet->frame_id, det_packet->timestamp_ns);
+}
+
+void PotentialFieldPlanner::planAndBroadcast(
+    const std::shared_ptr<core::CostmapPacket>& costmap,
+    const std::vector<core::Detection>& detections,
+    const std::vector<core::PointXYZI>& cloud_points,
+    uint64_t frame_id,
+    uint64_t timestamp_ns) {
     // 自车状态 (相对坐标系下始终在原点)
     core::EgoState ego_state;
     ego_state.x = 0.0f;
     ego_state.y = 0.0f;
     ego_state.heading = 0.0f;
     ego_state.speed = 0.0f;
-    ego_state.timestamp_ns = packet->timestamp_ns;
+    ego_state.timestamp_ns = timestamp_ns;
     ego_state.dt = config_.planning_resolution / config_.max_speed;  // 估算时间步长
 
     // 在相对坐标系模式下，障碍物坐标已经是相对自车的
     // 在全局坐标系模式下，需要将障碍物转换到自车坐标系
-    std::vector<core::Detection> obstacles = det_packet->detections;
+    std::vector<core::Detection> obstacles = detections;
     // 过滤自车附近误检（车体 ~2m 宽，框在原点附近通常是自车）
     const float kMinObstacleDist = 2.5f;
     obstacles.erase(std::remove_if(obstacles.begin(), obstacles.end(),
@@ -95,24 +122,27 @@ void PotentialFieldPlanner::pushData(std::shared_ptr<core::BasePacket> packet) {
     }
 
     // 生成规划轨迹
-    latest_trajectory_ = generateTrajectory(obstacles, ego_state);
+    latest_trajectory_ = generateTrajectory(obstacles, ego_state, costmap);
 
-    LOG_INFO_FMT("[Planner] Generated trajectory: points={}, feasible={}, status={}", 
-                 latest_trajectory_.points.size(), 
+    const bool costmap_used = costmap && costmap->hasCostmap2D();
+    LOG_INFO_FMT("[Planner] Generated trajectory: points={}, feasible={}, status={}, "
+                 "costmap_used={}",
+                 latest_trajectory_.points.size(),
                  latest_trajectory_.is_feasible,
-                 latest_trajectory_.status);
+                 latest_trajectory_.status,
+                 costmap_used);
 
     // 创建规划数据包
     auto plan_packet = std::make_shared<core::PlanningPacket>();
-    plan_packet->frame_id = packet->frame_id;
-    plan_packet->timestamp_ns = packet->timestamp_ns;
-    plan_packet->obstacles = det_packet->detections;
-    plan_packet->cloud_points = det_packet->cloud_points;
+    plan_packet->frame_id = frame_id;
+    plan_packet->timestamp_ns = timestamp_ns;
+    plan_packet->obstacles = detections;
+    plan_packet->cloud_points = cloud_points;
     plan_packet->goal_x = config_.goal_x;
     plan_packet->goal_y = config_.goal_y;
     plan_packet->is_feasible = latest_trajectory_.is_feasible;
     plan_packet->planning_status = latest_trajectory_.status;
-    plan_packet->planning_timestamp_ns = packet->timestamp_ns;
+    plan_packet->planning_timestamp_ns = timestamp_ns;
 
     // 转换轨迹格式
     for (const auto& pt : latest_trajectory_.points) {
@@ -134,10 +164,12 @@ void PotentialFieldPlanner::pushData(std::shared_ptr<core::BasePacket> packet) {
 
 core::Trajectory PotentialFieldPlanner::generateTrajectory(
     const std::vector<core::Detection>& obstacles,
-    const core::EgoState& ego_state) {
+    const core::EgoState& ego_state,
+    const std::shared_ptr<core::CostmapPacket>& costmap) {
     
     core::Trajectory trajectory;
     std::vector<core::PathPoint> path_points;
+    const bool costmap_used = costmap && costmap->hasCostmap2D();
 
     float current_x = ego_state.x;
     float current_y = ego_state.y;
@@ -152,8 +184,10 @@ core::Trajectory PotentialFieldPlanner::generateTrajectory(
         return trajectory;
     }
 
-    LOG_INFO_FMT("[Planner] Generating trajectory: start=({},{}), goal=({},{}), boundary={}",
-                 current_x, current_y, goal_x, goal_y, config_.enable_boundary);
+    LOG_INFO_FMT("[Planner] Generating trajectory: start=({},{}), goal=({},{}), "
+                 "boundary={}, costmap_used={}",
+                 current_x, current_y, goal_x, goal_y, config_.enable_boundary,
+                 costmap_used);
 
     // 梯度下降法寻找路径
     for (int i = 0; i < pf_params_.max_iterations; ++i) {
@@ -172,6 +206,16 @@ core::Trajectory PotentialFieldPlanner::generateTrajectory(
         fx += rfx;
         fy += rfy;
 
+        // 斥力 (costmap 梯度)
+        if (costmap_used) {
+            float cfx = 0.0f, cfy = 0.0f;
+            computeCostmapForce(cfx, cfy, current_x, current_y, costmap);
+            if (std::isfinite(cfx) && std::isfinite(cfy)) {
+                fx += cfx;
+                fy += cfy;
+            }
+        }
+
         // 边界斥力 (道路边界)
         if (config_.enable_boundary) {
             float bfx = 0.0f, bfy = 0.0f;
@@ -188,10 +232,19 @@ core::Trajectory PotentialFieldPlanner::generateTrajectory(
             break;
         }
 
-        // 检查碰撞
+        // 检查碰撞 (检测框 + costmap lethal 区域)
         if (checkCollision(current_x, current_y, obstacles)) {
             trajectory.is_feasible = false;
             trajectory.status = "Collision detected";
+            break;
+        }
+        if (costmap_used &&
+            checkCostmapCollision(current_x, current_y, costmap)) {
+            LOG_WARN_FMT("[Planner] Costmap collision at ({:.2f},{:.2f}), cost={:.2f}",
+                         current_x, current_y,
+                         costmap->cost2DAt(current_x, current_y));
+            trajectory.is_feasible = false;
+            trajectory.status = "Collision detected (costmap)";
             break;
         }
 
@@ -387,6 +440,45 @@ bool PotentialFieldPlanner::isOutsideBoundary(float x, float y) {
                      x, y, inflated_left, inflated_right);
     }
     return outside;
+}
+
+void PotentialFieldPlanner::computeCostmapForce(
+    float& fx, float& fy,
+    float x, float y,
+    const std::shared_ptr<core::CostmapPacket>& costmap) {
+    fx = 0.0f;
+    fy = 0.0f;
+    if (!costmap || !costmap->hasCostmap2D() ||
+        !std::isfinite(costmap->resolution) || costmap->resolution <= 0.0f) {
+        return;
+    }
+
+    const float h = std::max(costmap->resolution, 0.05f);
+    const float left = costmap->cost2DAt(x - h, y);
+    const float right = costmap->cost2DAt(x + h, y);
+    const float down = costmap->cost2DAt(x, y - h);
+    const float up = costmap->cost2DAt(x, y + h);
+    const float gx = (right - left) / (2.0f * h);
+    const float gy = (up - down) / (2.0f * h);
+
+    // 远离高代价区域 (负梯度方向)
+    fx = -pf_params_.repulsive_gain * gx;
+    fy = -pf_params_.repulsive_gain * gy;
+    if (!std::isfinite(fx)) {
+        fx = 0.0f;
+    }
+    if (!std::isfinite(fy)) {
+        fy = 0.0f;
+    }
+}
+
+bool PotentialFieldPlanner::checkCostmapCollision(
+    float x, float y,
+    const std::shared_ptr<core::CostmapPacket>& costmap) {
+    if (!costmap || !costmap->hasCostmap2D()) {
+        return false;
+    }
+    return costmap->cost2DAt(x, y) >= costmap->lethal_threshold;
 }
 
 bool PotentialFieldPlanner::checkCollision(

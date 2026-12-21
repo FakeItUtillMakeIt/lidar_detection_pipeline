@@ -1,0 +1,65 @@
+// src/nodes/mapping/temporal_occupancy_map.h
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "lidar_core/core/packet.h"
+#include "lidar_core/core/temporal_map_types.hpp"
+
+namespace lidar_core {
+namespace nodes {
+
+class TemporalOccupancyMap {
+public:
+    explicit TemporalOccupancyMap(const core::TemporalMapConfig& config = {});
+
+    std::shared_ptr<const core::TemporalOccupancySnapshot> update(
+        const core::OccupancyPacket& occupancy,
+        const core::EgoPosePacket& pose,
+        core::TemporalMapStats* stats = nullptr,
+        const core::CameraColorObservation* camera = nullptr);
+
+    void reset();
+
+    const core::TemporalMapConfig& config() const { return config_; }
+    bool initialized() const { return initialized_; }
+
+    uint8_t classAtWorld(float wx, float wy, float wz) const;
+    float confidenceAtWorld(float wx, float wy, float wz) const;
+
+private:
+    size_t cellIndex(int x, int y, int z) const;
+    bool worldToCell(float wx, float wy, float wz, int& ix, int& iy, int& iz) const;
+    void initializeAtPose(const core::EgoPosePacket& pose);
+    void recenterIfNeeded(float ego_x, float ego_y, float ego_z);
+    void shiftCells(int dx, int dy, int dz);
+    void applyDecaySweep(uint64_t time_ns,
+                         core::TemporalOccupancySnapshot& snapshot,
+                         core::TemporalMapStats& stats);
+
+    core::TemporalMapConfig config_;
+    bool initialized_ = false;
+    int width_ = 0;
+    int height_ = 0;
+    int depth_ = 0;
+    float resolution_ = 0.2f;
+    float origin_x_ = 0.0f;
+    float origin_y_ = 0.0f;
+    float origin_z_ = 0.0f;
+    std::vector<uint8_t> classes_;
+    std::vector<float> confidence_;
+    std::vector<uint64_t> last_update_ns_;
+    std::vector<uint8_t> visible_classes_;
+    std::vector<std::array<uint8_t, 3>> color_rgb_;
+    std::vector<uint8_t> color_valid_;
+    size_t map_occupied_count_ = 0;
+    uint64_t last_time_ns_ = 0;
+    uint64_t frame_counter_ = 0;
+    int recenter_count_ = 0;
+};
+
+}  // namespace nodes
+}  // namespace lidar_core

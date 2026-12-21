@@ -2,6 +2,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "occupancy_visualizer_node.h"
 #include "node_factory.h"
+#include "lidar_core/core/ego_marker.hpp"
 #include <cerrno>
 #include <cinttypes>
 #include <cstdio>
@@ -208,6 +209,11 @@ void OccupancyVisualizerNode::renderOccupancy(
             }
         }
     }
+
+    // 在 BEV 图上绘制自车标记 (世界原点 0,0)
+    core::drawEgoMarker(img, core::OccupancyPacket::kOriginX,
+                        core::OccupancyPacket::kOriginY,
+                        core::OccupancyPacket::kVoxelSize, 2);
 
     // 配置了输出目录就始终保存图片
     if (!output_dir_.empty()) {

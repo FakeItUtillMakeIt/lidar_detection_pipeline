@@ -11,6 +11,30 @@
 namespace lidar_core {
 namespace nodes {
 
+namespace {
+void ensureDirectoryTree(const std::string& path) {
+    if (path.empty()) return;
+    std::string current;
+    size_t i = 0;
+    if (path[0] == '/') {
+        current = "/";
+        i = 1;
+    }
+    while (i < path.size()) {
+        const size_t slash = path.find('/', i);
+        const std::string part = path.substr(
+            i, slash == std::string::npos ? std::string::npos : slash - i);
+        if (!part.empty()) {
+            if (!current.empty() && current.back() != '/') current += '/';
+            current += part;
+            mkdir(current.c_str(), 0755);
+        }
+        if (slash == std::string::npos) break;
+        i = slash + 1;
+    }
+}
+}  // namespace
+
 BEVVisualizerNode::BEVVisualizerNode() : IOutputNode("BEVVisualizerNode") {
 }
 
@@ -55,12 +79,7 @@ bool BEVVisualizerNode::start() {
 #ifdef WITH_OPENCV
     // 创建输出目录
     if (!output_dir_.empty()) {
-        if (mkdir("./out", 0755) != 0 && errno != EEXIST) {
-            LOG_WARN_FMT("[BEVVisualizerNode] Failed to create ./out: {}", strerror(errno));
-        }
-        if (mkdir(output_dir_.c_str(), 0755) != 0 && errno != EEXIST) {
-            LOG_WARN_FMT("[BEVVisualizerNode] Failed to create {}: {}", output_dir_, strerror(errno));
-        }
+        ensureDirectoryTree(output_dir_);
     }
 
     if (show_window_) {
@@ -130,6 +149,20 @@ void BEVVisualizerNode::renderBEV(const std::vector<core::PointXYZI>& points,
     for (const auto& det : detections) {
         int cls = (det.class_id >= 0 && det.class_id < 3) ? det.class_id : 0;
         drawBox(img, det, colors[cls]);
+    }
+
+    // 绘制自车标记 (LiDAR 原点: x=0, y=0 -> 图像底部中心)，朝 +x（图像向上）
+    {
+        const int ego_px = width_ / 2 - static_cast<int>(0.0f * scale_);
+        const int ego_py = height_ - 1 - static_cast<int>((0.0f - origin_x_) * scale_);
+        const std::vector<cv::Point> ego_pts = {
+            {ego_px, ego_py - 22},
+            {ego_px - 10, ego_py - 4},
+            {ego_px + 10, ego_py - 4},
+        };
+        const std::vector<std::vector<cv::Point>> polys = {ego_pts};
+        cv::fillPoly(img, polys, cv::Scalar(255, 255, 0));  // BGR cyan
+        cv::polylines(img, polys, true, cv::Scalar(255, 255, 255), 1, cv::LINE_AA);
     }
 
     // 显示信息

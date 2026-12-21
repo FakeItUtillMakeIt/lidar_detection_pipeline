@@ -89,6 +89,12 @@ TEST(OccupancyVisualizerNode, WritesExpectedPixelAndFile) {
     EXPECT_EQ(black[0], 0);
     EXPECT_EQ(black[1], 0);
     EXPECT_EQ(black[2], 0);
+
+    // 自车标记位于世界原点 (0,0)：x=col0, y 中心，像素 (row=256, col=10) 为青色
+    const cv::Vec3b& ego = img.at<cv::Vec3b>(256, 10);
+    EXPECT_EQ(ego[0], 255);
+    EXPECT_EQ(ego[1], 255);
+    EXPECT_EQ(ego[2], 0);
 }
 
 TEST(OccupancyVisualizerNode, EmptyGridWritesBlackImage) {
@@ -111,7 +117,15 @@ TEST(OccupancyVisualizerNode, EmptyGridWritesBlackImage) {
     ASSERT_FALSE(img.empty());
     ASSERT_EQ(img.cols, 512);
     ASSERT_EQ(img.rows, 512);
-    EXPECT_EQ(cv::countNonZero(img.reshape(1)), 0);
+    // 背景保持黑色，只有世界原点的青色自车标记非黑
+    const cv::Vec3b& bg = img.at<cv::Vec3b>(100, 300);
+    EXPECT_EQ(bg[0], 0);
+    EXPECT_EQ(bg[1], 0);
+    EXPECT_EQ(bg[2], 0);
+    const cv::Vec3b& ego = img.at<cv::Vec3b>(256, 10);
+    EXPECT_EQ(ego[0], 255);
+    EXPECT_EQ(ego[1], 255);
+    EXPECT_EQ(ego[2], 0);
 }
 
 TEST(OccupancyVisualizerNode, InvalidOrNullPacketDoesNotCrash) {
