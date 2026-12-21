@@ -30,6 +30,14 @@ public:
 private:
     std::string occupancy_dir_;
     std::string file_pattern_ = "%06llu.bin";
+    std::string grid_file_ = "grid.json";
+    int grid_width_ = core::OccupancyPacket::kWidth;
+    int grid_height_ = core::OccupancyPacket::kHeight;
+    int grid_depth_ = core::OccupancyPacket::kDepth;
+    float grid_voxel_size_ = core::OccupancyPacket::kVoxelSize;
+    float grid_origin_x_ = core::OccupancyPacket::kOriginX;
+    float grid_origin_y_ = core::OccupancyPacket::kOriginY;
+    float grid_origin_z_ = core::OccupancyPacket::kOriginZ;
     std::string model_path_;
     bool params_valid_ = false;
 };

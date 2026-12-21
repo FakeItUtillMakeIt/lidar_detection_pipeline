@@ -1,10 +1,13 @@
 // src/nodes/infer/occupancy_file_infer_node.cpp
 #include "occupancy_file_infer_node.h"
 
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <vector>
+
+#include <nlohmann/json.hpp>
 
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "node_factory.h"
@@ -22,6 +25,14 @@ OccupancyFileInferNode::~OccupancyFileInferNode() {
 void OccupancyFileInferNode::setParams(const nlohmann::json& params) {
     occupancy_dir_.clear();
     file_pattern_ = "%06llu.bin";
+    grid_file_ = "grid.json";
+    grid_width_ = core::OccupancyPacket::kWidth;
+    grid_height_ = core::OccupancyPacket::kHeight;
+    grid_depth_ = core::OccupancyPacket::kDepth;
+    grid_voxel_size_ = core::OccupancyPacket::kVoxelSize;
+    grid_origin_x_ = core::OccupancyPacket::kOriginX;
+    grid_origin_y_ = core::OccupancyPacket::kOriginY;
+    grid_origin_z_ = core::OccupancyPacket::kOriginZ;
     if (params.is_object()) {
         if (params.contains("input_dir") && params["input_dir"].is_string()) {
             occupancy_dir_ = params["input_dir"].get<std::string>();
@@ -31,6 +42,9 @@ void OccupancyFileInferNode::setParams(const nlohmann::json& params) {
         }
         if (params.contains("file_pattern") && params["file_pattern"].is_string()) {
             file_pattern_ = params["file_pattern"].get<std::string>();
+        }
+        if (params.contains("grid_file") && params["grid_file"].is_string()) {
+            grid_file_ = params["grid_file"].get<std::string>();
         }
     }
     params_valid_ = !occupancy_dir_.empty();
@@ -59,8 +73,60 @@ bool OccupancyFileInferNode::loadModel(const std::string& model_path) {
                       occupancy_dir_);
         return false;
     }
-    LOG_INFO_FMT("[OccupancyFileInferNode] Offline occupancy dir: {} (pattern '{}')",
-                 occupancy_dir_, file_pattern_);
+    const std::filesystem::path grid_path =
+        std::filesystem::path(occupancy_dir_) / grid_file_;
+    if (std::filesystem::is_regular_file(grid_path, ec)) {
+        std::ifstream gf(grid_path);
+        if (!gf.is_open()) {
+            LOG_ERROR_FMT("[OccupancyFileInferNode] Cannot open grid file: {}",
+                          grid_path.string());
+            return false;
+        }
+        nlohmann::json root;
+        try {
+            gf >> root;
+        } catch (const std::exception& e) {
+            LOG_ERROR_FMT("[OccupancyFileInferNode] Invalid grid json {}: {}",
+                          grid_path.string(), e.what());
+            return false;
+        }
+        auto readPositiveInt = [&](const char* key, int& out) {
+            if (!root.is_object() || !root.contains(key) ||
+                !root[key].is_number_integer()) {
+                return false;
+            }
+            const long long v = root[key].get<long long>();
+            if (v <= 0 || v > 100000) return false;
+            out = static_cast<int>(v);
+            return true;
+        };
+        auto readFiniteFloat = [&](const char* key, float& out) {
+            if (!root.is_object() || !root.contains(key) ||
+                !root[key].is_number()) {
+                return false;
+            }
+            const double v = root[key].get<double>();
+            if (!std::isfinite(v)) return false;
+            out = static_cast<float>(v);
+            return true;
+        };
+        if (!readPositiveInt("width", grid_width_) ||
+            !readPositiveInt("height", grid_height_) ||
+            !readPositiveInt("depth", grid_depth_) ||
+            !readFiniteFloat("voxel_size", grid_voxel_size_) ||
+            !readFiniteFloat("origin_x", grid_origin_x_) ||
+            !readFiniteFloat("origin_y", grid_origin_y_) ||
+            !readFiniteFloat("origin_z", grid_origin_z_) ||
+            grid_voxel_size_ <= 0.0f) {
+            LOG_ERROR_FMT("[OccupancyFileInferNode] Invalid grid metadata in {}",
+                          grid_path.string());
+            return false;
+        }
+    }
+    LOG_INFO_FMT("[OccupancyFileInferNode] Offline occupancy dir: {} (pattern '{}'), "
+                 "grid={}x{}x{} voxel={} origin=({}, {}, {})",
+                 occupancy_dir_, file_pattern_, grid_width_, grid_height_, grid_depth_,
+                 grid_voxel_size_, grid_origin_x_, grid_origin_y_, grid_origin_z_);
     return true;
 }
 
@@ -107,9 +173,8 @@ void OccupancyFileInferNode::pushData(std::shared_ptr<core::BasePacket> packet) 
     const std::filesystem::path path = std::filesystem::path(occupancy_dir_) / name;
 
     const size_t required =
-        static_cast<size_t>(core::OccupancyPacket::kWidth) *
-        static_cast<size_t>(core::OccupancyPacket::kHeight) *
-        static_cast<size_t>(core::OccupancyPacket::kDepth);
+        static_cast<size_t>(grid_width_) * static_cast<size_t>(grid_height_) *
+        static_cast<size_t>(grid_depth_);
     std::ifstream file(path, std::ios::binary);
     if (!file.is_open()) {
         LOG_ERROR_FMT("[OccupancyFileInferNode] Cannot open occupancy file: {}", path.string());
@@ -129,6 +194,13 @@ void OccupancyFileInferNode::pushData(std::shared_ptr<core::BasePacket> packet) 
     auto out_packet = std::make_shared<core::OccupancyPacket>();
     out_packet->frame_id = cloud_packet->frame_id;
     out_packet->timestamp_ns = cloud_packet->timestamp_ns;
+    out_packet->width = grid_width_;
+    out_packet->height = grid_height_;
+    out_packet->depth = grid_depth_;
+    out_packet->voxel_size = grid_voxel_size_;
+    out_packet->origin_x = grid_origin_x_;
+    out_packet->origin_y = grid_origin_y_;
+    out_packet->origin_z = grid_origin_z_;
     out_packet->classes = std::move(classes);
 
     LOG_INFO_FMT("[OccupancyFileInferNode] Loaded frame_id={} from {}",
