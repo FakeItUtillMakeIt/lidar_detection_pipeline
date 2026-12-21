@@ -13,7 +13,6 @@ namespace lidar_core {
 namespace nodes {
 
 namespace {
-constexpr float kZOriginOffset = -core::OccupancyPacket::kOriginZ;  // 2.0 m
 static_assert(sizeof(std::array<uint8_t, 3>) == 3, "RGB array must be tightly packed");
 
 template <typename T>
@@ -115,6 +114,7 @@ void TemporalOccupancyMap::reset() {
     origin_x_ = 0.0f;
     origin_y_ = 0.0f;
     origin_z_ = 0.0f;
+    packet_z_min_ = core::OccupancyPacket::kOriginZ;
     last_time_ns_ = 0;
     frame_counter_ = 0;
     recenter_count_ = 0;
@@ -130,7 +130,7 @@ void TemporalOccupancyMap::initializeAtPose(const core::EgoPosePacket& pose) {
     const float ego_z = pose.transform[11];
     origin_x_ = ego_x - static_cast<float>(width_) * resolution_ * 0.5f;
     origin_y_ = ego_y - static_cast<float>(height_) * resolution_ * 0.5f;
-    origin_z_ = ego_z - kZOriginOffset;
+    origin_z_ = ego_z + packet_z_min_;
     const size_t total = static_cast<size_t>(width_) * static_cast<size_t>(height_) *
                          static_cast<size_t>(depth_);
     classes_.assign(total, 0);
@@ -236,11 +236,11 @@ void TemporalOccupancyMap::recenterIfNeeded(float ego_x, float ego_y, float ego_
     }
 
     const double deviation_z = std::fabs(
-        static_cast<double>(ego_z) - origin_z_ - kZOriginOffset);
+        static_cast<double>(ego_z) + static_cast<double>(packet_z_min_) - origin_z_);
     const double threshold_z =
         static_cast<double>(config_.z_recenter_threshold_cells) * resolution_;
     if (deviation_z > threshold_z) {
-        const double target_origin_z = static_cast<double>(ego_z) - kZOriginOffset;
+        const double target_origin_z = static_cast<double>(ego_z) + packet_z_min_;
         const double raw = (target_origin_z - origin_z_) / resolution_;
         if (!std::isfinite(raw) || std::fabs(raw) >= static_cast<double>(depth_)) {
             overflow = true;
@@ -262,7 +262,7 @@ void TemporalOccupancyMap::recenterIfNeeded(float ego_x, float ego_y, float ego_
         map_occupied_count_ = 0;
         origin_x_ = ego_x - static_cast<float>(width_) * resolution_ * 0.5f;
         origin_y_ = ego_y - static_cast<float>(height_) * resolution_ * 0.5f;
-        origin_z_ = ego_z - kZOriginOffset;
+        origin_z_ = ego_z + packet_z_min_;
         recenter_count_++;
         return;
     }
@@ -355,12 +355,10 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     core::TemporalMapStats& out_stats = stats ? *stats : local_stats;
     out_stats = core::TemporalMapStats{};
 
-    const size_t required =
-        static_cast<size_t>(core::OccupancyPacket::kWidth) *
-        core::OccupancyPacket::kHeight * core::OccupancyPacket::kDepth;
-    if (occupancy.classes.size() != required) {
-        LOG_WARN_FMT("[TemporalOccupancyMap] Invalid occupancy size: {} (expected {})",
-                     occupancy.classes.size(), required);
+    if (!occupancy.gridValid() ||
+        occupancy.classes.size() != occupancy.cellCount()) {
+        LOG_WARN_FMT("[TemporalOccupancyMap] Invalid occupancy grid/size: {} (expected {})",
+                     occupancy.classes.size(), occupancy.cellCount());
         return nullptr;
     }
     if (!pose.valid) {
@@ -377,6 +375,7 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
         reset();
     }
     if (!initialized_) {
+        packet_z_min_ = occupancy.origin_z;
         initializeAtPose(pose);
     }
 
@@ -398,13 +397,13 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     const float tx = pose.transform[3];
     const float ty = pose.transform[7];
     const float tz = pose.transform[11];
-    constexpr int kW = core::OccupancyPacket::kWidth;
-    constexpr int kH = core::OccupancyPacket::kHeight;
-    constexpr int kD = core::OccupancyPacket::kDepth;
-    constexpr float kVoxel = core::OccupancyPacket::kVoxelSize;
-    const float lx0 = core::OccupancyPacket::kOriginX;
-    const float ly0 = core::OccupancyPacket::kOriginY;
-    const float lz0 = core::OccupancyPacket::kOriginZ;
+    const int kW = occupancy.width;
+    const int kH = occupancy.height;
+    const int kD = occupancy.depth;
+    const float kVoxel = occupancy.voxel_size;
+    const float lx0 = occupancy.origin_x;
+    const float ly0 = occupancy.origin_y;
+    const float lz0 = occupancy.origin_z;
     const float inv_res = 1.0f / resolution_;
     const size_t map_occupied_before = map_occupied_count_;
     size_t touched_visible_before = 0;

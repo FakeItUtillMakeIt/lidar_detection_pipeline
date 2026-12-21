@@ -61,6 +61,7 @@ private:
     float origin_x_ = 0.0f;
     float origin_y_ = 0.0f;
     float origin_z_ = 0.0f;
+    float packet_z_min_ = core::OccupancyPacket::kOriginZ;
     std::vector<uint8_t> classes_;
     std::vector<float> confidence_;
     std::vector<uint64_t> last_update_ns_;

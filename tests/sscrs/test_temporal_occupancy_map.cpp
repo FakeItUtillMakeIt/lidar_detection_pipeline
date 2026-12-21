@@ -45,6 +45,22 @@ TemporalMapConfig makeConfig() {
     return c;
 }
 
+std::shared_ptr<OccupancyPacket> makeNativeOccupancy(uint64_t frame_id = 0,
+                                                     uint64_t timestamp_ns = 0) {
+    auto packet = std::make_shared<OccupancyPacket>();
+    packet->frame_id = frame_id;
+    packet->timestamp_ns = timestamp_ns;
+    packet->width = 200;
+    packet->height = 200;
+    packet->depth = 16;
+    packet->voxel_size = 0.4f;
+    packet->origin_x = -40.985793f;
+    packet->origin_y = -40.0f;
+    packet->origin_z = -2.84019f;
+    packet->classes.assign(packet->cellCount(), 0);
+    return packet;
+}
+
 std::shared_ptr<OccupancyPacket> makeEmptyOccupancy(uint64_t frame_id = 0,
                                                     uint64_t timestamp_ns = 0) {
     auto packet = std::make_shared<OccupancyPacket>();
@@ -76,6 +92,62 @@ EgoPosePacket makePose(float tx, float ty, float tz, float yaw = 0.0f,
     t[11] = tz;
     pose.transform = t;
     return pose;
+}
+
+TEST(TemporalOccupancyMapTest, NativeFlashOccGridMapsToWorldAndDerivesZOrigin) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.resolution = 0.4f;
+    cfg.map_width = 16;
+    cfg.map_height = 16;
+    cfg.map_depth = 16;
+    cfg.recenter_threshold_cells = 1000;
+    cfg.z_recenter_threshold_cells = 1000;
+    TemporalOccupancyMap map(cfg);
+    auto occ = makeNativeOccupancy(0, 0);
+    // cell (102,100,2) center local = (0.014207, 0.2, -1.84019)
+    occ->classes[occ->cellIndex(102, 100, 2)] = 3;
+    auto snapshot = map.update(*occ, makePose(0.0f, 0.0f, 0.0f));
+    ASSERT_NE(snapshot, nullptr);
+    EXPECT_NEAR(snapshot->origin_z, -2.84019f, 1e-4f);
+    EXPECT_EQ(map.classAtWorld(0.014207f, 0.2f, -1.84019f), 3);
+}
+
+TEST(TemporalOccupancyMapTest, NativeGridZRecenterKeepsCellAligned) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.resolution = 0.4f;
+    cfg.map_width = 16;
+    cfg.map_height = 16;
+    cfg.map_depth = 16;
+    cfg.recenter_threshold_cells = 1000;
+    cfg.z_recenter_threshold_cells = 1;
+    cfg.use_free_space_clearing = false;
+    TemporalOccupancyMap map(cfg);
+    auto occ0 = makeNativeOccupancy(0, 0);
+    occ0->classes[occ0->cellIndex(102, 100, 2)] = 3;  // local z=-1.84019
+    auto snap0 = map.update(*occ0, makePose(0.0f, 0.0f, 0.0f));
+    ASSERT_NE(snap0, nullptr);
+    // Ego rises +0.8m; world cell (-1.84019) is now local z=-2.64019 = z index 0
+    // center of native packet (origin_z=-2.84019). Recenter must shift map z by 2
+    // cells and keep the world cell aligned.
+    auto occ1 = makeNativeOccupancy(1, 0);
+    occ1->classes[occ1->cellIndex(102, 100, 0)] = 3;
+    TemporalMapStats stats;
+    auto snap1 = map.update(*occ1, makePose(0.0f, 0.0f, 0.8f), &stats);
+    ASSERT_NE(snap1, nullptr);
+    EXPECT_GE(stats.recenter_count, 1);
+    EXPECT_EQ(map.classAtWorld(0.014207f, 0.2f, -1.84019f), 3);
+}
+
+TEST(TemporalOccupancyMapTest, RejectsInvalidPacketGrid) {
+    TemporalOccupancyMap map(makeConfig());
+    auto bad_size = makeEmptyOccupancy(0, 0);
+    bad_size->width = 4;
+    bad_size->height = 4;
+    bad_size->depth = 4;  // size mismatch
+    EXPECT_EQ(map.update(*bad_size, makePose(0, 0, 0)), nullptr);
+    auto nan_grid = makeEmptyOccupancy(1, 0);
+    nan_grid->origin_z = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(map.update(*nan_grid, makePose(0, 0, 0)), nullptr);
 }
 
 // World point for OccupancyPacket voxel (25,128,15): (5.1, 0.1, 1.1).
