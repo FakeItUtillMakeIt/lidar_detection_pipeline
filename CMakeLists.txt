@@ -180,6 +180,7 @@ set(SOURCE_NODE_SOURCES
 # 时序地图与位姿节点
 set(MAPPING_NODE_SOURCES
     src/nodes/mapping/temporal_occupancy_map.cpp
+    src/nodes/mapping/lidar_odometry.cpp
 )
 
 # 推理节点 (包含 CUDA 文件)
@@ -696,6 +697,31 @@ set_target_properties(test_temporal_occupancy_map PROPERTIES
 )
 
 add_test(NAME temporal_occupancy_map COMMAND test_temporal_occupancy_map)
+
+add_executable(test_lidar_odometry tests/sscrs/test_lidar_odometry.cpp)
+
+target_include_directories(test_lidar_odometry
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/sscrs
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/nodes/mapping
+)
+
+target_link_libraries(test_lidar_odometry
+    PRIVATE
+        lidar_nodes
+        lidar_core
+        GTest::gtest_main
+        Eigen3::Eigen
+)
+
+set_target_properties(test_lidar_odometry PROPERTIES
+    LINKER_LANGUAGE CXX
+    CUDA_SEPARABLE_COMPILATION OFF
+    CUDA_RESOLVE_DEVICE_SYMBOLS OFF
+)
+
+add_test(NAME lidar_odometry COMMAND test_lidar_odometry)
 
 # ------------------------------------------------------------------------------
 # 7.2 SSC-RS 性能基准
