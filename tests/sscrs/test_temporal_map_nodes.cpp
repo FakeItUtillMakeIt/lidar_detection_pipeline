@@ -2,8 +2,15 @@
 
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <memory>
+#include <string>
+#include <unistd.h>
 #include <vector>
+#ifdef WITH_OPENCV
+#include <opencv2/opencv.hpp>
+#endif
 
 #include "lidar_core/core/node.h"
 #include "lidar_core/core/packet.h"
@@ -227,3 +234,81 @@ TEST(TemporalOccupancyMapNodeTest, PendingOverflowDropsOldestWithoutCrash) {
     EXPECT_EQ(capture->packets[4]->frame_id, 10u);
     node->stop();
 }
+
+#ifdef WITH_OPENCV
+namespace {
+class ColorTempDir {
+public:
+    ColorTempDir() {
+        char tmpl[] = "/tmp/opencode/temporal_node_color_XXXXXX";
+        char* created = mkdtemp(tmpl);
+        if (created != nullptr) path_ = created;
+    }
+    ~ColorTempDir() {
+        if (!path_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+        }
+    }
+    bool valid() const { return !path_.empty(); }
+    const std::string& path() const { return path_; }
+private:
+    std::string path_;
+};
+}  // namespace
+
+TEST(TemporalOccupancyMapNodeTest, ColorsSnapshotWhenCameraConfigured) {
+    ColorTempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    const std::string image_dir = tmp.path() + "/image";
+    std::filesystem::create_directories(image_dir);
+    {
+        std::ofstream f(tmp.path() + "/calib_velo_to_cam.txt");
+        f << "R: 1 0 0 0 1 0 0 0 1\nT: 0 0 0\n";
+    }
+    {
+        std::ofstream f(tmp.path() + "/calib_cam_to_cam.txt");
+        f << "R_rect_00: 1 0 0 0 1 0 0 0 1\n"
+             "P_rect_02: 1 0 0 0 0 1 0 0 0 0 1 0\n";
+    }
+    cv::Mat img(8, 8, CV_8UC3, cv::Scalar(0, 0, 0));
+    img.at<cv::Vec3b>(0, 4) = cv::Vec3b(56, 34, 12);  // BGR -> RGB (12,34,56)
+    ASSERT_TRUE(cv::imwrite(image_dir + "/0000000000.png", img));
+
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.camera_image_dir = image_dir;
+    cfg.calib_velo_to_cam = tmp.path() + "/calib_velo_to_cam.txt";
+    cfg.calib_cam_to_cam = tmp.path() + "/calib_cam_to_cam.txt";
+    cfg.camera_index = 2;
+    cfg.camera_image_digits = 10;
+
+    auto node = std::make_shared<TemporalOccupancyMapNode>();
+    node->setTemporalMapConfig(cfg);
+    auto capture = std::make_shared<CaptureNode<TemporalOccupancyPacket>>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+
+    node->pushData(makeOccupancy(0));
+    node->pushData(makePose(0, 0.0f, 0.0f, 0.0f));
+    ASSERT_EQ(capture->packets.size(), 1u);
+    const auto& snap = *capture->packets[0]->snapshot;
+    ASSERT_TRUE(snap.hasColor());
+    const int ix = static_cast<int>(std::floor((5.1f - snap.origin_x) / snap.resolution));
+    const int iy = static_cast<int>(std::floor((0.1f - snap.origin_y) / snap.resolution));
+    const int iz = static_cast<int>(std::floor((1.1f - snap.origin_z) / snap.resolution));
+    const size_t idx = snap.index(ix, iy, iz);
+    EXPECT_EQ(snap.classes[idx], 1);
+    EXPECT_EQ(snap.color_valid[idx], 1);
+    EXPECT_EQ(snap.rgb[idx * 3u + 0u], 12);
+    EXPECT_EQ(snap.rgb[idx * 3u + 1u], 34);
+    EXPECT_EQ(snap.rgb[idx * 3u + 2u], 56);
+
+    // Missing image frame: semantic snapshot still produced with RGB hook.
+    node->pushData(makeOccupancy(1, false));
+    node->pushData(makePose(1, 0.0f, 0.0f, 0.0f));
+    ASSERT_EQ(capture->packets.size(), 2u);
+    EXPECT_TRUE(capture->packets[1]->snapshot->hasColor());
+    node->stop();
+}
+#endif

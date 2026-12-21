@@ -24,6 +24,10 @@ public:
     std::string getOutputDir() const override;
     void setScale(int scale);
     int getScale() const { return scale_; }
+    void setVideoPath(const std::string& path);
+    std::string getVideoPath() const { return video_path_; }
+    void setVideoFps(double fps);
+    double getVideoFps() const { return video_fps_; }
     void close() override;
 
     bool start() override;
@@ -31,14 +35,19 @@ public:
     void pushData(std::shared_ptr<core::BasePacket> packet) override;
 
 private:
+    struct VideoWriterState;
+
 #ifdef WITH_OPENCV
     void render(const core::TemporalOccupancyPacket& packet);
 #endif
 
     std::string output_dir_;
+    std::string video_path_;
+    double video_fps_ = 10.0;
     std::string window_name_ = "TemporalMap";
     bool show_window_ = false;
     int scale_ = 1;
+    std::unique_ptr<VideoWriterState> video_state_;
     std::mutex mutex_;
 };
 

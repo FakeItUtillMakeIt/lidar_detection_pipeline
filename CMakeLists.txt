@@ -769,6 +769,11 @@ target_link_libraries(test_temporal_map_nodes
         Eigen3::Eigen
 )
 
+if(WITH_OPENCV)
+    target_compile_definitions(test_temporal_map_nodes PRIVATE WITH_OPENCV)
+    target_link_libraries(test_temporal_map_nodes PRIVATE ${OpenCV_LIBS})
+endif()
+
 set_target_properties(test_temporal_map_nodes PROPERTIES
     LINKER_LANGUAGE CXX
     CUDA_SEPARABLE_COMPILATION OFF

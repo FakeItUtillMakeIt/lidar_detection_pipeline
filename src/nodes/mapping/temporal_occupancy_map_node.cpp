@@ -1,10 +1,12 @@
 // src/nodes/mapping/temporal_occupancy_map_node.cpp
 #include "temporal_occupancy_map_node.h"
 
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "3rd_party/log_mgr/log_mgr.h"
+#include "camera_color_projector.h"
 #include "node_factory.h"
 
 namespace lidar_core {
@@ -41,10 +43,34 @@ bool TemporalOccupancyMapNode::start() {
     pending_.clear();
     has_last_processed_ = false;
     last_processed_frame_ = 0;
+    camera_projector_.reset();
+    if (config_.enable_color) {
+        if (!config_.camera_image_dir.empty() && !config_.calib_velo_to_cam.empty() &&
+            !config_.calib_cam_to_cam.empty()) {
+            core::CameraProjectorConfig camera_cfg;
+            camera_cfg.image_dir = config_.camera_image_dir;
+            camera_cfg.calib_velo_to_cam = config_.calib_velo_to_cam;
+            camera_cfg.calib_cam_to_cam = config_.calib_cam_to_cam;
+            camera_cfg.camera_index = config_.camera_index;
+            camera_cfg.image_digits = config_.camera_image_digits;
+            camera_cfg.min_depth = config_.camera_min_depth;
+            auto projector = std::make_unique<CameraColorProjector>(camera_cfg);
+            if (projector->loadCalibration()) {
+                camera_projector_ = std::move(projector);
+            } else {
+                LOG_WARN_FMT("[TemporalOccupancyMapNode] Camera calibration failed; "
+                             "continuing with semantic colors only");
+            }
+        } else {
+            LOG_WARN_FMT("[TemporalOccupancyMapNode] enable_color=true but camera paths are "
+                         "incomplete; semantic colors only");
+        }
+    }
     running_ = true;
-    LOG_INFO_FMT("[TemporalOccupancyMapNode] Started (map={}x{}x{}, res={})",
+    LOG_INFO_FMT("[TemporalOccupancyMapNode] Started (map={}x{}x{}, res={}, color={}, camera={})",
                  config_.map_width, config_.map_height, config_.map_depth,
-                 config_.resolution);
+                 config_.resolution, config_.enable_color ? "on" : "off",
+                 camera_projector_ ? "ready" : "off");
     return true;
 }
 
@@ -53,6 +79,7 @@ void TemporalOccupancyMapNode::stop() {
     if (!running_) return;
     running_ = false;
     pending_.clear();
+    camera_projector_.reset();
     LOG_INFO_FMT("[TemporalOccupancyMapNode] Stopped");
 }
 
@@ -120,7 +147,17 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
             last_processed_frame_ = fid;
 
             core::TemporalMapStats stats;
-            auto snapshot = map_->update(*occupancy, pose, &stats);
+            core::CameraColorObservation camera_observation;
+            const core::CameraColorObservation* camera_ptr = nullptr;
+            if (camera_projector_ && camera_projector_->calibrated()) {
+                if (camera_projector_->loadFrame(fid, camera_observation)) {
+                    camera_ptr = &camera_observation;
+                } else {
+                    LOG_WARN_FMT("[TemporalOccupancyMapNode] Missing camera image for frame {}; "
+                                 "keeping semantic colors", fid);
+                }
+            }
+            auto snapshot = map_->update(*occupancy, pose, &stats, camera_ptr);
             if (!snapshot) {
                 LOG_WARN_FMT("[TemporalOccupancyMapNode] Skipping frame {} (invalid input)",
                              fid);
@@ -141,12 +178,12 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
                 "[TemporalOccupancyMapNode] frame_id={} pose_source={} degraded={} "
                 "reset_map={} ego_x={:.3f} ego_y={:.3f} ego_z={:.3f} "
                 "observed_occupied={} observed_empty={} map_occupied={} "
-                "retained_occupied={} recenter_count={} update_ms={:.2f}",
+                "retained_occupied={} recenter_count={} color_updated={} update_ms={:.2f}",
                 fid, pose.source == core::PoseSource::External ? "external" : "lidar_odometry",
                 pose.degraded ? 1 : 0, pose.reset_map ? 1 : 0, out->ego_x, out->ego_y,
                 out->ego_z, stats.observed_occupied, stats.observed_empty,
                 stats.map_occupied, stats.retained_occupied, stats.recenter_count,
-                stats.update_ms);
+                stats.color_updated, stats.update_ms);
             outputs.push_back(out);
         }
     }

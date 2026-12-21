@@ -242,3 +242,36 @@ TEST(TemporalMapVisualizerNodeTest, InvalidOrNullPacketDoesNotCrash) {
 
     EXPECT_FALSE(std::filesystem::exists(tmp.path() + "/temporal_map_000000.png"));
 }
+
+TEST(TemporalMapVisualizerNodeTest, WritesMp4Video) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path() + "/png");
+    node->setOutputType("file");
+    node->setScale(2);
+    node->setVideoPath(tmp.path() + "/temporal_map.mp4");
+    node->setVideoFps(10.0);
+    EXPECT_EQ(node->getVideoPath(), tmp.path() + "/temporal_map.mp4");
+    EXPECT_DOUBLE_EQ(node->getVideoFps(), 10.0);
+    node->setVideoFps(-1.0);
+    EXPECT_DOUBLE_EQ(node->getVideoFps(), 10.0);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(0, makeSnapshot()));
+    node->pushData(makePacket(1, makeSnapshot()));
+    node->stop();
+
+    const std::string video = tmp.path() + "/temporal_map.mp4";
+    ASSERT_TRUE(std::filesystem::exists(video)) << video;
+    EXPECT_GT(std::filesystem::file_size(video), 0u);
+    cv::VideoCapture cap(video);
+    ASSERT_TRUE(cap.isOpened()) << video;
+    int frames = 0;
+    cv::Mat frame;
+    while (cap.read(frame)) {
+        EXPECT_EQ(frame.cols, 16);
+        EXPECT_EQ(frame.rows, 16);
+        frames++;
+    }
+    EXPECT_EQ(frames, 2);
+}

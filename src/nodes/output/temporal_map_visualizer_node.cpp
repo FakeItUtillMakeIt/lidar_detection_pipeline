@@ -17,6 +17,14 @@
 namespace lidar_core {
 namespace nodes {
 
+struct TemporalMapVisualizerNode::VideoWriterState {
+#ifdef WITH_OPENCV
+    std::unique_ptr<cv::VideoWriter> writer;
+    cv::Size size;
+    bool failed = false;
+#endif
+};
+
 namespace {
 
 bool ensureDirectoryExists(const std::string& dir) {
@@ -64,19 +72,50 @@ void TemporalMapVisualizerNode::setScale(int scale) {
     scale_ = scale > 0 ? scale : 1;
 }
 
+void TemporalMapVisualizerNode::setVideoPath(const std::string& path) {
+    video_path_ = path;
+}
+
+void TemporalMapVisualizerNode::setVideoFps(double fps) {
+    video_fps_ = (std::isfinite(fps) && fps > 0.0) ? fps : 10.0;
+}
+
 void TemporalMapVisualizerNode::close() {
 #ifdef WITH_OPENCV
+    if (video_state_) {
+        if (video_state_->writer) {
+            if (video_state_->writer->isOpened()) {
+                video_state_->writer->release();
+            }
+            video_state_->writer.reset();
+        }
+        video_state_->failed = false;
+    }
     if (show_window_) {
         cv::destroyAllWindows();
     }
+#else
+    video_state_.reset();
 #endif
 }
 
 bool TemporalMapVisualizerNode::start() {
     if (running_) return true;
 #ifdef WITH_OPENCV
+    if (!video_state_) {
+        video_state_ = std::make_unique<VideoWriterState>();
+    } else {
+        video_state_->writer.reset();
+        video_state_->failed = false;
+    }
     if (!output_dir_.empty()) {
         ensureDirectoryExists(output_dir_);
+    }
+    if (!video_path_.empty()) {
+        const std::filesystem::path vp(video_path_);
+        if (vp.has_parent_path()) {
+            ensureDirectoryExists(vp.parent_path().string());
+        }
     }
     if (show_window_) {
         try {
@@ -91,8 +130,8 @@ bool TemporalMapVisualizerNode::start() {
     return false;
 #endif
     running_ = true;
-    LOG_INFO_FMT("[TemporalMapVisualizerNode] Started, output: {}, scale: {}",
-                 output_dir_, scale_);
+    LOG_INFO_FMT("[TemporalMapVisualizerNode] Started, output: {}, scale: {}, video: '{}' fps={:.2f}",
+                 output_dir_, scale_, video_path_, video_fps_);
     return true;
 }
 
@@ -118,7 +157,7 @@ void TemporalMapVisualizerNode::pushData(std::shared_ptr<core::BasePacket> packe
 
 void TemporalMapVisualizerNode::render(const core::TemporalOccupancyPacket& packet) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (output_dir_.empty() && !show_window_) return;
+    if (output_dir_.empty() && video_path_.empty() && !show_window_) return;
     if (!packet.snapshot) {
         LOG_WARN_FMT("[TemporalMapVisualizerNode] Null snapshot (frame_id={})", packet.frame_id);
         return;
@@ -241,6 +280,49 @@ void TemporalMapVisualizerNode::render(const core::TemporalOccupancyPacket& pack
         const std::string filename = output_dir_ + "/" + suffix;
         if (!cv::imwrite(filename, img)) {
             LOG_WARN_FMT("[TemporalMapVisualizerNode] Failed to write {}", filename);
+        }
+    }
+    if (!video_path_.empty()) {
+        if (!video_state_) {
+            video_state_ = std::make_unique<VideoWriterState>();
+        }
+        if (!video_state_->writer && !video_state_->failed) {
+            const std::filesystem::path vp(video_path_);
+            if (vp.has_parent_path()) {
+                ensureDirectoryExists(vp.parent_path().string());
+            }
+            auto openWriter = [&](const char* tag) {
+                auto writer = std::make_unique<cv::VideoWriter>();
+                writer->open(video_path_,
+                             cv::VideoWriter::fourcc(tag[0], tag[1], tag[2], tag[3]),
+                             video_fps_, cv::Size(img.cols, img.rows));
+                return writer;
+            };
+            auto writer = openWriter("avc1");
+            if (!writer->isOpened()) {
+                LOG_WARN_FMT("[TemporalMapVisualizerNode] avc1 writer unavailable for {}; "
+                             "trying mp4v", video_path_);
+                writer = openWriter("mp4v");
+            }
+            if (!writer->isOpened()) {
+                LOG_WARN_FMT("[TemporalMapVisualizerNode] Failed to open video writer for {}",
+                             video_path_);
+                video_state_->failed = true;
+            } else {
+                video_state_->size = cv::Size(img.cols, img.rows);
+                video_state_->writer = std::move(writer);
+                LOG_INFO_FMT("[TemporalMapVisualizerNode] Recording video: {} ({}x{}, fps={:.2f})",
+                             video_path_, video_state_->size.width,
+                             video_state_->size.height, video_fps_);
+            }
+        }
+        if (video_state_->writer) {
+            if (img.cols != video_state_->size.width ||
+                img.rows != video_state_->size.height) {
+                LOG_WARN_FMT("[TemporalMapVisualizerNode] Frame size changed; skipping video write");
+            } else {
+                video_state_->writer->write(img);
+            }
         }
     }
     if (show_window_) {

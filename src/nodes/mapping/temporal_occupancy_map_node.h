@@ -14,6 +14,8 @@
 namespace lidar_core {
 namespace nodes {
 
+class CameraColorProjector;
+
 class TemporalOccupancyMapNode : public core::Node {
 public:
     TemporalOccupancyMapNode();
@@ -35,6 +37,7 @@ private:
 
     core::TemporalMapConfig config_;
     std::unique_ptr<TemporalOccupancyMap> map_;
+    std::unique_ptr<CameraColorProjector> camera_projector_;
     std::map<uint64_t, PendingFrame> pending_;
     bool has_last_processed_ = false;
     uint64_t last_processed_frame_ = 0;

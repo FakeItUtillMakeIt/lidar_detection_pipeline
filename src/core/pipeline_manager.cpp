@@ -90,10 +90,13 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                     auto temporal_vis = std::dynamic_pointer_cast<nodes::TemporalMapVisualizerNode>(node);
                     if (temporal_vis) {
                         temporal_vis->setScale(params.value("scale", 1));
-                        LOG_INFO_FMT("[Pipeline {}] Temporal map visualizer config: output_dir='{}', output_type='{}', scale={}",
+                        temporal_vis->setVideoPath(params.value("video_path", std::string("")));
+                        temporal_vis->setVideoFps(params.value("video_fps", 10.0));
+                        LOG_INFO_FMT("[Pipeline {}] Temporal map visualizer config: output_dir='{}', output_type='{}', scale={}, video_path='{}', video_fps={:.2f}",
                                      id_, temporal_vis->getOutputDir(),
                                      params.value("output_type", std::string("file")),
-                                     temporal_vis->getScale());
+                                     temporal_vis->getScale(), temporal_vis->getVideoPath(),
+                                     temporal_vis->getVideoFps());
                     }
                 }
             }
@@ -155,11 +158,18 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                     map_cfg.use_free_space_clearing = params.value("use_free_space_clearing", map_cfg.use_free_space_clearing);
                     map_cfg.enable_color = params.value("enable_color", map_cfg.enable_color);
                     map_cfg.max_pending_frames = params.value("max_pending_frames", map_cfg.max_pending_frames);
+                    map_cfg.camera_image_dir = params.value("camera_image_dir", map_cfg.camera_image_dir);
+                    map_cfg.calib_velo_to_cam = params.value("calib_velo_to_cam", map_cfg.calib_velo_to_cam);
+                    map_cfg.calib_cam_to_cam = params.value("calib_cam_to_cam", map_cfg.calib_cam_to_cam);
+                    map_cfg.camera_index = params.value("camera_index", map_cfg.camera_index);
+                    map_cfg.camera_image_digits = params.value("camera_image_digits", map_cfg.camera_image_digits);
+                    map_cfg.camera_min_depth = params.value("camera_min_depth", map_cfg.camera_min_depth);
                     map_node->setTemporalMapConfig(map_cfg);
-                    LOG_INFO_FMT("[Pipeline {}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s",
+                    LOG_INFO_FMT("[Pipeline {}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s, color={}, camera_image_dir='{}'",
                                  id_, map_cfg.map_width, map_cfg.map_height, map_cfg.map_depth,
                                  map_cfg.resolution, map_cfg.recenter_threshold_cells,
-                                 map_cfg.decay_half_life_s);
+                                 map_cfg.decay_half_life_s, map_cfg.enable_color,
+                                 map_cfg.camera_image_dir);
                 }
             }
 
