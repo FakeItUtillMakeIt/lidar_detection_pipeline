@@ -30,6 +30,8 @@ struct TemporalMapConfig {
     float nominal_frame_dt_s = 0.1f;
     bool use_free_space_clearing = true;
     bool enable_color = false;
+    bool color_surface_only = false;
+    bool reject_sky_colors = false;
     int max_pending_frames = 8;
 
     // Camera color projection (Phase 2/3)

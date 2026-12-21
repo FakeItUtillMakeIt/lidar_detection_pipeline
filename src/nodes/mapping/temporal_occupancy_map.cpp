@@ -559,6 +559,24 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
                     for (int z = 0; z < depth_; ++z) {
                         const size_t idx = cellIndex(x, y, z);
                         if (visible_classes_[idx] == 0) continue;
+                        if (config_.color_surface_only) {
+                            static constexpr int kOffsets[6][3] = {
+                                {1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+                                {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+                            bool exposed = false;
+                            for (const auto& o : kOffsets) {
+                                const int nx = x + o[0];
+                                const int ny = y + o[1];
+                                const int nz = z + o[2];
+                                if (nx < 0 || nx >= width_ || ny < 0 ||
+                                    ny >= height_ || nz < 0 || nz >= depth_ ||
+                                    visible_classes_[cellIndex(nx, ny, nz)] == 0) {
+                                    exposed = true;
+                                    break;
+                                }
+                            }
+                            if (!exposed) continue;
+                        }
                         const float wz =
                             origin_z_ + (static_cast<float>(z) + 0.5f) * resolution_;
                         const float dx = wx - ptx;
@@ -609,8 +627,22 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
                     const uint32_t idx = winners[pidx];
                     if (idx == std::numeric_limits<uint32_t>::max()) continue;
                     const size_t img_idx = pidx * 3u;
-                    color_rgb_[idx] = std::array<uint8_t, 3>{
-                        view.rgb[img_idx], view.rgb[img_idx + 1u], view.rgb[img_idx + 2u]};
+                    const uint8_t r = view.rgb[img_idx];
+                    const uint8_t g = view.rgb[img_idx + 1u];
+                    const uint8_t b = view.rgb[img_idx + 2u];
+                    if (config_.reject_sky_colors) {
+                        const int px = static_cast<int>(pidx % static_cast<size_t>(cam_w));
+                        const int py = static_cast<int>(pidx / static_cast<size_t>(cam_w));
+                        const int mn = std::min({static_cast<int>(r), static_cast<int>(g),
+                                                 static_cast<int>(b)});
+                        const int mx = std::max({static_cast<int>(r), static_cast<int>(g),
+                                                 static_cast<int>(b)});
+                        if (mn > 195 && (mx - mn) < 40 &&
+                            py < static_cast<int>(0.55f * static_cast<float>(cam_h))) {
+                            continue;
+                        }
+                    }
+                    color_rgb_[idx] = std::array<uint8_t, 3>{r, g, b};
                     color_valid_[idx] = 1;
                     out_stats.color_updated++;
                 }

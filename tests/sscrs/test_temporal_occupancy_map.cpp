@@ -604,3 +604,100 @@ TEST(TemporalOccupancyMapTest, MultiCameraColorPriorityAndInvalidSkipped) {
     EXPECT_EQ(snapshot->rgb[idx * 3u + 2u], 0);
     EXPECT_GE(stats.color_updated, 1u);
 }
+
+TEST(TemporalOccupancyMapTest, SurfaceOnlyColorSkipsInteriorVoxel) {
+    auto makeBlock = [&]() {
+        auto occ = makeEmptyOccupancy(0, 0);
+        for (int dx = 0; dx < 3; ++dx) {
+            for (int dy = 0; dy < 3; ++dy) {
+                for (int dz = 0; dz < 3; ++dz) {
+                    setClass(*occ, 24 + dx, 127 + dy, 14 + dz, 1);
+                }
+            }
+        }
+        return occ;
+    };
+    const int kW = 1000;
+    const int kH = 1000;
+    std::vector<uint8_t> rgb(static_cast<size_t>(kW) * kH * 3u, 0);
+    for (size_t i = 0; i < static_cast<size_t>(kW) * kH; ++i) {
+        rgb[i * 3u + 0u] = 200;
+        rgb[i * 3u + 1u] = 100;
+        rgb[i * 3u + 2u] = 50;
+    }
+    lidar_core::core::CameraColorObservation cam;
+    cam.rgb = rgb.data();
+    cam.width = kW;
+    cam.height = kH;
+    cam.min_depth = 0.5f;
+    cam.projection = {100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 1, 0};
+
+    auto occ = makeBlock();
+    TemporalMapConfig all_cfg = makeConfig();
+    all_cfg.enable_color = true;
+    all_cfg.color_surface_only = false;
+    TemporalOccupancyMap all_map(all_cfg);
+    auto all_snap = all_map.update(*occ, makePose(0, 0, 0), nullptr, &cam);
+    ASSERT_NE(all_snap, nullptr);
+
+    TemporalMapConfig surf_cfg = makeConfig();
+    surf_cfg.enable_color = true;
+    surf_cfg.color_surface_only = true;
+    TemporalOccupancyMap surf_map(surf_cfg);
+    TemporalMapStats surf_stats;
+    auto surf_snap = surf_map.update(*occ, makePose(0, 0, 0), &surf_stats, &cam);
+    ASSERT_NE(surf_snap, nullptr);
+    EXPECT_GT(surf_stats.color_updated, 0u);
+    auto cell = [&](const std::shared_ptr<const TemporalOccupancySnapshot>& s,
+                    float wx, float wy, float wz) {
+        const int ix = static_cast<int>(std::floor((wx - s->origin_x) / s->resolution));
+        const int iy = static_cast<int>(std::floor((wy - s->origin_y) / s->resolution));
+        const int iz = static_cast<int>(std::floor((wz - s->origin_z) / s->resolution));
+        return s->index(ix, iy, iz);
+    };
+    const size_t center = cell(surf_snap, 5.1f, 0.1f, 1.1f);
+    EXPECT_EQ(all_snap->color_valid[cell(all_snap, 5.1f, 0.1f, 1.1f)], 1);
+    EXPECT_EQ(surf_snap->color_valid[center], 0);
+}
+
+TEST(TemporalOccupancyMapTest, RejectSkyColorSkipsBrightNeutralTopPixels) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.reject_sky_colors = true;
+    TemporalOccupancyMap map(cfg);
+
+    std::vector<uint8_t> rgb(8u * 8u * 3u, 0);
+    auto setPixel = [&](int u, int v, uint8_t r, uint8_t g, uint8_t b) {
+        const size_t p = (static_cast<size_t>(v) * 8u + static_cast<size_t>(u)) * 3u;
+        rgb[p] = r;
+        rgb[p + 1] = g;
+        rgb[p + 2] = b;
+    };
+    setPixel(4, 0, 255, 255, 255);
+    setPixel(1, 1, 10, 180, 30);
+    lidar_core::core::CameraColorObservation cam;
+    cam.rgb = rgb.data();
+    cam.width = 8;
+    cam.height = 8;
+    cam.min_depth = 0.5f;
+    cam.projection = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+
+    auto occ = makeEmptyOccupancy(0, 0);
+    setClass(*occ, 25, 128, 15, 1);
+    setClass(*occ, 8, 135, 15, 1);
+    TemporalMapStats stats;
+    auto snap = map.update(*occ, makePose(0, 0, 0), &stats, &cam);
+    ASSERT_NE(snap, nullptr);
+    ASSERT_TRUE(snap->hasColor());
+    EXPECT_EQ(stats.color_updated, 1u);
+    auto cell = [&](float wx, float wy, float wz) {
+        const int ix = static_cast<int>(std::floor((wx - snap->origin_x) / snap->resolution));
+        const int iy = static_cast<int>(std::floor((wy - snap->origin_y) / snap->resolution));
+        const int iz = static_cast<int>(std::floor((wz - snap->origin_z) / snap->resolution));
+        return snap->index(ix, iy, iz);
+    };
+    EXPECT_EQ(snap->color_valid[cell(5.1f, 0.1f, 1.1f)], 0);
+    const size_t c_idx = cell(1.7f, 1.5f, 1.1f);
+    EXPECT_EQ(snap->color_valid[c_idx], 1);
+    EXPECT_EQ(snap->rgb[c_idx * 3u + 1u], 180);
+}
