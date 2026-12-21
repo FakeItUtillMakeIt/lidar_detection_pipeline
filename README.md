@@ -34,6 +34,7 @@ lidar_detection_pipeline/
 - SSC-RS TensorRT 部署：[设计](docs/superpowers/specs/2026-12-16-ssc-rs-trt-design.md) / [计划](docs/superpowers/plans/2026-12-16-ssc-rs-trt.md)
 - 时序局部占用地图（跨帧融合/位姿/滚动窗口）：[设计](docs/superpowers/specs/2026-12-21-occupancy-temporal-map-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-temporal-map.md)
 - 相机着色时序占用地图与 MP4：[设计](docs/superpowers/specs/2026-12-21-occupancy-camera-color-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-camera-color.md)
+- nuScenes 真实 LiDAR + 6 相机占用着色：[设计](docs/superpowers/specs/2026-12-21-nuscenes-multicam-color-design.md) / [计划](docs/superpowers/plans/2026-12-21-nuscenes-multicam-color.md)
 
 ## 架构
 
@@ -367,6 +368,35 @@ bash tests/verify_sscrs_temporal_color.sh
 bash tests/verify_sscrs_temporal_color.sh
 ```
 
+#### nuScenes 真实 LiDAR + 6 相机着色（Phase 3）
+
+本机已下载官方 nuScenes `v1.0-mini` 到 `/home/sevnce/dataset/nuscenes`（`samples/LIDAR_TOP` 404 帧、6 路 `samples/CAM_*` 各 404 张、`v1.0-mini/*.json` 标定/位姿/采样元数据、`sweeps/LIDAR_TOP` 3531 帧）。开发期转换工具把原始 nuScenes 转成运行时友好格式（C++ 运行时仍不依赖 Python）：
+
+```bash
+python3 tools/nuscenes/prepare_nuscenes_mini.py \
+  --nuscenes-root /home/sevnce/dataset/nuscenes \
+  --output-dir /home/sevnce/dataset/nuscenes/prepared \
+  --scene scene-0103
+
+cd build
+./lidar_app --config ../config/pipeline_sscrs_nuscenes_color.json
+cd ..
+bash tests/verify_sscrs_nuscenes_color.sh
+```
+
+转换输出每个场景 `prepared/<scene>/`：
+
+- `pointcloud/%06d.bin`：LiDAR_TOP 原始点云按标定旋转到 ego 朝向（x 前、y 左、z 上、保留 LiDAR 原点），N×4 float32（x,y,z,intensity），供 SSC-RS 输入；
+- `images/CAM_FRONT|CAM_FRONT_LEFT|CAM_FRONT_RIGHT|CAM_BACK|CAM_BACK_LEFT|CAM_BACK_RIGHT/%06d.jpg`：6 路相机图像软链接；
+- `poses.csv`：按 LiDAR 关键帧 ego_pose 计算的 `T_world_lidar`（首帧 LiDAR 系为世界原点），供 `pose_estimator` 外部位姿模式；
+- `cameras.json`：每帧 6 相机 3×4 投影矩阵 `P = K [R|t]_{cam<-proc}`，使用各相机自身时间戳的 ego_pose 做运动补偿，可直接把当前 LiDAR 坐标系点投影到对应相机像素。
+
+运行时：
+- `temporal_occupancy_map` 配置 `camera_manifest` 进入多相机模式；颜色投影对象为**地图当前可见占用体素**（包括历史保留表面），逐相机独立像素深度缓冲，6 相机按 `cameras.json` 顺序优先，缺图/坏相机跳过，单相机 KITTI 模式行为不变。
+- `nuscenes_color` 配置输出 `build/out/nuscenes_multicam/temporal_map_*.png` 与 `build/out/nuscenes_multicam.mp4`（`scene-0103` 40 帧、640×640、H.264/yuv420p、4 FPS 回放 2 Hz 关键帧、10s、约 1.9MB）。
+- 实测 `scene-0103`：40 帧全部 `color_views=6`、每帧 `color_updated>0`、总计约 1897 万次着色；耗时约 16.5s（~2.4 FPS，32 线 LiDAR + SSC-RS 推理 + 6 相机投影/PNG/MP4 编码）。
+- 已知限制：SSC-RS 使用 SemanticKITTI 64 线预训练权重，直接用于 nuScenes 32 线存在域差异；SSC-RS 仍只输出前方 `51.2m×51.2m×6.4m` 占用，6 相机可利用历史地图表面着色，但无法生成网络从未观测到的侧后方新几何。
+
 ### 资产与模型准备（首次）
 
 以下资产位于 `build/` 下，默认被 `.gitignore` 忽略：
@@ -403,6 +433,9 @@ bash tests/verify_sscrs_temporal.sh
 
 # 相机着色时序地图验收（彩色 PNG + MP4）
 bash tests/verify_sscrs_temporal_color.sh
+
+# nuScenes 真实 LiDAR + 6 相机时序着色验收（需先准备 scene-0103）
+bash tests/verify_sscrs_nuscenes_color.sh
 
 # 全量验收：全部 CTest（当前 19 项）+ benchmark FPS + SSC-RS/现有检测可视化/时序地图/相机着色回归
 bash tests/verify_sscrs_acceptance.sh

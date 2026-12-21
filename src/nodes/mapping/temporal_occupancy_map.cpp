@@ -14,11 +14,6 @@ namespace nodes {
 
 namespace {
 constexpr float kZOriginOffset = -core::OccupancyPacket::kOriginZ;  // 2.0 m
-struct ColorWinner {
-    size_t map_idx = std::numeric_limits<size_t>::max();
-    int u = 0;
-    int v = 0;
-};
 static_assert(sizeof(std::array<uint8_t, 3>) == 3, "RGB array must be tightly packed");
 
 template <typename T>
@@ -337,6 +332,24 @@ void TemporalOccupancyMap::applyDecaySweep(
 std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::update(
     const core::OccupancyPacket& occupancy, const core::EgoPosePacket& pose,
     core::TemporalMapStats* stats, const core::CameraColorObservation* camera) {
+    if (camera) {
+        return updateImpl(occupancy, pose, stats, {*camera});
+    }
+    return updateImpl(occupancy, pose, stats, {});
+}
+
+std::shared_ptr<const core::TemporalOccupancySnapshot>
+TemporalOccupancyMap::updateWithCameras(
+    const core::OccupancyPacket& occupancy, const core::EgoPosePacket& pose,
+    core::TemporalMapStats* stats,
+    const std::vector<core::CameraColorObservation>& cameras) {
+    return updateImpl(occupancy, pose, stats, cameras);
+}
+
+std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::updateImpl(
+    const core::OccupancyPacket& occupancy, const core::EgoPosePacket& pose,
+    core::TemporalMapStats* stats,
+    const std::vector<core::CameraColorObservation>& cameras) {
     const auto start_time = std::chrono::steady_clock::now();
     core::TemporalMapStats local_stats;
     core::TemporalMapStats& out_stats = stats ? *stats : local_stats;
@@ -396,35 +409,6 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     const size_t map_occupied_before = map_occupied_count_;
     size_t touched_visible_before = 0;
 
-    bool use_camera = false;
-    int cam_w = 0;
-    int cam_h = 0;
-    float cam_min_depth = 0.0f;
-    std::array<float, 12> cam_projection{};
-    if (config_.enable_color && camera && camera->rgb && camera->width > 0 &&
-        camera->height > 0) {
-        bool projection_finite = true;
-        for (float v : camera->projection) {
-            if (!std::isfinite(v)) projection_finite = false;
-        }
-        if (projection_finite) {
-            use_camera = true;
-            cam_w = camera->width;
-            cam_h = camera->height;
-            cam_min_depth = std::isfinite(camera->min_depth)
-                                ? std::max(0.0f, camera->min_depth)
-                                : 0.5f;
-            cam_projection = camera->projection;
-        }
-    }
-    std::vector<float> color_zbuf;
-    std::vector<ColorWinner> color_winners;
-    if (use_camera) {
-        const size_t pixels = static_cast<size_t>(cam_w) * static_cast<size_t>(cam_h);
-        color_zbuf.assign(pixels, std::numeric_limits<float>::infinity());
-        color_winners.assign(pixels, ColorWinner{});
-    }
-
     for (int x = 0; x < kW; ++x) {
         const float plx = lx0 + (static_cast<float>(x) + 0.5f) * kVoxel;
         for (int y = 0; y < kH; ++y) {
@@ -460,25 +444,6 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
                 }
 
                 const size_t idx = cellIndex(mx, my, mz);
-                if (use_camera && c != 0) {
-                    float u = 0.0f, v = 0.0f, depth = 0.0f;
-                    if (core::projectLidarPoint(cam_projection, plx, ply, plz, u, v, depth) &&
-                        depth > cam_min_depth && u >= 0.0f && v >= 0.0f &&
-                        u < static_cast<float>(cam_w) &&
-                        v < static_cast<float>(cam_h)) {
-                        const int px = static_cast<int>(u);
-                        const int py = static_cast<int>(v);
-                        if (px >= 0 && py >= 0 && px < cam_w && py < cam_h) {
-                            const size_t pidx =
-                                static_cast<size_t>(py) * static_cast<size_t>(cam_w) +
-                                static_cast<size_t>(px);
-                            if (depth < color_zbuf[pidx]) {
-                                color_zbuf[pidx] = depth;
-                                color_winners[pidx] = ColorWinner{idx, px, py};
-                            }
-                        }
-                    }
-                }
                 uint8_t& cls = classes_[idx];
                 if (c == 0 && cls == 0) {
                     // Empty observation on an already-empty map cell: no state changes.
@@ -548,25 +513,108 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
         }
     }
 
-    if (use_camera && !color_rgb_.empty()) {
-        for (int py = 0; py < cam_h; ++py) {
-            const size_t row = static_cast<size_t>(py) * static_cast<size_t>(cam_w);
-            for (int px = 0; px < cam_w; ++px) {
-                const ColorWinner& winner = color_winners[row + static_cast<size_t>(px)];
-                if (winner.map_idx == std::numeric_limits<size_t>::max()) continue;
-                const size_t idx = winner.map_idx;
-                if (classes_[idx] == 0 ||
-                    confidence_[idx] < config_.occupied_threshold) {
-                    continue;
+    if (config_.enable_color && !color_rgb_.empty() && !cameras.empty()) {
+        struct ValidView {
+            const uint8_t* rgb = nullptr;
+            int width = 0;
+            int height = 0;
+            float min_depth = 0.5f;
+            std::array<float, 12> projection{};
+        };
+        std::vector<ValidView> views;
+        for (const auto& cam : cameras) {
+            if (!cam.rgb || cam.width <= 0 || cam.height <= 0) continue;
+            bool finite = true;
+            for (float v : cam.projection) {
+                if (!std::isfinite(v)) finite = false;
+            }
+            if (!finite) continue;
+            ValidView view;
+            view.rgb = cam.rgb;
+            view.width = cam.width;
+            view.height = cam.height;
+            view.min_depth = std::isfinite(cam.min_depth)
+                                 ? std::max(0.0f, cam.min_depth)
+                                 : 0.5f;
+            view.projection = cam.projection;
+            views.push_back(view);
+        }
+
+        if (!views.empty()) {
+            struct VisibleCell {
+                uint32_t idx = 0;
+                float x = 0.0f;
+                float y = 0.0f;
+                float z = 0.0f;
+            };
+            std::vector<VisibleCell> visible;
+            visible.reserve(map_occupied_count_);
+            const float* Rt = pose.transform.data();
+            const float ptx = pose.transform[3];
+            const float pty = pose.transform[7];
+            const float ptz = pose.transform[11];
+            for (int x = 0; x < width_; ++x) {
+                const float wx = origin_x_ + (static_cast<float>(x) + 0.5f) * resolution_;
+                for (int y = 0; y < height_; ++y) {
+                    const float wy = origin_y_ + (static_cast<float>(y) + 0.5f) * resolution_;
+                    for (int z = 0; z < depth_; ++z) {
+                        const size_t idx = cellIndex(x, y, z);
+                        if (visible_classes_[idx] == 0) continue;
+                        const float wz =
+                            origin_z_ + (static_cast<float>(z) + 0.5f) * resolution_;
+                        const float dx = wx - ptx;
+                        const float dy = wy - pty;
+                        const float dz = wz - ptz;
+                        // Transform world -> current LiDAR frame (R^T * (p_w - t)).
+                        const float cx = Rt[0] * dx + Rt[4] * dy + Rt[8] * dz;
+                        const float cy = Rt[1] * dx + Rt[5] * dy + Rt[9] * dz;
+                        const float cz = Rt[2] * dx + Rt[6] * dy + Rt[10] * dz;
+                        visible.push_back(VisibleCell{
+                            static_cast<uint32_t>(idx), cx, cy, cz});
+                    }
                 }
-                const size_t img_idx =
-                    (static_cast<size_t>(winner.v) * static_cast<size_t>(cam_w) +
-                     static_cast<size_t>(winner.u)) * 3u;
-                color_rgb_[idx] = std::array<uint8_t, 3>{
-                    camera->rgb[img_idx], camera->rgb[img_idx + 1u],
-                    camera->rgb[img_idx + 2u]};
-                color_valid_[idx] = 1;
-                out_stats.color_updated++;
+            }
+
+            // Reverse order so views[0] has highest priority when several
+            // cameras observe the same map cell in one frame.
+            for (auto vit = views.rbegin(); vit != views.rend(); ++vit) {
+                const ValidView& view = *vit;
+                const int cam_w = view.width;
+                const int cam_h = view.height;
+                const size_t pixels =
+                    static_cast<size_t>(cam_w) * static_cast<size_t>(cam_h);
+                std::vector<float> zbuf(pixels, std::numeric_limits<float>::infinity());
+                std::vector<uint32_t> winners(pixels,
+                                              std::numeric_limits<uint32_t>::max());
+                for (const auto& cell : visible) {
+                    float u = 0.0f, v = 0.0f, depth = 0.0f;
+                    if (!core::projectLidarPoint(view.projection, cell.x, cell.y, cell.z,
+                                                 u, v, depth) ||
+                        depth <= view.min_depth || u < 0.0f || v < 0.0f ||
+                        u >= static_cast<float>(cam_w) ||
+                        v >= static_cast<float>(cam_h)) {
+                        continue;
+                    }
+                    const int px = static_cast<int>(u);
+                    const int py = static_cast<int>(v);
+                    if (px < 0 || py < 0 || px >= cam_w || py >= cam_h) continue;
+                    const size_t pidx =
+                        static_cast<size_t>(py) * static_cast<size_t>(cam_w) +
+                        static_cast<size_t>(px);
+                    if (depth < zbuf[pidx]) {
+                        zbuf[pidx] = depth;
+                        winners[pidx] = cell.idx;
+                    }
+                }
+                for (size_t pidx = 0; pidx < pixels; ++pidx) {
+                    const uint32_t idx = winners[pidx];
+                    if (idx == std::numeric_limits<uint32_t>::max()) continue;
+                    const size_t img_idx = pidx * 3u;
+                    color_rgb_[idx] = std::array<uint8_t, 3>{
+                        view.rgb[img_idx], view.rgb[img_idx + 1u], view.rgb[img_idx + 2u]};
+                    color_valid_[idx] = 1;
+                    out_stats.color_updated++;
+                }
             }
         }
     }

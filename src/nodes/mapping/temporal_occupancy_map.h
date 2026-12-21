@@ -22,6 +22,12 @@ public:
         core::TemporalMapStats* stats = nullptr,
         const core::CameraColorObservation* camera = nullptr);
 
+    std::shared_ptr<const core::TemporalOccupancySnapshot> updateWithCameras(
+        const core::OccupancyPacket& occupancy,
+        const core::EgoPosePacket& pose,
+        core::TemporalMapStats* stats,
+        const std::vector<core::CameraColorObservation>& cameras);
+
     void reset();
 
     const core::TemporalMapConfig& config() const { return config_; }
@@ -31,6 +37,12 @@ public:
     float confidenceAtWorld(float wx, float wy, float wz) const;
 
 private:
+    std::shared_ptr<const core::TemporalOccupancySnapshot> updateImpl(
+        const core::OccupancyPacket& occupancy,
+        const core::EgoPosePacket& pose,
+        core::TemporalMapStats* stats,
+        const std::vector<core::CameraColorObservation>& cameras);
+
     size_t cellIndex(int x, int y, int z) const;
     bool worldToCell(float wx, float wy, float wz, int& ix, int& iy, int& iz) const;
     void initializeAtPose(const core::EgoPosePacket& pose);

@@ -7,6 +7,7 @@
 
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "camera_color_projector.h"
+#include "multi_camera_color_projector.h"
 #include "node_factory.h"
 
 namespace lidar_core {
@@ -44,9 +45,22 @@ bool TemporalOccupancyMapNode::start() {
     has_last_processed_ = false;
     last_processed_frame_ = 0;
     camera_projector_.reset();
+    multi_camera_projector_.reset();
     if (config_.enable_color) {
-        if (!config_.camera_image_dir.empty() && !config_.calib_velo_to_cam.empty() &&
-            !config_.calib_cam_to_cam.empty()) {
+        if (!config_.camera_manifest.empty()) {
+            core::CameraProjectorConfig camera_cfg;
+            camera_cfg.manifest_path = config_.camera_manifest;
+            camera_cfg.min_depth = config_.camera_min_depth;
+            auto projector = std::make_unique<MultiCameraColorProjector>(camera_cfg);
+            if (projector->loadManifest()) {
+                multi_camera_projector_ = std::move(projector);
+            } else {
+                LOG_WARN_FMT("[TemporalOccupancyMapNode] Multi-camera manifest failed; "
+                             "continuing with semantic colors only");
+            }
+        } else if (!config_.camera_image_dir.empty() &&
+                   !config_.calib_velo_to_cam.empty() &&
+                   !config_.calib_cam_to_cam.empty()) {
             core::CameraProjectorConfig camera_cfg;
             camera_cfg.image_dir = config_.camera_image_dir;
             camera_cfg.calib_velo_to_cam = config_.calib_velo_to_cam;
@@ -70,7 +84,8 @@ bool TemporalOccupancyMapNode::start() {
     LOG_INFO_FMT("[TemporalOccupancyMapNode] Started (map={}x{}x{}, res={}, color={}, camera={})",
                  config_.map_width, config_.map_height, config_.map_depth,
                  config_.resolution, config_.enable_color ? "on" : "off",
-                 camera_projector_ ? "ready" : "off");
+                 multi_camera_projector_ ? "multi-ready" :
+                     (camera_projector_ ? "ready" : "off"));
     return true;
 }
 
@@ -80,6 +95,7 @@ void TemporalOccupancyMapNode::stop() {
     running_ = false;
     pending_.clear();
     camera_projector_.reset();
+    multi_camera_projector_.reset();
     LOG_INFO_FMT("[TemporalOccupancyMapNode] Stopped");
 }
 
@@ -149,7 +165,16 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
             core::TemporalMapStats stats;
             core::CameraColorObservation camera_observation;
             const core::CameraColorObservation* camera_ptr = nullptr;
-            if (camera_projector_ && camera_projector_->calibrated()) {
+            std::vector<core::CameraColorObservation> multi_views;
+            const std::vector<core::CameraColorObservation>* multi_ptr = nullptr;
+            if (multi_camera_projector_ && multi_camera_projector_->loaded()) {
+                if (multi_camera_projector_->loadFrame(fid, multi_views)) {
+                    multi_ptr = &multi_views;
+                } else {
+                    LOG_WARN_FMT("[TemporalOccupancyMapNode] Missing multi-camera frame {}; "
+                                 "keeping semantic colors", fid);
+                }
+            } else if (camera_projector_ && camera_projector_->calibrated()) {
                 if (camera_projector_->loadFrame(fid, camera_observation)) {
                     camera_ptr = &camera_observation;
                 } else {
@@ -157,7 +182,9 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
                                  "keeping semantic colors", fid);
                 }
             }
-            auto snapshot = map_->update(*occupancy, pose, &stats, camera_ptr);
+            auto snapshot = multi_ptr
+                                ? map_->updateWithCameras(*occupancy, pose, &stats, *multi_ptr)
+                                : map_->update(*occupancy, pose, &stats, camera_ptr);
             if (!snapshot) {
                 LOG_WARN_FMT("[TemporalOccupancyMapNode] Skipping frame {} (invalid input)",
                              fid);
@@ -178,11 +205,13 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
                 "[TemporalOccupancyMapNode] frame_id={} pose_source={} degraded={} "
                 "reset_map={} ego_x={:.3f} ego_y={:.3f} ego_z={:.3f} "
                 "observed_occupied={} observed_empty={} map_occupied={} "
-                "retained_occupied={} recenter_count={} color_updated={} update_ms={:.2f}",
+                "retained_occupied={} recenter_count={} color_views={} color_updated={} "
+                "update_ms={:.2f}",
                 fid, pose.source == core::PoseSource::External ? "external" : "lidar_odometry",
                 pose.degraded ? 1 : 0, pose.reset_map ? 1 : 0, out->ego_x, out->ego_y,
                 out->ego_z, stats.observed_occupied, stats.observed_empty,
                 stats.map_occupied, stats.retained_occupied, stats.recenter_count,
+                multi_ptr ? multi_views.size() : (camera_ptr ? 1u : 0u),
                 stats.color_updated, stats.update_ms);
             outputs.push_back(out);
         }

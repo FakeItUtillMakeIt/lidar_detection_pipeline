@@ -184,6 +184,7 @@ set(MAPPING_NODE_SOURCES
     src/nodes/mapping/lidar_odometry.cpp
     src/nodes/mapping/pose_estimator_node.cpp
     src/nodes/mapping/camera_color_projector.cpp
+    src/nodes/mapping/multi_camera_color_projector.cpp
 )
 
 # 推理节点 (包含 CUDA 文件)

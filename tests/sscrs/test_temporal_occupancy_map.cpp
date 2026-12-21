@@ -491,3 +491,44 @@ TEST(TemporalOccupancyMapTest, DecaySweepClearsSnapshotColor) {
     EXPECT_EQ(snap1->rgb[idx * 3u + 1u], 0);
     EXPECT_EQ(snap1->rgb[idx * 3u + 2u], 0);
 }
+
+TEST(TemporalOccupancyMapTest, MultiCameraColorPriorityAndInvalidSkipped) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.use_free_space_clearing = false;
+    TemporalOccupancyMap map(cfg);
+    auto occ = makeEmptyOccupancy(0, 0);
+    setClass(*occ, 25, 128, 15, 1);
+
+    std::vector<uint8_t> rgb0(8u * 8u * 3u, 0);
+    std::vector<uint8_t> rgb1(8u * 8u * 3u, 0);
+    const size_t pix = (0u * 8u + 4u) * 3u;
+    rgb0[pix + 0] = 200; rgb0[pix + 1] = 0; rgb0[pix + 2] = 0;
+    rgb1[pix + 0] = 0; rgb1[pix + 1] = 0; rgb1[pix + 2] = 200;
+    const std::array<float, 12> proj{
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    lidar_core::core::CameraColorObservation view0;
+    view0.rgb = rgb0.data(); view0.width = 8; view0.height = 8;
+    view0.min_depth = 0.5f; view0.projection = proj;
+    lidar_core::core::CameraColorObservation view1;
+    view1.rgb = rgb1.data(); view1.width = 8; view1.height = 8;
+    view1.min_depth = 0.5f; view1.projection = proj;
+    lidar_core::core::CameraColorObservation invalid;
+    invalid.rgb = nullptr; invalid.width = 8; invalid.height = 8;
+
+    TemporalMapStats stats;
+    auto snapshot = map.updateWithCameras(*occ, makePose(0.0f, 0.0f, 0.0f), &stats,
+                                          {invalid, view0, view1});
+    ASSERT_NE(snapshot, nullptr);
+    ASSERT_TRUE(snapshot->hasColor());
+    const int ix = static_cast<int>(std::floor((5.1f - snapshot->origin_x) / snapshot->resolution));
+    const int iy = static_cast<int>(std::floor((0.1f - snapshot->origin_y) / snapshot->resolution));
+    const int iz = static_cast<int>(std::floor((1.1f - snapshot->origin_z) / snapshot->resolution));
+    const size_t idx = snapshot->index(ix, iy, iz);
+    EXPECT_EQ(snapshot->color_valid[idx], 1);
+    // First valid view has highest priority (processed last).
+    EXPECT_EQ(snapshot->rgb[idx * 3u + 0u], 200);
+    EXPECT_EQ(snapshot->rgb[idx * 3u + 1u], 0);
+    EXPECT_EQ(snapshot->rgb[idx * 3u + 2u], 0);
+    EXPECT_GE(stats.color_updated, 1u);
+}

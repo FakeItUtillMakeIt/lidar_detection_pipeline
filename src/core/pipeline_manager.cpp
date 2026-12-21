@@ -164,12 +164,13 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                     map_cfg.camera_index = params.value("camera_index", map_cfg.camera_index);
                     map_cfg.camera_image_digits = params.value("camera_image_digits", map_cfg.camera_image_digits);
                     map_cfg.camera_min_depth = params.value("camera_min_depth", map_cfg.camera_min_depth);
+                    map_cfg.camera_manifest = params.value("camera_manifest", map_cfg.camera_manifest);
                     map_node->setTemporalMapConfig(map_cfg);
-                    LOG_INFO_FMT("[Pipeline {}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s, color={}, camera_image_dir='{}'",
+                    LOG_INFO_FMT("[Pipeline {}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s, color={}, camera_image_dir='{}', camera_manifest='{}'",
                                  id_, map_cfg.map_width, map_cfg.map_height, map_cfg.map_depth,
                                  map_cfg.resolution, map_cfg.recenter_threshold_cells,
                                  map_cfg.decay_half_life_s, map_cfg.enable_color,
-                                 map_cfg.camera_image_dir);
+                                 map_cfg.camera_image_dir, map_cfg.camera_manifest);
                 }
             }
 

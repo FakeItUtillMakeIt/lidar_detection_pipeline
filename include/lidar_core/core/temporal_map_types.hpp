@@ -32,13 +32,14 @@ struct TemporalMapConfig {
     bool enable_color = false;
     int max_pending_frames = 8;
 
-    // Camera color projection (Phase 2)
+    // Camera color projection (Phase 2/3)
     std::string camera_image_dir;
     std::string calib_velo_to_cam;
     std::string calib_cam_to_cam;
     int camera_index = 2;
     int camera_image_digits = 10;
     float camera_min_depth = 0.5f;
+    std::string camera_manifest;  // multi-camera prepared manifest (e.g. nuScenes)
 };
 
 struct CameraColorObservation {
@@ -56,6 +57,7 @@ struct CameraProjectorConfig {
     int camera_index = 2;
     int image_digits = 10;
     float min_depth = 0.5f;
+    std::string manifest_path;  // multi-camera manifest (nuScenes prepared)
 };
 
 struct TemporalMapStats {
