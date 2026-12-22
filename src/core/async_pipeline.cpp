@@ -74,16 +74,25 @@ void AsyncPipeline::readerLoop() {
 
     LOG_INFO_FMT("[AsyncPipeline {}] Reader thread started", id_);
 
+    // An empty UDP poll is transient. File readers can report EOF immediately.
+    auto last_frame = std::chrono::steady_clock::now();
     while (running_) {
         auto cloud = std::make_shared<PointCloudPacket>();
         if (!source_node->readNext(cloud)) {
-            break;  // 数据读完
+            if (source_node->atEnd()) break;
+            if (std::chrono::steady_clock::now() - last_frame >= std::chrono::seconds(5)) {
+                LOG_INFO_FMT("[AsyncPipeline {}] No input for 5 seconds", id_);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
         }
 
         // 非阻塞推入队列
         while (running_ && !input_queue_.try_push(cloud)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        last_frame = std::chrono::steady_clock::now();
     }
 
     // 通知推理线程没有更多数据

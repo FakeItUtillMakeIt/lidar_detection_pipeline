@@ -40,3 +40,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME pipeline_configs
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/validation/check_configs.py)
 endif()
+
+# Exercise the pipeline with stand-in nodes, without loading lidar_nodes or CUDA.
+add_executable(test_async_pipeline unit/core/test_async_pipeline.cpp)
+target_link_libraries(test_async_pipeline PRIVATE lidar_core GTest::gtest_main)
+add_test(NAME async_pipeline COMMAND test_async_pipeline)

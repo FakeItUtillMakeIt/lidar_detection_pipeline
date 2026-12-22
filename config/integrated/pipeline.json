@@ -7,7 +7,7 @@
             "id": "source",
             "type": "bin_source",
             "params": {
-                "input_path": "../data",
+                "input_path": "",
                 "input_type": "raw_udp"
             }
         },
