@@ -1,13 +1,13 @@
-#include "nodes/registry/register_node.h"
+#include "register_node.h"
 #include "3rd_party/log_mgr/log_mgr.h"
-#include "lidar_core/nodes/i_source_node.h"
-#include "lidar_core/nodes/i_infer_node.h"
-#include "lidar_core/nodes/i_output_node.h"
-#include "lidar_core/nodes/i_tracker_node.h"
-#include "lidar_core/nodes/i_attribute_node.h"
-#include "lidar_core/nodes/i_costmap_node.h"
-#include "lidar_core/nodes/i_planner_node.h"
-#include "lidar_core/nodes/i_control_node.h"
+#include "lidar_core/interfaces/i_source_node.h"
+#include "lidar_core/interfaces/i_infer_node.h"
+#include "lidar_core/interfaces/i_output_node.h"
+#include "lidar_core/interfaces/i_tracker_node.h"
+#include "lidar_core/interfaces/i_attribute_node.h"
+#include "lidar_core/interfaces/i_costmap_node.h"
+#include "lidar_core/interfaces/i_planner_node.h"
+#include "lidar_core/interfaces/i_control_node.h"
 
 namespace lidar_core::nodes {
 

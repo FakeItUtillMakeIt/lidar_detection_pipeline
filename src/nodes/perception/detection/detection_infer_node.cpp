@@ -1,0 +1,129 @@
+// src/nodes/perception/detection/detection_infer_node.cpp
+#include "3rd_party/log_mgr/log_mgr.h"
+#include "detection_infer_node.h"
+#include "nodes/registry/register_node.h"
+#include <cstring>
+#include <iostream>
+
+namespace lidar_core {
+namespace nodes {
+
+DetectionInferNode::DetectionInferNode() 
+    : IInferNode("DetectionInferNode")
+    , score_thresh_(0.1f)
+    , nms_thresh_(0.01f) {
+}
+
+DetectionInferNode::~DetectionInferNode() {
+    stop();
+}
+
+bool DetectionInferNode::loadModel(const std::string& model_path) {
+    model_path_ = model_path;
+    
+    // 创建引擎配置
+    pipeline::EngineConfig config;
+    config.model_path = model_path;
+    config.score_thresh = score_thresh_;
+    config.nms_thresh = nms_thresh_;
+    config.async_mode = false;
+
+    // 创建引擎
+    engine_ = std::make_shared<pipeline::PointPillarsEngine>(config);
+    if (!engine_->init()) {
+        LOG_ERROR_FMT("[DetectionInferNode] Failed to init engine");
+        return false;
+    }
+
+    LOG_INFO_FMT("[DetectionInferNode] Model loaded: {}", model_path);
+    return true;
+}
+
+void DetectionInferNode::setModelParams(const std::string& model_path, 
+                                        float score_thresh,
+                                        float nms_thresh) {
+    model_path_ = model_path;
+    score_thresh_ = score_thresh;
+    nms_thresh_ = nms_thresh;
+}
+
+std::string DetectionInferNode::getModelPath() const {
+    return model_path_;
+}
+
+bool DetectionInferNode::start() {
+    if (running_)
+        return true;
+
+    if (!engine_) {
+        LOG_ERROR_FMT("[DetectionInferNode] Engine not initialized");
+        return false;
+    }
+
+    running_ = true;
+    LOG_INFO_FMT("[DetectionInferNode] Started");
+    return true;
+}
+
+void DetectionInferNode::stop() {
+    if (!running_)
+        return;
+    running_ = false;
+    
+    if (engine_) {
+        engine_->shutdown();
+    }
+    LOG_INFO_FMT("[DetectionInferNode] Stopped");
+}
+
+void DetectionInferNode::pushData(std::shared_ptr<core::BasePacket> packet) {
+    auto cloud_packet = std::dynamic_pointer_cast<core::PointCloudPacket>(packet);
+    if (!cloud_packet) {
+        LOG_ERROR_FMT("[DetectionInferNode] Invalid packet type");
+        return;
+    }
+
+    // 转换点云数据
+    pipeline::PointCloud cloud;
+    cloud.frame_id = cloud_packet->frame_id;
+    cloud.timestamp_ns = cloud_packet->timestamp_ns;
+    cloud.points.resize(cloud_packet->points.size());
+    static_assert(sizeof(pipeline::PointXYZI) == sizeof(core::PointXYZI),
+                  "PointXYZI layout must match between namespaces");
+    std::memcpy(cloud.points.data(), cloud_packet->points.data(),
+                cloud_packet->points.size() * sizeof(core::PointXYZI));
+
+    // 执行推理
+    auto detections = engine_->detect(cloud);
+
+    // 创建检测结果包
+    auto det_packet = std::make_shared<core::DetectionPacket>();
+    det_packet->frame_id = cloud_packet->frame_id;
+    det_packet->timestamp_ns = cloud_packet->timestamp_ns;
+    det_packet->detections.reserve(detections.size());
+    det_packet->cloud_points = cloud_packet->points;  // 携带点云
+    
+    for (const auto& det : detections) {
+        core::Detection detection;
+        detection.x = det.x;
+        detection.y = det.y;
+        detection.z = det.z;
+        detection.w = det.w;
+        detection.l = det.l;
+        detection.h = det.h;
+        detection.rt = det.rt;
+        detection.class_id = det.class_id;
+        detection.score = det.score;
+        detection.frame_id = det.frame_id;
+        det_packet->detections.push_back(detection);
+    }
+
+    // 广播给下游节点
+    broadcast(det_packet);
+}
+
+// 注册节点
+REGISTER_NODE("detection_infer", DetectionInferNode)
+
+} // namespace nodes
+} // namespace lidar_core

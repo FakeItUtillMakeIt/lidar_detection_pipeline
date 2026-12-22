@@ -1,0 +1,2 @@
+add_executable(sscrs_benchmark benchmarks/benchmark_sscrs.cpp)
+target_link_libraries(sscrs_benchmark PRIVATE lidar_sscrs)

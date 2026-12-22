@@ -1,7 +1,7 @@
 // src/nodes/output/file_output_node.h
 #pragma once
 
-#include "lidar_core/nodes/i_output_node.h"
+#include "lidar_core/interfaces/i_output_node.h"
 #include "output.hpp"
 #include <memory>
 

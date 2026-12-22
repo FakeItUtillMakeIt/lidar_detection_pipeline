@@ -2,7 +2,7 @@
 #define __READER_HPP__
 
 #include <memory>
-#include "lidar_core/core/types.hpp"
+#include "lidar_core/messages/types.hpp"
 
 namespace pipeline {
 

@@ -1,7 +1,7 @@
 // src/nodes/source/cloud_fanout_node.h
 #pragma once
 
-#include "lidar_core/nodes/i_infer_node.h"
+#include "lidar_core/interfaces/i_infer_node.h"
 
 #include <string>
 

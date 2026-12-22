@@ -1,8 +1,8 @@
 // src/core/async_pipeline.cpp
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "lidar_core/core/async_pipeline.h"
-#include "lidar_core/nodes/i_source_node.h"
-#include "lidar_core/nodes/i_infer_node.h"
+#include "lidar_core/interfaces/i_source_node.h"
+#include "lidar_core/interfaces/i_infer_node.h"
 #include <iostream>
 
 namespace lidar_core {

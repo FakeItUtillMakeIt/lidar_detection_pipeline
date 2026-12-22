@@ -1,7 +1,7 @@
 // src/nodes/source/bin_source_node.h
 #pragma once
 
-#include "lidar_core/nodes/i_source_node.h"
+#include "lidar_core/interfaces/i_source_node.h"
 #include "reader.hpp"
 #include <memory>
 

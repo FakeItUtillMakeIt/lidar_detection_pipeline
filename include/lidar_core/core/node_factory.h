@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lidar_core/core/node.h"
+#include "node.h"
 #include <functional>
 #include <memory>
 #include <string>

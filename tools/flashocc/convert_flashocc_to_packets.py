@@ -66,11 +66,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scene", default="scene-0103")
     parser.add_argument("--flashocc-root", type=Path,
-                        default=Path("/home/sevnce/project/Occ/FlashOCC"))
+                        default=Path(__file__).resolve().parents[3] / "Occ/FlashOCC")
     parser.add_argument("--prepared-scene", type=Path,
-                        default=Path("/home/sevnce/dataset/nuscenes/prepared/scene-0103"))
+                        default=Path.home() / "dataset/nuscenes/prepared/scene-0103")
     parser.add_argument("--nuscenes-root", type=Path,
-                        default=Path("/home/sevnce/dataset/nuscenes"))
+                        default=Path.home() / "dataset/nuscenes")
     parser.add_argument("--version", default="v1.0-mini")
     parser.add_argument("--lidar-translation", nargs=3, default=None,
                         help="LIDAR_TOP translation in ego frame (x y z); "

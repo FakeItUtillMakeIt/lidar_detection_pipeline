@@ -86,5 +86,5 @@ Thumbs.db
 /kitti_*
 /[Tt]est_*
 
-# Local model weights (tracked model files are already in git; use LFS for large updates)
+# New local models stay private until explicitly staged with git add -f (Git LFS).
 /model

@@ -1,0 +1,67 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "full",
+      "displayName": "Complete pipeline with tests and benchmarks",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "BUILD_BENCHMARKS": "ON",
+        "WITH_DETECTION": "ON",
+        "WITH_OCCUPANCY": "ON",
+        "WITH_TRACK": "ON",
+        "WITH_ATTRIBUTE": "ON",
+        "WITH_PLANNER": "ON",
+        "WITH_CONTROL": "ON",
+        "WITH_OPENCV": "ON",
+        "WITH_VISUALIZATION": "ON",
+        "WITH_FREE_VIEW": "ON",
+        "WITH_DEPTH_TRT": "ON"
+      }
+    },
+    {
+      "name": "perception",
+      "inherits": "full",
+      "displayName": "Headless detection and occupancy",
+      "binaryDir": "${sourceDir}/build-perception",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "BUILD_BENCHMARKS": "OFF",
+        "WITH_PLANNER": "OFF",
+        "WITH_CONTROL": "OFF",
+        "WITH_OPENCV": "OFF",
+        "WITH_VISUALIZATION": "OFF",
+        "WITH_FREE_VIEW": "OFF",
+        "WITH_DEPTH_TRT": "OFF"
+      }
+    },
+    {
+      "name": "offline-view",
+      "inherits": "full",
+      "displayName": "Free view without TensorRT",
+      "binaryDir": "${sourceDir}/build-offline-view",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "BUILD_BENCHMARKS": "OFF",
+        "WITH_DETECTION": "OFF",
+        "WITH_OCCUPANCY": "OFF",
+        "WITH_TRACK": "OFF",
+        "WITH_ATTRIBUTE": "OFF",
+        "WITH_PLANNER": "OFF",
+        "WITH_CONTROL": "OFF",
+        "WITH_DEPTH_TRT": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "full", "configurePreset": "full"},
+    {"name": "perception", "configurePreset": "perception"},
+    {"name": "offline-view", "configurePreset": "offline-view"}
+  ],
+  "testPresets": [
+    {"name": "full", "configurePreset": "full", "output": {"outputOnFailure": true}}
+  ]
+}
