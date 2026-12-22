@@ -8,7 +8,7 @@
 
 ```bash
 cd build
-./lidar_app --config ../config/pipeline_gaussian_view.json --interactive
+./lidar_app --config ../config/visualization/pipeline_gaussian_view.json --interactive
 ```
 
 在有图形桌面的终端运行。交互窗口在独立线程读取最新快照。同步和异步模式在输入结束后均保留窗口，按 Esc 或关闭窗口退出。按空格固定当前快照，后台数据流继续更新，恢复时回到最新帧。默认保留最近 12 帧，已从历史队列移除的旧帧无法再回看。
@@ -38,9 +38,9 @@ cd build
 | `pipeline_gaussian_planning.json` | 在线深度、FlashOCC 回放、共享目标轨迹、逐帧 A* 规划与三维叠加 | `planning.mp4` |
 
 ```bash
-./lidar_app --config ../config/pipeline_gaussian_view.json
+./lidar_app --config ../config/visualization/pipeline_gaussian_view.json
 # 使用 README 中已转换的 out/flashocc_packets_native
-./lidar_app --config ../config/pipeline_free_view.json
+./lidar_app --config ../config/visualization/pipeline_free_view.json
 ```
 
 在时序占用管线中将 `view3d_renderer` 改为 `gaussian`，即可提取六邻域表面体素并渲染。体素大小仍为 0.4 m。原始点云的稀疏地图使用 0.05 m 网格。两种高斯模式都用各向同性核，先确定每个像素最近的深度，再按高斯权重混合同一表面附近的样本。没有逐场景训练或生成式图像修复，遮挡背面、远处和无观测区域可能出现空洞与散点。
@@ -57,9 +57,9 @@ python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
     --scene scene-0103 --out build/out/free_view/tracks.json
 python3 tools/nuscenes/build_depth_engine.py
 cd build
-./lidar_app --config ../config/pipeline_gaussian_online.json --async
+./lidar_app --config ../config/visualization/pipeline_gaussian_online.json --async
 # 桌面交互，关闭视频输出
-./lidar_app --config ../config/pipeline_gaussian_online.json --async --interactive
+./lidar_app --config ../config/visualization/pipeline_gaussian_online.json --async --interactive
 ```
 
 默认生成两个静态 Batch 6 的 FP16 引擎，输入 `images` 为 FP32 NCHW，输出 `depth` 为 FP32 NHW 相对视差。只构建一档可加 `--sizes 518` 或 `--sizes 294`。用 `gaussian_map.depth_engine` 切换，路径相对进程工作目录。
@@ -76,13 +76,13 @@ cd build
 
 ## 占用与规划路径叠加
 
-[规划配置](../config/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备高质量深度引擎和 `tracks.json`，再按 README 的 FlashOCC 原生网格步骤生成 `build/out/flashocc_packets_native/` 下的 `grid.json` 和 40 帧预测。FlashOCC 和 nuScenes 目标标注来自文件，六路深度估计、代价地图和 A* 规划在运行时计算。该示例未连接控制器。
+[规划配置](../../config/integrated/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备高质量深度引擎和 `tracks.json`，再按 README 的 FlashOCC 原生网格步骤生成 `build/out/flashocc_packets_native/` 下的 `grid.json` 和 40 帧预测。FlashOCC 和 nuScenes 目标标注来自文件，六路深度估计、代价地图和 A* 规划在运行时计算。该示例未连接控制器。
 
 ```bash
 cd build
-./lidar_app --config ../config/pipeline_gaussian_planning.json --async --interactive
+./lidar_app --config ../config/integrated/pipeline_gaussian_planning.json --async --interactive
 # 录制 out/free_view/planning.mp4
-./lidar_app --config ../config/pipeline_gaussian_planning.json --async
+./lidar_app --config ../config/integrated/pipeline_gaussian_planning.json --async
 ```
 
 | 图层 | 含义 |
@@ -104,9 +104,9 @@ cd build
 ```bash
 cmake --build build --target lidar_app test_free_view -j4
 cd build
-./lidar_app --config ../config/pipeline_gaussian_realtime.json --interactive
+./lidar_app --config ../config/visualization/pipeline_gaussian_realtime.json --interactive
 # 无窗口录制，输出 out/free_view/realtime.mp4
-./lidar_app --config ../config/pipeline_gaussian_realtime.json
+./lidar_app --config ../config/visualization/pipeline_gaussian_realtime.json
 ```
 
 | 节点参数 | 实时示例 | 行为 |
@@ -143,7 +143,7 @@ python3 tools/nuscenes/free_view_depth.py ~/dataset/nuscenes/prepared/scene-0103
     --out build/out/free_view/depth --surface-dir build/out/free_view/quality \
     --size 518 --stride 10 --device cuda
 cd build
-./lidar_app --config ../config/pipeline_gaussian_replay.json
+./lidar_app --config ../config/visualization/pipeline_gaussian_replay.json
 ```
 
 无 GPU 时将 `--device cuda` 换成 `--device cpu`。仅需旧版补点时可省略 `--surface-dir`。该目录对应 `gaussian_map` 的 `surface_dir`，每个六位帧号对应一张 16 位单通道 PNG，按清单中的相机顺序纵向拼接各路相机的 Z 深度（厘米），0 表示无效。scene-0103 的六路输入对应 400 × 1350。请勿混用不同场景或相机顺序的缓存。
@@ -169,15 +169,15 @@ cd build
 cmake --build build --target lidar_app test_free_view -j4
 ctest --test-dir build -R '^free_view$' --output-on-failure
 # 依赖 scene-0103 和 FlashOCC 原生占用包，输出写入临时目录
-bash tests/verify_free_view.sh
+bash tests/acceptance/verify_free_view.sh
 # 以下两项需要 CUDA。首项需要深度缓存和轨迹，第二项仅需已准备的场景。
-bash tests/verify_free_view_realtime.sh
-bash tests/verify_free_view_realtime.sh --raw
+bash tests/acceptance/verify_free_view_realtime.sh
+bash tests/acceptance/verify_free_view_realtime.sh --raw
 # 在线验收要求 40 帧各有六路有效拟合及补点，检查帧序、视频帧数和实测频率
-bash tests/verify_free_view_realtime.sh --online 518
-bash tests/verify_free_view_realtime.sh --online 294
+bash tests/acceptance/verify_free_view_realtime.sh --online 518
+bash tests/acceptance/verify_free_view_realtime.sh --online 294
 # 逐帧比对原生 OCC、A* 输出与显示节点接收的路径点数，包含无解帧
-bash tests/verify_free_view_realtime.sh --planning
+bash tests/acceptance/verify_free_view_realtime.sh --planning
 ```
 
 无 CUDA 设备时，CPU 与 GPU 的对照用例会跳过。控制器单测可在无显示器环境运行。窗口显示仍需在支持 OpenCV HighGUI 的桌面上确认。

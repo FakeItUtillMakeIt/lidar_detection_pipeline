@@ -146,14 +146,14 @@ Ego =====>     ╭───╮
 
 ```bash
 cd build
-./lidar_app --config ../config/pipeline.json
+./lidar_app --config ../config/integrated/pipeline.json
 ```
 
 ### 6.2 运行 A* 算法
 
 ```bash
 cd build
-./lidar_app --config ../config/pipeline_astar.json
+./lidar_app --config ../config/planning/pipeline_astar.json
 ```
 
 ### 6.3 输出目录
@@ -190,13 +190,11 @@ build/out/
 ## 8. 文件结构
 
 ```
-src/nodes/planner/
-├── potential_field_planner.h    # 势场法头文件
-├── potential_field_planner.cpp  # 势场法实现
-├── astar_planner.h              # A*头文件
-└── astar_planner.cpp            # A*实现
+src/nodes/planning/
+├── potential_field/potential_field_planner.{h,cpp}
+└── astar/astar_planner.{h,cpp}
 
 config/
-├── pipeline.json                # 势场法配置
-└── pipeline_astar.json          # A*配置
+├── integrated/pipeline.json
+└── planning/pipeline_astar.json
 ```
