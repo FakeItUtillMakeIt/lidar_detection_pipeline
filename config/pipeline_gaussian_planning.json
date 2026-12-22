@@ -1,0 +1,183 @@
+{
+  "pipeline": {
+    "id": "nuscenes_planning"
+  },
+  "nodes": [
+    {
+      "id": "source",
+      "type": "bin_source",
+      "params": {
+        "input_path": "../../../dataset/nuscenes/prepared/scene-0103/pointcloud",
+        "input_type": "bin"
+      }
+    },
+    {
+      "id": "infer",
+      "type": "cloud_fanout",
+      "params": {}
+    },
+    {
+      "id": "occ_infer",
+      "type": "occupancy_file_infer",
+      "params": {
+        "input_dir": "./out/flashocc_packets_native"
+      }
+    },
+    {
+      "id": "costmap",
+      "type": "occupancy_costmap",
+      "params": {
+        "resolution": 0.4,
+        "inflation_radius": 0.8,
+        "influence_dist": 2.0,
+        "min_obstacle_z": -1.8,
+        "max_obstacle_z": 1.0
+      }
+    },
+    {
+      "id": "tracks",
+      "type": "track_replay",
+      "params": {
+        "tracks_file": "./out/free_view/tracks.json"
+      }
+    },
+    {
+      "id": "planner",
+      "type": "astar_planner",
+      "params": {
+        "use_relative_frame": true,
+        "costmap_only": false,
+        "goal_x": 24.0,
+        "goal_y": 0.0,
+        "enable_boundary": true,
+        "boundary_left": 4.5,
+        "boundary_right": -4.5,
+        "enable_control": false,
+        "costmap_cost_weight": 2.0,
+        "obstacle_inflation": 0.5
+      }
+    },
+    {
+      "id": "pose_estimator",
+      "type": "pose_estimator",
+      "params": {
+        "pose_source": "external",
+        "pose_file": "../../../dataset/nuscenes/prepared/scene-0103/poses.csv",
+        "pose_format": "csv",
+        "odom_voxel_size": 0.4,
+        "odom_max_correspondence": 1.0,
+        "odom_max_iterations": 12,
+        "odom_min_points": 50,
+        "odom_max_translation": 2.0,
+        "odom_max_rotation_deg": 20.0,
+        "odom_max_range": 50.0,
+        "odom_max_points": 2000,
+        "pose_reset_translation": 1.0,
+        "pose_reset_rotation_deg": 10.0
+      }
+    },
+    {
+      "id": "map",
+      "type": "gaussian_map",
+      "params": {
+        "camera_manifest": "../../../dataset/nuscenes/prepared/scene-0103/cameras.json",
+        "voxel_m": 0.05,
+        "radius_m": 0.085,
+        "range_m": 60,
+        "history_frames": 12,
+        "max_points": 800000,
+        "use_tracks": true,
+        "object_frames": 3,
+        "depth_engine": "./out/free_view/engines/depth_v2_small_518.plan",
+        "textured_surfaces": true,
+        "sensor_height_m": 1.84,
+        "map_hz": 10,
+        "track_length_x": true
+      }
+    },
+    {
+      "id": "map_vis",
+      "type": "free_view_visualizer",
+      "params": {
+        "view3d_mode": "follow",
+        "view3d_target": [
+          1.5,
+          0,
+          -0.18
+        ],
+        "view3d_distance": 9.6,
+        "view3d_elevation": 15,
+        "view3d_azimuth": 180,
+        "view3d_orbit_dps": 36,
+        "view3d_interactive": false,
+        "view3d_history": 6,
+        "render3d_width": 960,
+        "render3d_height": 540,
+        "video_fps": 30,
+        "video_path_3d": "./out/free_view/planning.mp4",
+        "view3d_renderer": "gaussian",
+        "view3d_device": "auto",
+        "view3d_fov": 48,
+        "view3d_supersample": 1,
+        "view3d_ego_vehicle": true,
+        "view3d_render_hz": 30,
+        "view3d_delay_ms": 250,
+        "view3d_perception": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "source",
+      "to": "infer"
+    },
+    {
+      "from": "infer",
+      "to": "occ_infer"
+    },
+    {
+      "from": "occ_infer",
+      "to": "costmap"
+    },
+    {
+      "from": "costmap",
+      "to": "planner"
+    },
+    {
+      "from": "occ_infer",
+      "to": "map_vis"
+    },
+    {
+      "from": "infer",
+      "to": "tracks"
+    },
+    {
+      "from": "tracks",
+      "to": "planner"
+    },
+    {
+      "from": "planner",
+      "to": "map_vis"
+    },
+    {
+      "from": "tracks",
+      "to": "map"
+    },
+    {
+      "from": "infer",
+      "to": "pose_estimator"
+    },
+    {
+      "from": "pose_estimator",
+      "to": "map"
+    },
+    {
+      "from": "infer",
+      "to": "map"
+    },
+    {
+      "from": "map",
+      "to": "map_vis"
+    }
+  ]
+}

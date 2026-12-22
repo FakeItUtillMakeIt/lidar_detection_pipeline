@@ -15,6 +15,7 @@ public:
     bool open() override;
     bool read(PointCloud& cloud) override;
     bool isOpen() const override;
+    bool atEnd() const { return is_open_ && current_index_>=file_list_.size(); }
     void close() override;
     ReaderType type() const override { return ReaderType::BIN_FILE; }
 

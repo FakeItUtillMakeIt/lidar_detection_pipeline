@@ -34,6 +34,7 @@ public:
     
     // 获取管道状态
     bool isRunning() const;
+    bool keepOpen() const;
 
 private:
     mutable std::mutex mutex_;

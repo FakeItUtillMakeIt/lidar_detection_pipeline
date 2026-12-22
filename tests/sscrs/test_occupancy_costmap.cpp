@@ -68,6 +68,37 @@ float cell2D(const CostmapPacket& packet, int x, int y) {
 
 }  // namespace
 
+TEST(OccupancyCostmapTest, PreservesNativeGridOriginAndStrides) {
+    auto grid=std::make_shared<OccupancyPacket>();
+    grid->width=10; grid->height=8; grid->depth=6;
+    grid->origin_x=-2.1f; grid->origin_y=-1.6f; grid->origin_z=-2.8f;
+    grid->voxel_size=.4f;
+    grid->classes.assign(grid->cellCount(),0);
+    grid->classes[grid->cellIndex(6,3,4)]=1;
+    grid->classes[grid->cellIndex(1,2,0)]=1; // below the projection band
+    auto node=std::make_shared<OccupancyCostmapNode>();
+    CostmapConfig config;
+    config.resolution=.4f;
+    node->setCostmapConfig(config);
+    auto sink=std::make_shared<CaptureNode>();
+    node->addDownstream(sink);
+    ASSERT_TRUE(node->start());
+    node->pushData(grid);
+    ASSERT_EQ(sink->packets.size(),1u);
+    auto result=std::dynamic_pointer_cast<CostmapPacket>(sink->packets.front());
+    ASSERT_TRUE(result && result->hasCostmap3D());
+    EXPECT_EQ(result->width,10);
+    EXPECT_EQ(result->height,8);
+    EXPECT_FLOAT_EQ(result->origin_x,-2.1f);
+    EXPECT_FLOAT_EQ(result->origin_z_3d,-2.8f);
+    EXPECT_FLOAT_EQ(result->cost3DAt(6,3,4),1.f);
+    EXPECT_FLOAT_EQ(result->cost2DAt(.5f,-.2f),1.f);
+    EXPECT_FLOAT_EQ(cell2D(*result,1,2),0.f);
+    grid->voxel_size=0;
+    node->pushData(grid);
+    EXPECT_EQ(sink->packets.size(),1u);
+}
+
 TEST(OccupancyCostmapTest, Builds2DAnd3DCostmap) {
     auto occupancy = makeOccupancy();
     occupancy->frame_id = 7;

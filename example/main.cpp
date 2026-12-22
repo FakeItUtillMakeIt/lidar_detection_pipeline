@@ -25,6 +25,7 @@ static void printHelp() {
     LOG_INFO_FMT("[Main] Usage: lidar_app [options]");
     LOG_INFO_FMT("[Main] Options:");
     LOG_INFO_FMT("[Main]   --config <path>    JSON config file path");
+    LOG_INFO_FMT("[Main]   --interactive       Open free-view window instead of writing 3D files");
     LOG_INFO_FMT("[Main]   --async            Enable async pipeline (reader/infer in parallel)");
     LOG_INFO_FMT("[Main]   --queue <size>     Async queue size (default: 3)");
     LOG_INFO_FMT("[Main]   --help             Show this help");
@@ -61,7 +62,7 @@ static int runSync(const nlohmann::json& config) {
     auto bin_source = std::dynamic_pointer_cast<lidar_core::nodes::BinSourceNode>(source_node);
 
     uint64_t frame_count = 0;
-    auto total_start = std::chrono::high_resolution_clock::now();
+    auto total_start = std::chrono::steady_clock::now();
 
     // idle timeout: 连续 ~5 秒无数据则退出
     const int kIdleLimit = 5000;
@@ -70,7 +71,9 @@ static int runSync(const nlohmann::json& config) {
     while (g_running && pipeline->isRunning()) {
         auto cloud_packet = std::make_shared<lidar_core::core::PointCloudPacket>();
         if (bin_source && !bin_source->readNext(cloud_packet)) {
-            if (++idle_count >= kIdleLimit) {
+            if (bin_source->atEnd() && !pipeline->keepOpen()) break;
+            if (idle_count < kIdleLimit) ++idle_count;
+            if (idle_count >= kIdleLimit && !pipeline->keepOpen()) {
                 LOG_INFO_FMT("[Main] No data for {} consecutive polls, exiting", idle_count);
                 break;
             }
@@ -82,7 +85,7 @@ static int runSync(const nlohmann::json& config) {
         frame_count++;
     }
 
-    auto total_end = std::chrono::high_resolution_clock::now();
+    auto total_end = std::chrono::steady_clock::now();
     double total_sec = std::chrono::duration<double>(total_end - total_start).count();
 
     LOG_INFO_FMT("[Main] Done. Processed {} frames in {}s", frame_count, total_sec);
@@ -167,12 +170,15 @@ int main(int argc, char** argv) {
         }
     }
     bool async_mode = false;
+    bool interactive = false;
     size_t queue_size = 3;
 
     // Parse args
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
+        } else if (strcmp(argv[i], "--interactive") == 0) {
+            interactive = true;
         } else if (strcmp(argv[i], "--async") == 0) {
             async_mode = true;
         } else if (strcmp(argv[i], "--queue") == 0 && i + 1 < argc) {
@@ -193,6 +199,21 @@ int main(int argc, char** argv) {
     nlohmann::json config;
     try {
         config_file >> config;
+        if (interactive) {
+            bool found = false;
+            for (auto& node : config.at("nodes")) {
+                if (node.value("type", "") != "free_view_visualizer") continue;
+                auto& params = node["params"];
+                params["view3d_interactive"] = true;
+                params["video_path_3d"] = "";
+                params["output_dir_3d"] = "";
+                found = true;
+            }
+            if (!found) {
+                LOG_ERROR_FMT("[Main] --interactive requires free_view_visualizer");
+                return 1;
+            }
+        }
     } catch (const std::exception& e) {
         LOG_ERROR_FMT("[Main] Invalid JSON config: {}", e.what());
         return 1;

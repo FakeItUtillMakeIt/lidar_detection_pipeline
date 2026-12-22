@@ -20,6 +20,10 @@ public:
 
     bool loadManifest();
     bool loadFrame(uint64_t frame_id, std::vector<core::CameraColorObservation>& out);
+    // The caller can keep a frame alive while decoding the next one.
+    using ImageBuffers = std::vector<std::vector<uint8_t>>;
+    bool loadFrame(uint64_t frame_id, std::vector<core::CameraColorObservation>& out,
+                   ImageBuffers& buffers) const;
     bool loaded() const { return loaded_; }
     size_t frameCount() const { return frames_.size(); }
     size_t cameraCount() const { return max_cameras_; }
@@ -38,7 +42,7 @@ private:
     bool loaded_ = false;
     std::unordered_map<uint64_t, FrameSpec> frames_;
     size_t max_cameras_ = 0;
-    std::vector<std::vector<uint8_t>> image_buffers_;
+    ImageBuffers image_buffers_;
 };
 
 }  // namespace nodes

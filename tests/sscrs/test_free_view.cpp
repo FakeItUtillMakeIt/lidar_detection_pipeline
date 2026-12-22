@@ -1,0 +1,444 @@
+#include <gtest/gtest.h>
+#include <opencv2/imgproc.hpp>
+#include "nodes/mapping/camera_surface.h"
+#include "nodes/mapping/depth_alignment.h"
+#include "nodes/output/free_view/controls.h"
+#include "nodes/output/free_view/scene.h"
+#include "nodes/output/free_view/timeline.h"
+#include "nodes/output/free_view/raster.h"
+#include "nodes/mapping/gaussian_map.h"
+#include "nodes/registry/node_factory.h"
+
+namespace lidar_core::nodes::view {
+namespace {
+
+TEST(FreeView, CameraOrbitAndWorldAnchor) {
+    Camera cam({{"view3d_mode","orbit"},{"view3d_distance",10},{"view3d_elevation",0},
+                {"view3d_orbit_dps",90}});
+    core::TemporalOccupancyPacket pose;
+    pose.ego_x=7; pose.ego_y=2; pose.ego_yaw=CV_PI/2;
+    auto v=cam.world(pose);
+    EXPECT_NEAR(v.view_pos[0],7,1e-5);
+    EXPECT_NEAR(v.view_pos[1],-8,1e-5);
+    cam.advance(1);
+    EXPECT_NEAR(cam.world(pose).view_pos[0],17,1e-5);
+    cam.follow=false;
+    EXPECT_NEAR(cam.world(pose).view_target[0],0,1e-5);
+    cam.key('t');
+    EXPECT_GT(cam.world(pose).view_pos[2],8);
+    cam.key('f');
+    EXPECT_TRUE(cam.follow);
+    EXPECT_FALSE(cam.rotating);
+}
+
+TEST(FreeView, MousePanRotateZoomAndKeyMotion) {
+    Controls c{Camera(nlohmann::json::object())};
+    Controls::mouse(cv::EVENT_LBUTTONDOWN,10,10,0,&c);
+    Controls::mouse(cv::EVENT_MOUSEMOVE,50,40,cv::EVENT_FLAG_LBUTTON,&c);
+    EXPECT_NEAR(c.camera.azimuth,168,1e-4);
+    EXPECT_NEAR(c.camera.elevation,44,1e-4);
+    Controls::mouse(cv::EVENT_MOUSEMOVE,70,42,cv::EVENT_FLAG_RBUTTON,&c);
+    EXPECT_NE(c.camera.target[0],0);
+    Controls::mouse(cv::EVENT_MOUSEWHEEL,0,0,120<<16,&c);
+    EXPECT_LT(c.camera.distance,16);
+    c.camera.zoom(1000);
+    EXPECT_FLOAT_EQ(c.camera.distance,1);
+    c.camera.zoom(-1000);
+    EXPECT_FLOAT_EQ(c.camera.distance,500);
+    const auto old=c.camera.target;
+    for (char k:std::string("wasdqe")) c.camera.key(k);
+    EXPECT_LT(cv::norm(c.camera.target-old),1e-4);
+}
+
+TEST(FreeView, RejectInvalidConfig) {
+    EXPECT_THROW(Camera(nlohmann::json{{"view3d_mode","invalid"}}),std::invalid_argument);
+    EXPECT_THROW(Camera(nlohmann::json{{"view3d_target",{1,2}}}),std::invalid_argument);
+    EXPECT_THROW(Camera(nlohmann::json{{"render3d_width",-1}}),std::invalid_argument);
+    EXPECT_THROW(core::NodeFactory::instance().create("free_view_visualizer",
+                 {{"video_path_3d","test.mp4"},{"video_fps",0}}),std::invalid_argument);
+    MapOptions bad; bad.voxel=0;
+    EXPECT_THROW((void)GaussianMap(bad),std::invalid_argument);
+}
+
+TEST(FreeView, SurfaceExtractionAndPalette) {
+    core::TemporalOccupancySnapshot s;
+    s.width=s.height=s.depth=3;
+    s.classes.assign(27,1);
+    auto pts=surfacePoints(s);
+    ASSERT_EQ(pts->size(),26u);
+    EXPECT_EQ(pts->front().r,temporalMapSemanticColors()[1][2]);
+    s.rgb.assign(81,42); s.color_valid.assign(27,1);
+    EXPECT_EQ(surfacePoints(s)->front().g,42);
+    s.classes.pop_back();
+    EXPECT_TRUE(surfacePoints(s)->empty());
+}
+
+TEST(FreeView, ProjectionOcclusionAndColor) {
+    core::CameraColorObservation camera;
+    const uint8_t rgb[]={255,42,77,0,1,2};
+    camera.width=2; camera.height=1; camera.rgb=rgb;
+    camera.projection={1,0,0,0, 0,1,0,0, 0,0,1,0};
+    std::vector<core::PointXYZI> cloud{{0,0,3,1},{0,0,2,1},{0,0,-1,1},{2,0,2,1}};
+    auto pts=colorCloud(cloud,{camera},.1f);
+    ASSERT_EQ(pts.size(),2u);
+    EXPECT_EQ(pts[0].r,255);
+    EXPECT_EQ(pts[0].z,2);
+    EXPECT_EQ(pts[1].b,2);
+}
+
+TEST(FreeView, StaticPoseVoxelExpiryAndReset) {
+    MapOptions cfg; cfg.history=2;
+    GaussianMap map(cfg);
+    core::EgoPosePacket p; p.valid=true; p.transform[3]=5;
+    auto pts=map.update({{1.01f,0,0,.1f,1,2,3},{1.02f,0,0,.1f,10,20,30}},p,{});
+    ASSERT_EQ(pts.size(),1u);
+    EXPECT_NEAR(pts.front().x,6.02,1e-4);
+    EXPECT_EQ(pts.front().r,10);
+    p.frame_id=1;
+    EXPECT_EQ(map.update({},p,{}).size(),1u);
+    p.frame_id=2;
+    EXPECT_TRUE(map.update({},p,{}).empty());
+    map.update(pts,p,{});
+    p.reset_map=true;
+    EXPECT_TRUE(map.update({},p,{}).empty());
+}
+
+TEST(FreeView, ObjectMemoryMovesWithBoxAndDisappearsOnLoss) {
+    GaussianMap map({});
+    core::EgoPosePacket p; p.valid=true;
+    core::Detection box; box.track_id=4; box.w=4; box.h=box.l=2;
+    map.update({{1,0,0,.1f,1,2,3}},p,{box});
+    box.x=10; box.rt=CV_PI/2; p.frame_id++;
+    auto points=map.update({},p,{box});
+    ASSERT_EQ(points.size(),1u);
+    EXPECT_NEAR(points[0].x,10,1e-5);
+    EXPECT_NEAR(points[0].y,1,1e-5);
+    p.frame_id++;
+    EXPECT_TRUE(map.update({},p,{}).empty());
+    p.frame_id++;
+    EXPECT_TRUE(map.update({},p,{box}).empty());
+}
+
+Scene example() {
+    Scene scene;
+    scene.points=std::make_shared<Points>(Points{{3,0,0,.5f,0,0,255},{0,0,0,.5f,255,0,0}});
+    return scene;
+}
+
+Camera exampleCamera() {
+    return Camera({{"render3d_width",101},{"render3d_height",101},{"view3d_target",{0,0,0}},
+                   {"view3d_elevation",0},{"view3d_distance",5}});
+}
+
+TEST(FreeView, GaussianDepthAndColor) {
+    const auto scene=example();
+    auto camera=exampleCamera();
+    EXPECT_EQ(scene.render(camera,false).at<cv::Vec3b>(50,50),cv::Vec3b(0,0,255));
+    camera.azimuth=0;
+    EXPECT_EQ(scene.render(camera,false).at<cv::Vec3b>(50,50),cv::Vec3b(255,0,0));
+}
+
+core::CameraColorObservation pinhole(const cv::Mat3b& rgb) {
+    core::CameraColorObservation cam;
+    cam.width=rgb.cols; cam.height=rgb.rows; cam.rgb=rgb.data;
+    cam.projection={16,-16,0,0, 16,0,-16,0, 1,0,0,0};
+    return cam;
+}
+
+TEST(FreeView, OnlineDepthAlignsMetricZAndKeepsCameraOrder) {
+    cv::Mat3b rgb(120,160,cv::Vec3b(232,65,19));
+    auto camera=pinhole(rgb);
+    camera.projection={100,0,0,0, 0,100,0,0, 0,0,1,0};
+    cv::Mat1f disparity(rgb.size());
+    for (int y=0;y<rgb.rows;++y)
+        for (int x=0;x<rgb.cols;++x) disparity(y,x)=1.f+.01f*x;
+    std::vector<core::PointXYZI> cloud;
+    for (int v=5;v<120;v+=20) for (int u=5;u<160;u+=10) {
+        const float z=1.f/(.1f+.00025f*u);
+        cloud.push_back({u*z/100,v*z/100,z,1});
+        cloud.push_back({u*z/50,v*z/50,2*z,1}); // occluded return
+    }
+    cv::Mat1f predictions;
+    cv::vconcat(cv::Mat1f(rgb.size(),1.f),disparity,predictions);
+    const auto result=alignDepth({camera,camera},cloud,predictions,.08f,1.84f);
+    EXPECT_EQ(result.fitted,1);
+    ASSERT_EQ(result.surface_cm.size(),cv::Size(40,60));
+    EXPECT_EQ(cv::countNonZero(result.surface_cm.rowRange(0,30)),0);
+    EXPECT_NEAR(result.surface_cm(45,20),100/(.1+.00025*82),4);
+    ASSERT_FALSE(result.supplement.empty());
+    for (const auto& p:result.supplement) {
+        EXPECT_NEAR(1/p.z,.1f+.00025f*100*p.x/p.z,.001f);
+        EXPECT_EQ(p.r,232);
+        EXPECT_EQ(p.b,19);
+        EXPECT_FLOAT_EQ(p.radius,.08f);
+    }
+    disparity(0,0)=std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(alignDepth({camera},cloud,disparity,.08f,1.84f).fitted,0);
+    EXPECT_TRUE(alignDepth({camera},{},predictions,.08f,1.84f).supplement.empty());
+}
+
+TEST(FreeView, RejectsMixedDepthSources) {
+    for (const char* key:{"depth_dir","surface_dir"})
+        EXPECT_THROW(core::NodeFactory::instance().create("gaussian_map",
+                     {{"depth_engine","model.plan"},{key,"cached"}}),std::invalid_argument);
+}
+
+TEST(FreeView, SurfaceUnprojectionAndFallback) {
+    cv::Mat3b rgb(32,32,cv::Vec3b(224,57,5));
+    const auto cam=pinhole(rgb);
+    core::EgoPosePacket pose;
+    pose.transform[3]=7;
+    auto surfaces=buildSurfaces({cam},{},pose.transform,cv::Mat1w(8,8,ushort(500)),1.84f);
+    ASSERT_EQ(surfaces.grids.size(),1u);
+    const auto& sample=surfaces.grids[0][2*8+3];
+    EXPECT_NEAR(sample.world[0],12,1.e-5);
+    EXPECT_NEAR(sample.world[1],.78125,1.e-5);
+    EXPECT_NEAR(sample.world[2],2.03125,1.e-5);
+    EXPECT_EQ(sample.bgr,cv::Vec3b(5,57,224));
+    auto fallback=buildSurfaces({cam},{},pose.transform,cv::Mat1b(8,8,uchar(8)),1.84f);
+    ASSERT_EQ(fallback.grids.size(),1u);
+    EXPECT_NEAR(fallback.grids[0].back().world[2],-1.84,1.e-4);
+    auto bad=cam;
+    bad.projection={};
+    EXPECT_TRUE(buildSurfaces({bad},{},pose.transform,{},1.84f).grids.empty());
+}
+
+TEST(FreeView, RoadHistoryReprojectsAndExpires) {
+    cv::Mat3b rgb(32,32,cv::Vec3b(20,80,160));
+    const auto cam=pinhole(rgb);
+    core::EgoPosePacket pose;
+    RoadMemory road;
+    auto grid=buildSurfaces({cam},{},pose.transform,{},1.84f);
+    road.update(grid,pose.transform,{cam},0,2);
+    cv::Mat1b valid;
+    cv::extractChannel(grid.road,valid,3);
+    ASSERT_GT(cv::countNonZero(valid),0);
+    const auto first=cv::moments(valid);
+    for (auto& p:grid.grids[0]) p.camera_z=0;
+    pose.transform[3]=.6f;
+    road.update(grid,pose.transform,{cam},1,2);
+    cv::extractChannel(grid.road,valid,3);
+    auto moved=cv::moments(valid);
+    ASSERT_GT(moved.m00,0);
+    EXPECT_NEAR(first.m10/first.m00-moved.m10/moved.m00,20,1);
+    road.update(grid,pose.transform,{cam},2,2);
+    cv::extractChannel(grid.road,valid,3);
+    EXPECT_EQ(cv::countNonZero(valid),0);
+}
+
+TEST(FreeView, TexturedVisibilityAndSupersampling) {
+    auto cam=exampleCamera();
+    cam.supersample=2;
+    auto scene=example();
+    auto surfaces=std::make_shared<CameraSurfaces>();
+    surfaces->width=surfaces->height=2;
+    surfaces->grids.push_back({{{-1,2,2},4,{12,165,91}},{{-1,-2,2},4,{12,165,91}},
+                               {{-1,2,-2},4,{12,165,91}},{{-1,-2,-2},4,{12,165,91}}});
+    scene.surfaces=surfaces;
+    const auto image=scene.render(cam,false);
+    EXPECT_EQ(image.size(),cv::Size(101,101));
+    EXPECT_EQ(image.at<cv::Vec3b>(50,50),cv::Vec3b(12,165,91));
+    // A single isolated return should be suppressed, a foreground surface
+    // with consistent neighbours should occlude the distant texture.
+    for (auto& p:surfaces->grids[0]) p.world[0]=6;
+    EXPECT_EQ(scene.render(cam,false).at<cv::Vec3b>(50,50),cv::Vec3b(12,165,91));
+    auto wall=std::make_shared<Points>();
+    for (int i=-8;i<=8;++i) for (int j=-8;j<=8;++j)
+        wall->push_back({0,.025f*i,.025f*j,.04f,255,0,0});
+    scene.points=wall;
+    EXPECT_EQ(scene.render(cam,false).at<cv::Vec3b>(50,50),cv::Vec3b(0,0,255));
+    EXPECT_THROW(Camera(nlohmann::json{{"view3d_supersample",3}}),std::invalid_argument);
+}
+
+TEST(FreeView, TimelineInterpolatesShortestYawAndKeepsWorldGeometry) {
+    using namespace std::chrono_literals;
+    auto a=std::make_shared<Scene>(example());
+    auto b=std::make_shared<Scene>(example());
+    a->sample_time=RenderClock::now();
+    b->sample_time=a->sample_time+100ms;
+    b->pose.frame_id=1;
+    a->pose.ego_yaw=179*CV_PI/180;
+    b->pose.ego_yaw=-179*CV_PI/180;
+    b->pose.ego_x=3;
+    b->pose.ego_y=6;
+    b->pose.ego_z=-3;
+    History frames{a,b};
+    bool between=false;
+    auto first=sampleScene(frames,a->sample_time+33333334ns,between);
+    EXPECT_TRUE(between);
+    EXPECT_EQ(first.points,a->points);
+    EXPECT_NEAR(first.pose.ego_x,1,1.e-4);
+    EXPECT_NEAR(first.pose.ego_y,2,1.e-4);
+    EXPECT_NEAR(first.pose.ego_z,-1,1.e-4);
+    EXPECT_NEAR(first.pose.ego_yaw,179.66667*CV_PI/180,1.e-5);
+    auto second=sampleScene(frames,a->sample_time+66666668ns,between);
+    EXPECT_EQ(second.points,b->points);
+    EXPECT_NEAR(second.pose.ego_x,2,1.e-4);
+    EXPECT_FLOAT_EQ(a->pose.ego_x,0);
+    EXPECT_FLOAT_EQ(sampleScene(frames,b->sample_time+100ms,between).pose.ego_x,3);
+    EXPECT_FALSE(between);
+    EXPECT_EQ(sampleScene(frames,a->sample_time-1ms,between).points,a->points);
+    b->reset_map=true;
+    EXPECT_FLOAT_EQ(sampleScene(frames,a->sample_time+80ms,between).pose.ego_x,0);
+    EXPECT_FALSE(between);
+    b->reset_map=false;
+    b->pose.frame_id=3;
+    EXPECT_FLOAT_EQ(sampleScene(frames,a->sample_time+80ms,between).pose.ego_x,0);
+    EXPECT_FALSE(between);
+}
+
+TEST(FreeView, CompactGridKeepsUpdatesAtCapacityAndReusesExpiredCells) {
+    MapOptions opt;
+    opt.max_points=3000;
+    opt.history=2;
+    opt.range=250;
+    GaussianMap map(opt);
+    core::EgoPosePacket pose;
+    pose.valid=true;
+    Points input;
+    for (int i=0;i<=3000;++i) input.push_back({.061f*i,0,0,.1f,1,2,3});
+    ASSERT_EQ(map.update(input,pose,{}).size(),3000u);
+    pose.frame_id=1;
+    Points refreshed;
+    for (int i=1;i<3000;i+=2) {
+        auto p=input[i]; p.r=200;
+        refreshed.push_back(p);
+    }
+    map.update(refreshed,pose,{});
+    pose.frame_id=2;
+    const auto now=map.update({input.back()},pose,{});
+    ASSERT_EQ(now.size(),1501u);
+    EXPECT_EQ(std::count_if(now.begin(),now.end(),[](const auto& p){return p.r==200;}),1500);
+    pose.frame_id=3;
+    ASSERT_EQ(map.update({input.back()},pose,{}).size(),1u);
+}
+
+TEST(FreeView, PlanAndOccupancyMatchMapFrameAndTransform) {
+    PerceptionHistory history;
+    auto plan=std::make_shared<core::PlanningPacket>();
+    plan->frame_id=4;
+    plan->is_feasible=true;
+    plan->trajectory.resize(2);
+    plan->trajectory.back().x=6;
+    auto occ=std::make_shared<core::OccupancyPacket>();
+    occ->frame_id=4;
+    occ->width=2; occ->height=3; occ->depth=2;
+    occ->origin_z=-2; occ->voxel_size=.4f;
+    occ->classes.resize(occ->cellCount());
+    occ->classes[occ->cellIndex(0,0,0)]=9;
+    occ->classes[occ->cellIndex(0,1,0)]=9;
+    occ->classes[occ->cellIndex(0,1,1)]=1;
+    occ->classes[occ->cellIndex(1,1,1)]=11;
+    ASSERT_TRUE(history.push(plan));
+    ASSERT_TRUE(history.push(occ));
+    GaussianPacket frame;
+    frame.frame_id=3;
+    EXPECT_EQ(history.sample(frame)->state,PlanState::Missing);
+    frame.frame_id=4;
+    frame.world_from_lidar={0,-1,0,4, 1,0,0,5, 0,0,1,2, 0,0,0,1};
+    const auto overlay=history.sample(frame);
+    EXPECT_EQ(overlay->state,PlanState::Ready);
+    ASSERT_EQ(overlay->path.size(),2u);
+    EXPECT_FLOAT_EQ(overlay->path.back()[0],4.f);
+    EXPECT_FLOAT_EQ(overlay->path.back()[1],11.f);
+    EXPECT_NEAR(overlay->path.back()[2],.21f,.001f);
+    EXPECT_FLOAT_EQ(overlay->length,6.f);
+    ASSERT_EQ(overlay->labels.size(),cv::Size(3,2));
+    EXPECT_EQ(overlay->labels(0,0),Perception::Road);
+    EXPECT_EQ(overlay->labels(0,1),Perception::Obstacle);
+    EXPECT_EQ(overlay->labels(1,1),Perception::Other);
+    EXPECT_EQ(overlay->labels(1,2),Perception::Unknown);
+    frame.frame_id=plan->frame_id=5;
+    plan->is_feasible=false;
+    history.push(plan);
+    const auto blocked=history.sample(frame);
+    EXPECT_EQ(blocked->state,PlanState::Infeasible);
+    EXPECT_TRUE(blocked->path.empty());
+    EXPECT_TRUE(blocked->labels.empty());
+    ++frame.frame_id;
+    EXPECT_EQ(history.sample(frame)->state,PlanState::Missing);
+}
+
+TEST(FreeView, MovingBoxesCompensateEgoMotionAndReset) {
+    PerceptionHistory history;
+    GaussianPacket frame;
+    auto& d=frame.tracks.emplace_back();
+    d.x=10; d.w=4; d.l=2; d.h=1.5; d.track_id=3;
+    EXPECT_TRUE(history.sample(frame)->moving.empty());
+    frame.frame_id=1;
+    frame.world_from_lidar[3]=2;
+    d.x=8;
+    EXPECT_TRUE(history.sample(frame)->moving.empty());
+    frame.frame_id=2;
+    d.x=9;
+    auto overlay=history.sample(frame);
+    ASSERT_EQ(overlay->moving.size(),1u);
+    EXPECT_EQ(overlay->moving.front().history.size(),3u);
+    EXPECT_FLOAT_EQ(overlay->moving.front().corners[0][0],9.f);
+    frame.frame_id=3;
+    frame.reset_map=true;
+    EXPECT_TRUE(history.sample(frame)->moving.empty());
+}
+
+TEST(FreeView, LayerSwitchAndPathPixels) {
+    Camera cam({{"view3d_perception",true},{"render3d_width",320},{"render3d_height",180}});
+    Scene scene;
+    scene.points=std::make_shared<Points>();
+    auto overlay=std::make_shared<Perception>();
+    overlay->path={{0,0,-1.8f},{10,0,-1.8f}};
+    overlay->state=PlanState::Ready;
+    scene.perception=overlay;
+    EXPECT_EQ(cam.layers,Layers::All);
+    cam.key('p');
+    EXPECT_EQ(cam.layers,Layers::Path);
+    const auto path=scene.render(cam,false);
+    cam.key('p');
+    EXPECT_EQ(cam.layers,Layers::Off);
+    const auto plain=scene.render(cam,false);
+    EXPECT_GT(cv::norm(plain.rowRange(50,180),path.rowRange(50,180),cv::NORM_INF),100);
+    cam.key('p');
+    EXPECT_EQ(cam.layers,Layers::All);
+    overlay->state=PlanState::Infeasible;
+    const auto blocked=scene.render(cam,false);
+    EXPECT_EQ(cv::norm(plain.rowRange(50,180),blocked.rowRange(50,180),cv::NORM_INF),0);
+}
+
+TEST(FreeView, InvalidRatesRejected) {
+    auto& factory=core::NodeFactory::instance();
+    EXPECT_THROW(factory.create("gaussian_map",{{"map_hz",-1}}),std::invalid_argument);
+    EXPECT_THROW(factory.create("free_view_visualizer",{{"video_path_3d","test.mp4"},
+                 {"view3d_render_hz",500}}),std::invalid_argument);
+    EXPECT_THROW(factory.create("free_view_visualizer",{{"video_path_3d","test.mp4"},
+                 {"view3d_render_hz",30},{"view3d_history",1}}),std::invalid_argument);
+}
+
+TEST(FreeView, CudaTextureAndRoadVisibility) {
+    if (!cudaAvailable()) GTEST_SKIP() << "no CUDA device";
+    auto cam=exampleCamera();
+    auto scene=example();
+    auto surface=std::make_shared<CameraSurfaces>();
+    surface->width=surface->height=2;
+    surface->grids.push_back({{{-1,2,2},4,{12,165,91}},{{-1,-2,2},4,{12,165,91}},
+                               {{-1,2,-2},4,{12,165,91}},{{-1,-2,-2},4,{12,165,91}}});
+    scene.surfaces=surface;
+    EXPECT_EQ(scene.render(cam,true).at<cv::Vec3b>(50,50),cv::Vec3b(12,165,91));
+    surface->road=cv::Mat4b(2,2,cv::Vec4b(175,25,15,1));
+    surface->road_to_world=cv::Matx43f(0,0,-2, -2,0,1, 0,-2,1, 0,0,1);
+    auto cpu=scene.render(cam,false);
+    auto gpu=scene.render(cam,true);
+    EXPECT_EQ(gpu.at<cv::Vec3b>(50,50),cv::Vec3b(175,25,15));
+    EXPECT_LE(cv::norm(cpu,gpu,cv::NORM_INF),1);
+}
+
+TEST(FreeView, CudaMatchesCpu) {
+    if (!cudaAvailable()) GTEST_SKIP() << "no CUDA device";
+    auto scene=example();
+    auto camera=exampleCamera();
+    EXPECT_LE(cv::norm(scene.render(camera,true),scene.render(camera,false),cv::NORM_INF),1);
+    camera.ego_vehicle=true;
+    camera.supersample=2;
+    EXPECT_LE(cv::norm(scene.render(camera,true),scene.render(camera,false),cv::NORM_INF),1);
+}
+
+} // namespace
+} // namespace lidar_core::nodes::view

@@ -1,6 +1,7 @@
 // src/nodes/source/bin_source_node.cpp
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "bin_source_node.h"
+#include "bin_reader.hpp"
 #include "node_factory.h"
 #include <iostream>
 
@@ -67,6 +68,11 @@ void BinSourceNode::stop() {
 
 void BinSourceNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     // 源节点不接收外部数据，由外部调用readNext
+}
+
+bool BinSourceNode::atEnd() const {
+    auto file=dynamic_cast<const pipeline::BinFileReader*>(reader_.get());
+    return file && file->atEnd();
 }
 
 bool BinSourceNode::readNext(std::shared_ptr<core::PointCloudPacket> packet) {

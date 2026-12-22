@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -115,49 +116,53 @@ bool MultiCameraColorProjector::loadManifest() {
 
 bool MultiCameraColorProjector::loadFrame(
     uint64_t frame_id, std::vector<core::CameraColorObservation>& out) {
+    return loadFrame(frame_id,out,image_buffers_);
+}
+
+bool MultiCameraColorProjector::loadFrame(
+    uint64_t frame_id, std::vector<core::CameraColorObservation>& out, ImageBuffers& buffers) const {
     out.clear();
-    image_buffers_.clear();
     if (!loaded_) return false;
     auto it = frames_.find(frame_id);
     if (it == frames_.end()) {
         return false;
     }
     const FrameSpec& spec = it->second;
-    image_buffers_.resize(spec.cameras.size());
+    buffers.resize(spec.cameras.size());
     out.reserve(spec.cameras.size());
 #ifdef WITH_OPENCV
-    for (size_t i = 0; i < spec.cameras.size(); ++i) {
-        const CameraSpec& cam = spec.cameras[i];
-        cv::Mat bgr = cv::imread(cam.image_path, cv::IMREAD_COLOR);
-        if (bgr.empty() || bgr.channels() != 3) {
-            LOG_WARN_FMT("[MultiCameraColorProjector] Failed to read frame {} camera {}: {}",
-                         frame_id, cam.name, cam.image_path);
-            continue;
-        }
-        cv::Mat rgb;
-        cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
-        const size_t bytes = rgb.total() * 3u;
-        auto& buf = image_buffers_[i];
-        buf.resize(bytes);
-        if (rgb.isContinuous()) {
-            std::copy(rgb.data, rgb.data + bytes, buf.begin());
-        } else {
-            size_t dst = 0;
-            for (int r = 0; r < rgb.rows; ++r) {
-                const uint8_t* row = rgb.ptr<uint8_t>(r);
-                std::copy(row, row + static_cast<size_t>(rgb.cols) * 3u,
-                          buf.begin() + static_cast<long>(dst));
-                dst += static_cast<size_t>(rgb.cols) * 3u;
+    // Decode independently, then compact missing images in manifest order.
+    out.resize(spec.cameras.size());
+    // OpenCV can serialize parallel_for_ during concurrent rendering.
+    // Keep the six decoders independent of the render thread's parallel regions.
+    const size_t workers=std::min<size_t>(6,spec.cameras.size());
+    auto decode=[&](size_t start) {
+        for (size_t i=start;i<spec.cameras.size();i+=workers) {
+            const auto& cam=spec.cameras[i];
+            auto bgr=cv::imread(cam.image_path,cv::IMREAD_COLOR);
+            if (bgr.empty() || bgr.channels()!=3) {
+                LOG_WARN_FMT("[MultiCameraColorProjector] Failed to read frame {} camera {}",
+                             frame_id,cam.name);
+                continue;
             }
+            auto& buf=buffers[i];
+            buf.resize(bgr.total()*3);
+            cv::Mat rgb(bgr.size(),CV_8UC3,buf.data());
+            cv::cvtColor(bgr,rgb,cv::COLOR_BGR2RGB);
+            auto& obs=out[i];
+            obs.rgb=buf.data();
+            obs.width=bgr.cols;
+            obs.height=bgr.rows;
+            obs.projection=cam.projection;
+            obs.min_depth=config_.min_depth;
         }
-        core::CameraColorObservation obs;
-        obs.rgb = buf.data();
-        obs.width = rgb.cols;
-        obs.height = rgb.rows;
-        obs.projection = cam.projection;
-        obs.min_depth = config_.min_depth;
-        out.push_back(obs);
-    }
+    };
+    std::vector<std::future<void>> jobs;
+    for (size_t i=1;i<workers;++i)
+        jobs.push_back(std::async(std::launch::async,decode,i));
+    decode(0);
+    for (auto& job:jobs) job.get();
+    out.erase(std::remove_if(out.begin(),out.end(),[](const auto& obs){return !obs.rgb;}),out.end());
 #else
     (void)spec;
     return false;

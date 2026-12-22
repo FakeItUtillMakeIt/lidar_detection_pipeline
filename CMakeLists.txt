@@ -169,6 +169,7 @@ target_link_libraries(lidar_sscrs
 
 # 源节点
 set(SOURCE_NODE_SOURCES
+    src/nodes/source/track_replay.cpp
     src/nodes/source/reader.cpp
     src/nodes/source/bin_reader.cpp
     src/nodes/source/velodyne_reader.cpp
@@ -215,6 +216,22 @@ set(OUTPUT_NODE_SOURCES
     src/nodes/output/temporal_map_visualizer_node.cpp
     src/nodes/output/temporal_map_3d_renderer.cpp
 )
+
+if(WITH_OPENCV)
+    list(APPEND OUTPUT_NODE_SOURCES
+        src/nodes/output/free_view/camera.cpp
+        src/nodes/output/free_view/scene.cpp
+        src/nodes/output/free_view/raster.cu
+        src/nodes/mapping/camera_surface.cpp
+        src/nodes/mapping/depth_trt.cu
+        src/nodes/mapping/depth_alignment.cpp
+        src/nodes/output/free_view/composite.cpp
+        src/nodes/output/free_view/perception.cpp
+        src/nodes/mapping/gaussian_map.cpp
+        src/nodes/mapping/gaussian_map_node.cpp
+        src/nodes/output/free_view/visualizer.cpp
+    )
+endif()
 
 # 跟踪节点
 set(TRACK_NODE_SOURCES
@@ -889,3 +906,11 @@ message(STATUS "  Tracking support:     ${WITH_TRACK}")
 message(STATUS "  Planner support:      ${WITH_PLANNER}")
 message(STATUS "  Install prefix:       ${CMAKE_INSTALL_PREFIX}")
 message(STATUS "=====================================================")
+
+if(WITH_OPENCV)
+    add_executable(test_free_view tests/sscrs/test_free_view.cpp)
+    target_include_directories(test_free_view PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(test_free_view PRIVATE WITH_OPENCV)
+    target_link_libraries(test_free_view PRIVATE lidar_nodes lidar_core GTest::gtest_main ${OpenCV_LIBS})
+    add_test(NAME free_view COMMAND test_free_view)
+endif()

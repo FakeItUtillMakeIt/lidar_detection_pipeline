@@ -25,6 +25,9 @@ public:
     virtual void stop() = 0;
     virtual bool isRunning() const { return running_.load(); }
     
+    // Interactive sinks may keep the sync replay open after input reaches EOF.
+    virtual bool keepOpen() const { return false; }
+
     // 核心数据处理入口
     virtual void pushData(std::shared_ptr<BasePacket> packet) = 0;
     
