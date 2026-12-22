@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CPU-only rendering test with prepared scene-0103 and the native FlashOCC packets.
+# CPU rendering test. The occupancy views require online FlashOCC on CUDA.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../../build"
 work=$(mktemp -d)

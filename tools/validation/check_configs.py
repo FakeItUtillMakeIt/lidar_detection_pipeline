@@ -6,12 +6,13 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = {"model_path", "weights_path", "pose_file", "camera_manifest", "depth_engine",
+FILES = {"model_path", "weights_path", "pose_file", "camera_manifest", "camera_engine", "depth_engine",
          "calib_velo_to_cam", "calib_cam_to_cam", "tracks_file"}
 DIRECTORIES = {"input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
 REQUIRED = {
     "detection_infer": ("model_path",),
     "occupancy_infer": ("model_path", "weights_path"),
+    "flashocc_trt_infer": ("model_path", "camera_engine", "camera_manifest"),
     "occupancy_file_infer": ("input_dir",),
     "track_replay": ("tracks_file",),
     "gaussian_map": ("camera_manifest",),
@@ -48,7 +49,7 @@ def validate(config, work_dir):
             path = work_dir / params[key]
             if key in FILES:
                 valid = path.is_file() and path.stat().st_size > 0
-                if valid and key in {"model_path", "weights_path", "depth_engine"}:
+                if valid and key in {"model_path", "weights_path", "depth_engine", "camera_engine"}:
                     with path.open("rb") as stream:
                         if stream.read(64).startswith(b"version https://git-lfs.github.com/spec/"):
                             raise ValueError(f"{name}.{key} is a Git LFS pointer, run git lfs pull")

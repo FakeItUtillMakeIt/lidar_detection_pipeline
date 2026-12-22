@@ -28,6 +28,7 @@ public:
 
     // 是否运行中
     bool isRunning() const;
+    bool failed() const { return failed_.load(); }
 
     // 获取底层管道（用于访问节点）
     std::shared_ptr<Pipeline> getPipeline() const { return pipeline_; }
@@ -58,6 +59,7 @@ private:
 
     // 统计
     std::atomic<uint64_t> processed_frames_{0};
+    std::atomic<bool> failed_{false};
     std::atomic<bool> infer_finished_{false};
     std::chrono::time_point<std::chrono::high_resolution_clock> start_time_;
 };

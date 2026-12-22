@@ -5,28 +5,23 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="$REPO_ROOT/build"
-PACKET_DIR="$BUILD_DIR/out/flashocc_packets_native"
-LOG_DIR="/tmp/opencode"
+LOG_DIR=$(mktemp -d)
+trap 'rm -rf "$LOG_DIR"' EXIT
 COLOR_LOG="$LOG_DIR/verify_flashocc_native_color.log"
 SEM_LOG="$LOG_DIR/verify_flashocc_native_semantic.log"
 
 mkdir -p "$LOG_DIR"
-if [[ ! -f "$PACKET_DIR/grid.json" || ! -f "$PACKET_DIR/000000.bin" ]]; then
-    echo "FAIL: native FlashOCC packets not found at $PACKET_DIR (run: python3 tools/flashocc/convert_flashocc_to_packets.py --out-dir build/out/flashocc_packets_native)" >&2
-    exit 1
-fi
-packet_count=$(find "$PACKET_DIR" -maxdepth 1 -type f -name '*.bin' | wc -l | tr -d ' ')
-[[ "$packet_count" -eq 40 ]] || { echo "FAIL: expected 40 native packet files, got $packet_count" >&2; exit 1; }
+python3 "$REPO_ROOT/tools/validation/check_configs.py" --assets \
+    "$REPO_ROOT"/config/occupancy/pipeline_flashocc_nuscenes_{color,semantic}.json
 
-cd "$BUILD_DIR"
-rm -rf out/flashocc_nuscenes_native out/flashocc_nuscenes_native_3d \
-       out/flashocc_nuscenes_native.mp4 out/flashocc_nuscenes_native_3d.mp4 \
-       out/flashocc_nuscenes_native_semantic out/flashocc_nuscenes_native_semantic.mp4
+cd "$LOG_DIR"
+mkdir out
+ln -s "$BUILD_DIR/out/flashocc" out/flashocc
 
 set +e
-timeout 300 ./lidar_app --config ../config/occupancy/pipeline_flashocc_nuscenes_color.json >"$COLOR_LOG" 2>&1
+timeout 300 "$BUILD_DIR/lidar_app" --config "$REPO_ROOT"/config/occupancy/pipeline_flashocc_nuscenes_color.json >"$COLOR_LOG" 2>&1
 color_rc=$?
-timeout 200 ./lidar_app --config ../config/occupancy/pipeline_flashocc_nuscenes_semantic.json >"$SEM_LOG" 2>&1
+timeout 200 "$BUILD_DIR/lidar_app" --config "$REPO_ROOT"/config/occupancy/pipeline_flashocc_nuscenes_semantic.json >"$SEM_LOG" 2>&1
 sem_rc=$?
 set -e
 
@@ -58,6 +53,9 @@ if command -v ffprobe >/dev/null 2>&1; then
     done
 fi
 
+for log in "$COLOR_LOG" "$SEM_LOG"; do
+    [[ $(grep -Fc '[FlashOCC] frame=' "$log") -eq 40 ]] || fail_msg "missing online predictions in $log"
+done
 grep -F "grid=200x200x16" "$COLOR_LOG" >/dev/null || fail_msg "color log missing native grid 200x200x16 load line"
 grep -F "Temporal map config: 400x400x16 res=0.4" "$COLOR_LOG" >/dev/null || fail_msg "color log missing 400x400x16@0.4 map config"
 grep -F "Temporal map config: 400x400x16 res=0.4" "$SEM_LOG" >/dev/null || fail_msg "semantic log missing 400x400x16@0.4 map config"

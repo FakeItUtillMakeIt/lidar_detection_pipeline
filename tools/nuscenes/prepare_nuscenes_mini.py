@@ -112,6 +112,10 @@ def build_sample_data_map(sample_datas, calibrated_sensors, sensors):
         channel_by_cs[cs["token"]] = sensor["channel"]
     result = {}
     for sd in sample_datas:
+        # Sweeps share a sample_token with a keyframe. Do not allow table
+        # iteration order to replace the synchronized sample with a sweep.
+        if not sd["is_key_frame"]:
+            continue
         sample_token = sd.get("sample_token", "")
         if not sample_token:
             continue
@@ -192,6 +196,14 @@ def process_scene(
             [frame_idx] + [float(v) for v in pose_3x4.reshape(-1)]
         )
 
+        # FlashOCC R50 uses the ego pose at its first camera exposure, not
+        # the LiDAR timestamp. Keep the existing LiDAR projection for rendering.
+        key_sd = data.get("CAM_FRONT_LEFT")
+        key_from_global = None
+        if key_sd:
+            key_pose = ep_by_token[key_sd["ego_pose_token"]]
+            key_from_global = invert_rigid(make_transform(
+                key_pose["rotation"], key_pose["translation"]))
         cameras = []
         for cam in CAMERA_ORDER:
             if cam not in data:
@@ -226,12 +238,19 @@ def process_scene(
                     "projection": [float(v) for v in P.reshape(-1)],
                 }
             )
+            if key_from_global is not None:
+                key_from_cam = key_from_global @ T_global_ego_cam @ T_ego_cam
+                # Multiply [u*depth, v*depth, depth, 1] by this 3x4 matrix.
+                rays = key_from_cam[:3].copy()
+                rays[:, :3] = rays[:, :3] @ np.linalg.inv(intrinsic)
+                cameras[-1]["pixel_depth_to_key_ego"] = rays.flatten().tolist()
         if not cameras:
             raise RuntimeError(f"scene {scene_name} frame {frame_idx} has no cameras")
         frames.append(
             {
                 "frame_id": frame_idx,
                 "timestamp": int(sample.get("timestamp", 0)),
+                "lidar_translation": t_el.tolist(),
                 "cameras": cameras,
             }
         )

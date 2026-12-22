@@ -80,7 +80,13 @@ static int runSync(const nlohmann::json& config) {
             continue;
         }
         idle_count = 0;  // 有数据则重置空闲计数
-        infer_node->pushData(cloud_packet);
+        try {
+            infer_node->pushData(cloud_packet);
+        } catch (const std::exception& e) {
+            LOG_ERROR_FMT("[Main] Frame {} failed: {}", cloud_packet->frame_id, e.what());
+            pipeline->stop();
+            return 1;
+        }
         frame_count++;
     }
 
@@ -130,7 +136,7 @@ static int runAsync(const nlohmann::json& config, size_t queue_size) {
         LOG_INFO_FMT("[Main] FPS: {}", fps);
     }
 
-    return 0;
+    return async_pipeline->failed() ? 1 : 0;
 }
 
 int main(int argc, char** argv) {

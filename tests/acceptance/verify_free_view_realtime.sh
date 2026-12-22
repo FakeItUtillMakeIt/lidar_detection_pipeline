@@ -66,6 +66,12 @@ if 'depth_engine' in mapping:
             raise SystemExit(f'Missing measurements for {metric}')
         print(f'{metric} mean={sum(times)/len(times):.2f} p95={times[37]:.2f}')
 if any(n['type'] == 'astar_planner' for n in params):
+    occ = re.findall(r'\[FlashOCC\] frame=(\d+) cameras=6 inference_ms=([\d.]+) total_ms=([\d.]+)', log)
+    if [i for i, _, _ in occ] != list(map(str, range(40))):
+        raise SystemExit('Missing online FlashOCC outputs or unexpected frame order')
+    for idx, label in [(1, 'inference_ms'), (2, 'total_ms')]:
+        times = sorted(float(row[idx]) for row in occ)
+        print(f'FlashOCC {label} mean={sum(times)/len(times):.2f} p95={times[37]:.2f}')
     overlays = re.findall(r'\[Perception\] frame=(\d+) occ=true path_points=(\d+) moving=(\d+)', log)
     plans = re.findall(r'Generated trajectory: points=(\d+), feasible=(\w+), .*costmap_used=true', log)
     if ([f for f, _, _ in overlays] != list(map(str, range(40))) or len(plans) != 40

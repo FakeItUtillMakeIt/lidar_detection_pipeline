@@ -1,12 +1,18 @@
 # LiDAR Detection Pipeline
 
-面向 LiDAR 点云的 C++17 流水线，支持 PointPillars 检测、SSC-RS 语义占用、跟踪、时序地图和路径规划。感知与可视化可以分开构建。自由视角示例使用六路相机和点云建图，可在同一画面展示占用、目标轨迹和 A* 路径。
+面向 LiDAR 点云的 C++17 流水线，支持 PointPillars 检测、SSC-RS 激光雷达占用、FlashOCC 六相机占用、跟踪、时序地图和路径规划。感知与可视化可以分开构建。自由视角示例使用六路相机和点云建图，可在同一画面展示占用、目标轨迹和 A* 路径。
+
+[![nuScenes scene-0103 自由视角回放，蓝色 A* 路径绕开前方车辆，红色标出占用区域，紫色框标出跟踪目标](resource/planning.png)](resource/planning.mp4)
+
+[查看规划演示视频](resource/planning.mp4) · [查看原图](resource/planning.png) · [运行配置](config/integrated/pipeline_gaussian_planning.json) · [复现步骤](#自由视角与规划叠加)
+
+画面截自 nuScenes `scene-0103` 回放的第 1.60 秒。红色占用区域由 FlashOCC 在线推理生成，蓝色路径由 A* 在线计算，紫色目标轨迹来自 nuScenes 标注回放。视频为 960 × 540、30 FPS，时长约 4 秒。
 
 ## 快速开始
 
-在仓库根目录执行。下列示例使用仓库自带的 10 帧 KITTI 格式点云，无需额外下载数据集。TensorRT 引擎需要与运行时及 GPU 兼容，见[模型说明](assets/README.md)。
+从仓库根目录运行以下命令，用自带的 10 帧 KITTI 格式点云同时验证检测和占用。需要 Git LFS、Python 3、CMake 3.21 以上、C++17 编译器、Eigen3、CUDA 和 TensorRT。构建选项见[编译与验证](#编译与验证)。若引擎与本机 GPU 或 TensorRT 不兼容，见[模型说明](assets/README.md)。
 
-```
+```bash
 git lfs pull
 sha256sum -c assets/models.sha256
 cmake --preset perception
@@ -15,7 +21,19 @@ python3 tools/validation/check_configs.py --assets --work-dir build-perception c
 (cd build-perception && ./lidar_app --config ../config/occupancy/pipeline_perception.json --async)
 ```
 
-`pipeline_perception.json` 将同一帧点云送到检测和占用分支。检测结果写入 `build-perception/out/perception/detections/`。占用分支生成内存中的 `OccupancyPacket`，日志记录每帧的点数和体素数。该示例没有规划、控制或显示节点。
+运行结束时应看到 `Processed 10 frames`。检测结果写入 `build-perception/out/perception/detections/000000.txt` 至 `000009.txt`。占用分支在内存中生成 `OccupancyPacket`，每帧日志包含 `Inferred frame_id` 和 `voxels=2097152`。这个示例没有规划、控制或显示节点。
+
+### 选择运行场景
+
+| 目标 | 构建预设 | 配置 | 输入 |
+|---|---|---|---|
+| 无界面检测与占用 | `perception` | [双分支感知](config/occupancy/pipeline_perception.json) | 自带点云 |
+| 查看检测框和轨迹图 | `full` | [SSC-RS 与 A*](config/planning/pipeline_sscrs_astar.json) | 自带点云 |
+| 接收实时点云 | `full` | [默认 UDP 管线](config/integrated/pipeline.json) | UDP 2368 端口的原始 XYZI 点云包 |
+| 体验自由视角 | `offline-view` 或 `full` | [高斯地图](config/visualization/pipeline_gaussian_view.json) | nuScenes 点云、六路图像、标定和位姿 |
+| 在线深度与规划叠加 | `full` | [高斯地图与 A*](config/integrated/pipeline_gaussian_planning.json) | nuScenes 场景、深度引擎、FlashOCC 双引擎和标注轨迹 |
+
+下文的命令均从仓库根目录开始执行。`lidar_app` 按**进程工作目录**解析配置内的相对路径。命令中的 `(cd build && …)` 只在括号内切换目录，执行完会自动回到仓库根目录。
 
 ## 项目结构
 
@@ -28,42 +46,42 @@ python3 tools/validation/check_configs.py --assets --work-dir build-perception c
 | `src/nodes/` | 输入、感知、定位、建图、规划、控制、可视化、文件输出和节点注册 |
 | `config/` | `detection/` 检测、`occupancy/` 占用、`planning/` 规划、`visualization/` 回放、`integrated/` 联合示例 |
 | `model/`、`assets/` | Git LFS 模型及其校验清单 |
+| `resource/` | 规划演示视频和参考图 |
 | `data/` | 仓库示例点云。额外的 `test_1/` 序列由本地准备 |
 | `tests/` | `unit/` 按模块组织的 GTest、`integration/` 诊断程序、`acceptance/` 验收脚本 |
 | `tools/` | 导出、回放、验证、基准测试、数据集转换和参考实现 |
 | `cmake/`、`3rd_party/` | 依赖查找与第三方库 |
 | `docs/` | 算法对比、可视化指南和历史设计记录 |
 
-核心库只负责调度和工厂。节点库在加载时注册类型，并根据接口或具体节点解析参数。新增节点时在所属目录的 CMake 目标中列出源码。旧的公共头文件路径提供转发，外部实现的 `ISourceNode` 需要实现 `readNext`。旧版 `--config ../config/pipeline_*.json` 命令仍可用，直接读取 JSON 的程序请使用分类后的路径。配置内的相对路径仍以进程工作目录为准。
+核心库只负责调度和工厂。节点库在加载时注册类型，并根据接口或具体节点解析参数。新增节点时在所属目录的 CMake 目标中列出源码。旧的公共头文件路径提供转发，外部实现的 `ISourceNode` 需要实现 `readNext`。旧版 `--config ../config/pipeline_*.json` 命令仍可用，直接读取 JSON 的程序请使用分类后的路径。
 
 ## 文档
 
+- [模型下载与校验](assets/README.md)
+- [自由视角操作和回放](docs/visualization/free_view.md) · [在线深度引擎](docs/visualization/free_view.md#在线深度估计) · [规划路径叠加](docs/visualization/free_view.md#占用与规划路径叠加)
 - [势场法和 A* 的比较](docs/algorithms/compare.md)
-
-- [自由视角三维回放](docs/visualization/free_view.md) 支持鼠标交互、自动环绕、六相机纹理重投影、历史路面融合、高斯渲染、深度补点与轨迹回放。在 `build/` 中运行 `./lidar_app --config ../config/visualization/pipeline_gaussian_view.json --interactive`。准备轨迹后可选择 [在线 TensorRT 六路深度估计](config/visualization/pipeline_gaussian_online.json) 或 [离线深度缓存](config/visualization/pipeline_gaussian_realtime.json)，两者都按 10 Hz 建图、30 Hz 独立渲染。引擎构建与验证步骤见[在线深度估计](docs/visualization/free_view.md#在线深度估计)。[规划叠加示例](docs/visualization/free_view.md#占用与规划路径叠加)在同一画面显示 OCC、目标框、运动轨迹和 A* 路径。
-
-- SSC-RS TensorRT 部署：[设计](docs/superpowers/specs/2026-12-16-ssc-rs-trt-design.md) / [计划](docs/superpowers/plans/2026-12-16-ssc-rs-trt.md)
-- 时序局部占用地图（跨帧融合/位姿/滚动窗口）：[设计](docs/superpowers/specs/2026-12-21-occupancy-temporal-map-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-temporal-map.md)
-- 相机着色时序占用地图与 MP4：[设计](docs/superpowers/specs/2026-12-21-occupancy-camera-color-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-camera-color.md)
-- nuScenes 真实 LiDAR + 6 相机占用着色：[设计](docs/superpowers/specs/2026-12-21-nuscenes-multicam-color-design.md) / [计划](docs/superpowers/plans/2026-12-21-nuscenes-multicam-color.md)
+- [历史设计](docs/superpowers/specs/) · [实现计划](docs/superpowers/plans/)
 
 ## 架构
 
-### 管线（Pipeline）模式
+管线由 JSON 的 `nodes` 和 `edges` 定义。应用按 ID 查找输入节点 `source` 和推理入口 `infer`。当同一帧需要送往多个分支时，可将 `infer` 配置为 `cloud_fanout`。
 
-基于配置文件驱动，JSON 定义节点（nodes）和数据流（edges）。支持两种执行模式：
+- **同步模式**在主线程读取点云并调用推理入口。
+- **异步模式**用 `--async` 启动读取线程和推理线程，二者通过有界队列传递点云。`--queue` 设置队列容量，默认为 3 帧。
+- **分支执行顺序**由连线顺序决定。`Node::broadcast` 依次调用下游的 `pushData`，普通文件输出也在调用线程执行。在线深度模式下，高斯建图使用异步任务，自由视角渲染在独立线程上运行。
 
-- **同步模式**：主线程逐帧读取→推理→输出
-- **异步模式**：读取/推理/输出分线程并行
+### 感知、规划与显示
 
-默认入口读取 UDP 2368 端口的原始 XYZI 数据。可在仓库根目录另开终端运行 `python3 tools/replay/send_bin_raw_udp.py data/ --loop --fps 10`，用本机回环测试。文件输入请用 `pipeline_simple.json`。
-
-```bash
-./lidar_app --config ../config/integrated/pipeline.json       # 同步
-./lidar_app --config ../config/integrated/pipeline.json --async  # 异步
+```text
+点云 → SSC-RS 占用 → 代价地图 ──────────────┐
+点云 → PointPillars 检测 → 跟踪 → 属性 ─────┴→ 规划器 → 轨迹图 / 控制器
 ```
 
-### 数据流
+这是 [SSC-RS 联合规划](config/planning/pipeline_sscrs_astar.json)的数据流。占用分支先提供同帧代价地图，跟踪分支再触发规划。只运行感知时可以关闭可视化。
+
+[自由视角规划示例](config/integrated/pipeline_gaussian_planning.json)使用另一组输入。六路图像和点云用于高斯建图，深度由 TensorRT 在线估计。FlashOCC 从六路图像在线预测占用，代价地图与 A* 路径在运行时计算。目标轨迹从标注文件回放。渲染器叠加占用、目标和路径，深度补点不会写回规划代价地图。该示例没有连接控制器。
+
+### PointPillars 检测数据流
 
 ```
 .bin (KITTI 格式: x,y,z,intensity)
@@ -80,7 +98,8 @@ Detection[]
 
 ### 管线配置示例
 
-`pipeline_simple.json`:
+最小检测示例对应 [pipeline_simple.json](config/detection/pipeline_simple.json)。
+
 ```json
 {
     "pipeline": {"id": "lidar_detection_simple"},
@@ -104,20 +123,28 @@ Detection[]
 
 | 类型 | 功能 | 配置参数 |
 |------|------|----------|
-| `bin_source` | 读取 KITTI .bin 文件/目录 | `input_path`, `input_type` |
+| `bin_source` | 读取 KITTI 点云文件或接收 UDP 包 | `input_path`、`input_type`（`bin`、`raw_udp` 或 `velodyne`） |
 | `detection_infer` | PointPillar 推理 | `model_path`, `score_thresh`, `nms_thresh` |
 | `file_output` | 输出检测结果的 .txt 文件 | `output_dir`, `output_type` |
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
+| `flashocc_trt_infer` | 六相机 FlashOCC R50 在线预测原生 3D 语义占用 | `camera_engine`、`model_path`、`camera_manifest`、可选 `dump_dir` |
 | `occupancy_file_infer` | 离线回放预生成占用栅格（支持 `grid.json` 原生网格元数据） | `input_dir`, `file_pattern`（默认 `%06llu.bin`）, `grid_file`（默认 `grid.json`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
-| `cloud_fanout` | 点云广播扇出，同时驱动检测与占用分支 | 无 |
+| `cloud_fanout` | 按连线顺序分发同帧点云 | 无 |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
 | `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
 | `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `color_surface_only`, `reject_sky_colors`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth`, `camera_manifest` |
 | `temporal_map_visualizer` | 时序局部占用地图 BEV PNG/MP4 可视化（可选 3D 彩色光线投射 PNG/MP4） | `output_dir`, `output_type`, `scale`, `video_path`, `video_fps`, `enable_3d`, `output_dir_3d`, `video_path_3d`, `render3d_width`, `render3d_height`, `view3d_pos`, `view3d_target`, `view3d_fov`, `view3d_max_distance` |
-| `tracker` | OC-SORT 跟踪 | `det_thresh`, `max_age`, `iou_threshold` |
+| `tracker` | OC-SORT 跟踪 | `tracker_type`，阈值与寿命参数放在 [`ocsort_config`](config/detection/pipeline_tracked.json) 内 |
 | `attribute` | 属性计算 | `dt` |
+| `track_replay` | 按帧回放目标框和轨迹 ID | `tracks_file` |
+| `astar_planner` | A* 路径规划 | `goal_x`、`goal_y`、`costmap_only`、`costmap_cost_weight` |
+| `potential_field_planner` | 人工势场规划 | `attractive_gain`、`repulsive_gain`、`obstacle_influence_dist` |
+| `pid_controller` | 根据规划轨迹计算控制量 | `controller_type`、`kp_speed`、`kp_heading`、`dt` |
+| `trajectory_visualizer` | 输出规划轨迹图 | `output_dir` |
+| `gaussian_map` | 融合点云、位姿、相机纹理与深度补点 | `camera_manifest`、`depth_engine`、`depth_dir`、`surface_dir`、`map_hz` |
+| `free_view_visualizer` | 独立渲染与交互，叠加占用和路径 | `view3d_renderer`、`view3d_render_hz`、`view3d_perception`、`video_path_3d` |
 
 ## 编译与验证
 
@@ -129,12 +156,18 @@ Detection[]
 | `perception` | `build-perception/` | 无界面检测、跟踪、属性和占用，无 OpenCV、规划及控制 |
 | `offline-view` | `build-offline-view/` | 使用 CUDA、OpenCV 和原始点云或缓存数据渲染，无 TensorRT。选择 `pipeline_gaussian_view.json` |
 
-```
+### 完整构建与基础测试
+
+基础测试无需下载数据集或生成参考张量。`-E` 跳过 8 个需要 SSC-RS 参考数据的测试。
+
+```bash
 cmake --preset full
 cmake --build --preset full -j4
-ctest --preset full
 python3 tools/validation/check_configs.py
+ctest --preset full -E '^(weights|sparse_ops|preprocess|sparse_conv|semantic_branch|dense_engine|sscrs_engine|occupancy_infer_node)$'
 ```
+
+在安装了 Python 3 的完整构建中，基础测试共 15 项。要运行全部 23 项，请先[准备 SSC-RS 测试资源](#ssc-rs-测试资源)，再执行 `ctest --preset full`。仅下载 Git LFS 模型不会生成参考张量。
 
 未使用预设时可运行 `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`。编译器由 CMake 自动查找，首次配置可通过 `CXX`、`CUDACXX` 或对应的 CMake 变量指定。默认 CUDA 架构为 86，可传 `-DCMAKE_CUDA_ARCHITECTURES=89` 等参数。非标准 TensorRT 安装可设置 `TensorRT_Inc` 和 `TensorRT_Lib`。若旧缓存中的 Release 优化参数为空，运行 `cmake --preset full -U CMAKE_CXX_FLAGS_RELEASE` 后重新构建。
 
@@ -144,22 +177,53 @@ python3 tools/validation/check_configs.py
 
 ## 运行
 
+### 文件回放
+
+使用 `full` 预设编译后，以下两条命令分别输出检测文本和带跟踪的俯视图。
+
 ```bash
-cd build
-
-# 简单检测（同步）
-./lidar_app --config ../config/detection/pipeline_simple.json
-
-# 含可视化 + 跟踪
-./lidar_app --config ../config/detection/pipeline_final.json
-
-# UDP 异步模式
-./lidar_app --config ../config/integrated/pipeline.json --async
+(cd build && ./lidar_app --config ../config/detection/pipeline_simple.json)
+(cd build && ./lidar_app --config ../config/detection/pipeline_final.json)
 ```
+
+### UDP 输入
+
+直接运行 `lidar_app` 会加载 [默认配置](config/integrated/pipeline.json)，监听 UDP 2368 端口。使用仓库中的发送脚本做本机回环测试时，先在一个终端启动循环发送。脚本依赖 NumPy。
+
+```bash
+python3 tools/replay/send_bin_raw_udp.py data/ --loop --fps 10
+```
+
+再在另一个终端启动接收端。去掉 `--async` 即可同步运行。停止发送后，异步接收端在约 5 秒内没有新帧时退出。
+
+```bash
+(cd build && ./lidar_app --async)
+```
+
+`raw_udp` 读取项目自定义的 XYZI 包。接收 Velodyne 数据包时选择 [Velodyne 配置](config/detection/pipeline_velodyne.json)。
+
+### 自由视角与规划叠加
+
+先[准备 nuScenes 场景](#nuscenes-场景准备)。只查看点云与相机融合效果时，可用 `offline-view` 预设，无需 TensorRT。交互模式需要图形桌面，移除 `--interactive` 会按配置录制视频。
+
+```bash
+cmake --preset offline-view
+cmake --build --preset offline-view -j4
+(cd build-offline-view && ./lidar_app --config ../config/visualization/pipeline_gaussian_view.json --interactive)
+```
+
+查看规划叠加时，使用 `full` 构建，并按[在线深度估计](docs/visualization/free_view.md#在线深度估计)构建 294 档深度引擎，再按 [FlashOCC 在线推理](#flashocc-原生占用与三维可视化)准备场景、轨迹和两个占用引擎。运行前可单独检查这个配置。
+
+```bash
+python3 tools/validation/check_configs.py --assets config/integrated/pipeline_gaussian_planning.json
+(cd build && ./lidar_app --config ../config/integrated/pipeline_gaussian_planning.json --async --interactive)
+```
+
+按 `P` 切换全部图层、仅路径或关闭叠加。移除 `--interactive` 后视频写入 `build/out/free_view/planning.mp4`。
 
 ## 模型转换
 
-当前模型使用 OpenPCDet 官方权重 `pointpillar_7728.pth`，导出为端到端 ONNX 后构建 TRT 引擎。
+仓库已提供 PointPillars ONNX 和引擎。仅重新构建引擎时可直接使用 ONNX。重新导出 ONNX 需要另行准备 OpenPCDet 和 `$OPENPCDET_ROOT/ckpt/pointpillar_7728.pth`。以下命令会更新 `model/pointpillar/` 下的对应文件。
 
 ### 导出流程
 
@@ -221,17 +285,17 @@ x-cx, y-cy, z-cz             # f_center
 
 检测结果写入 `.txt` 文件，每行格式：
 ```
-x y z w l h rt id score -1 0 0 0 0
+x y z w l h rt class_id score track_id vx vy speed heading
 ```
-其中 `(x,y,z)` 为中心坐标，`(w,l,h)` 为尺寸，`rt` 为朝向角（弧度），`id` 为类别 ID，`score` 为置信度。
+前 9 列依次表示中心坐标、尺寸、朝向角（弧度）、类别 ID 和置信度。后 5 列为跟踪 ID、平面速度分量、速率和运动方向。未跟踪时 `track_id` 默认为 `-1`，未计算的运动属性默认为 `0`。
 
 ## BEV 可视化
 
-`bev_visualizer_node` 生成俯视 BEV 图像（PNG），显示点云（灰度）和检测框（彩色），z > -1.5m 的框高亮显示；在 LiDAR 世界原点绘制青色三角形自车（Ego）标记。
+`bev_visualizer` 生成俯视 BEV 图像（PNG），显示点云（灰度）和检测框（彩色），z > -1.5m 的框高亮显示；在 LiDAR 世界原点绘制青色三角形自车（Ego）标记。
 
 ## SSC-RS 语义占用预测（纯 LiDAR）
 
-在现有检测管线之外，新增了基于 **SSC-RS**（`Jieqianyu/SSC-RS`，MIT）的纯 LiDAR 3D 语义占用预测链路：
+**SSC-RS**（`Jieqianyu/SSC-RS`，MIT）使用单帧 LiDAR 点云预测三维语义占用。
 
 - 输入：KITTI 风格 `.bin` 点云（`x, y, z, intensity`）
 - 输出栅格：`256 × 256 × 32`（x, y, z，单位体素 0.2 m）
@@ -241,9 +305,10 @@ x y z w l h rt id score -1 0 0 0 0
 
 ### 运行
 
+此配置读取 SemanticKITTI 序列 08，需先通过[参考环境脚本](#ssc-rs-测试资源)准备点云。只使用仓库内的 10 帧点云可直接运行[快速开始](#快速开始)。
+
 ```bash
-cd build
-./lidar_app --config ../config/occupancy/pipeline_sscrs.json
+(cd build && ./lidar_app --config ../config/occupancy/pipeline_sscrs.json)
 ```
 
 配置 `config/occupancy/pipeline_sscrs.json` 使用 `bin_source → occupancy_infer → occupancy_visualizer`：
@@ -279,7 +344,7 @@ cd build
 
 2D 代价图 PNG 颜色约定：黑色 = 空闲/零代价，黄色→绿色渐变 = 软代价（代价越高越接近绿色），红色 = lethal/膨胀障碍区；世界原点 `(0,0)` 处叠加青色三角形自车（Ego）标记。`cost_3d` 保存在 `CostmapPacket` 中供下游使用，不写 PNG。
 
-联合管线配置 `config/planning/pipeline_sscrs_astar.json`（A*）与 `config/planning/pipeline_sscrs_pf.json`（势场法）通过节点 `infer`（类型 `cloud_fanout`）扇出点云，并行执行：
+联合管线配置 `config/planning/pipeline_sscrs_astar.json`（A*）与 `config/planning/pipeline_sscrs_pf.json`（势场法）通过节点 `infer`（类型 `cloud_fanout`）分发点云，先计算占用代价，再处理检测。
 
 ```
 infer(cloud_fanout) -> occ_infer(occupancy_infer) -> costmap(occupancy_costmap) -> planner
@@ -290,16 +355,14 @@ infer(cloud_fanout) -> det_infer(detection_infer) -> tracker -> attribute -> pla
 - 规划器参数 `costmap_cost_weight`：A* 的 costmap 通行代价权重（默认 `2.0`，`new_g = g + step * (1 + weight * cost)`；势场法使用 `repulsive_gain` 缩放 costmap 梯度斥力）。
 - 规划器参数 `costmap_only`：为 `true` 时收到 `CostmapPacket` 即刻以空检测结果触发规划（occupancy-only 模式）；为 `false` 时缓存 costmap，由同帧 `DetectionPacket` 触发规划，帧号不匹配或无 costmap 时回退为纯检测规划。
 
-运行：
+运行以下两条命令可分别查看结果。
 
 ```bash
-cd build
-./lidar_app --config ../config/planning/pipeline_sscrs_astar.json
-./lidar_app --config ../config/planning/pipeline_sscrs_pf.json
-
-# 在仓库根目录运行联合管线与规划 PNG 自动验证
-bash tests/acceptance/verify_sscrs_planning.sh
+(cd build && ./lidar_app --config ../config/planning/pipeline_sscrs_astar.json)
+(cd build && ./lidar_app --config ../config/planning/pipeline_sscrs_pf.json)
 ```
+
+也可在仓库根目录执行 `bash tests/acceptance/verify_sscrs_planning.sh`。该脚本会先清空 `build/out/sscrs_astar/` 和 `build/out/sscrs_pf/`，然后重新运行两条管线并检查输出。
 
 输出位于 `build/out/sscrs_astar/` 与 `build/out/sscrs_pf/`：检测 `.txt`、2D 代价图 `costmap/costmap_*.png`、BEV 图 `bev/bev_*.png`、规划轨迹图 `trajectory/trajectory_*.png`。单元测试 `planner_costmap`（`tests/unit/planning/test_planner_costmap.cpp`）覆盖 A*/势场法的 costmap 避障、`costmap_only` 触发与纯检测向后兼容；`tests/acceptance/verify_sscrs_planning.sh` 会检查两条管线的轨迹图与代价图落盘数量。
 
@@ -317,11 +380,7 @@ temporal_map -> map_vis(temporal_map_visualizer)
 运行（输入为 `data/test_1` 的 108 帧点云，输出到 `build/out/temporal_map/`）：
 
 ```bash
-cd build
-./lidar_app --config ../config/occupancy/pipeline_sscrs_temporal.json
-# 自动验证 108 帧、PNG 数量/差异、位姿降级率、历史保留与 FPS
-cd ..
-bash tests/acceptance/verify_sscrs_temporal.sh
+(cd build && ./lidar_app --config ../config/occupancy/pipeline_sscrs_temporal.json)
 ```
 
 位姿来源（`pose_estimator`）：
@@ -337,17 +396,14 @@ bash tests/acceptance/verify_sscrs_temporal.sh
 - 每帧遍历 `256×256×32` 占用体素，变换到世界坐标系后与地图体素融合：占用累积置信度、冲突类别衰减不立即翻转、空闲观测衰减清除、时间半衰期衰减；自车偏离窗口中心超过阈值时按整格滚动回中。
 - 输出 `build/out/temporal_map/temporal_map_<frame_id:06>.png`：world 坐标系俯视 BEV、20 类 SemanticKITTI 配色，青色三角形为朝向 `ego_yaw` 的 Ego 标记；`scale` 控制像素放大倍数。
 - Phase 2 已支持相机着色：`TemporalOccupancySnapshot` 的 `rgb` / `color_valid` / `hasColor()` 由 `enable_color` 与相机标定/图像路径启用，前视相机 RGB 经像素深度缓冲投影到占用体素（详见下方“相机着色与时序 MP4”）；未着色、视野外或被遮挡体素回退 SemanticKITTI 语义色。
-- 已知限制：SSC-RS 只覆盖自车前方 51.2m；`data/test_1` 没有真值位姿，集成验收以合成单测精度 + 真实序列的位姿健康度/位移/历史保留/PNG 差异指标为准；时序局部地图尚未直接接入 costmap/规划器，也未实现 3D 实时渲染（当前输出 BEV PNG/MP4）。
+- 已知限制：SSC-RS 只覆盖自车前方 51.2m；`data/test_1` 没有真值位姿，集成验收以合成单测精度 + 真实序列的位姿健康度/位移/历史保留/PNG 差异指标为准；该示例输出时序 BEV 图像，未将融合后的时序地图送入规划器。三维实时渲染及规划叠加见[自由视角示例](#自由视角与规划叠加)。
 
 #### 相机着色与时序 MP4
 
 `config/occupancy/pipeline_sscrs_temporal_color.json` 在时序模式基础上开启相机彩色投影（Phase 2）：
 
 ```bash
-cd build
-./lidar_app --config ../config/occupancy/pipeline_sscrs_temporal_color.json
-cd ..
-bash tests/acceptance/verify_sscrs_temporal_color.sh
+(cd build && ./lidar_app --config ../config/occupancy/pipeline_sscrs_temporal_color.json)
 ```
 
 - 相机参数：`enable_color: true`、`camera_image_dir: "../data/test_1/image"`、`calib_velo_to_cam: "../data/test_1/calib_velo_to_cam.txt"`、`calib_cam_to_cam: "../data/test_1/calib_cam_to_cam.txt"`、`camera_index: 2`、`camera_image_digits: 10`、`camera_min_depth: 0.5`。
@@ -361,20 +417,23 @@ bash tests/acceptance/verify_sscrs_temporal_color.sh
 bash tests/acceptance/verify_sscrs_temporal_color.sh
 ```
 
-#### nuScenes 真实 LiDAR + 6 相机着色（Phase 3）
+#### nuScenes 场景准备
 
-示例假设官方 nuScenes `v1.0-mini` 位于 `~/dataset/nuscenes`（`samples/LIDAR_TOP` 404 帧、6 路 `samples/CAM_*` 各 404 张、`v1.0-mini/*.json` 标定/位姿/采样元数据、`sweeps/LIDAR_TOP` 3531 帧）。开发期转换工具把原始 nuScenes 转成运行时友好格式（C++ 运行时仍不依赖 Python）：
+配置中的 `../../../dataset/nuscenes` 相对于构建目录。若仓库不在 `~/project/` 下，或数据集放在别处，请同步调整配置内的 `input_path`、`pose_file` 和 `camera_manifest`。
+
+将 nuScenes `v1.0-mini` 解压到 `~/dataset/nuscenes`，确认目录中有 `samples/` 和 `v1.0-mini/`。以下命令为原始点云自由视角和 SSC-RS 着色生成场景文件。只运行 FlashOCC 时，直接使用[下一节](#flashocc-原生占用与三维可视化)的输出目录。
 
 ```bash
 python3 tools/nuscenes/prepare_nuscenes_mini.py \
   --nuscenes-root ~/dataset/nuscenes \
   --output-dir ~/dataset/nuscenes/prepared \
   --scene scene-0103
+```
 
-cd build
-./lidar_app --config ../config/occupancy/pipeline_sscrs_nuscenes_color.json
-cd ..
-bash tests/acceptance/verify_sscrs_nuscenes_color.sh
+使用 `full` 预设时，可以运行六相机着色示例。只体验自由视角时，直接回到[自由视角与规划叠加](#自由视角与规划叠加)。
+
+```bash
+(cd build && ./lidar_app --config ../config/occupancy/pipeline_sscrs_nuscenes_color.json)
 ```
 
 转换输出每个场景 `prepared/<scene>/`：
@@ -390,55 +449,87 @@ bash tests/acceptance/verify_sscrs_nuscenes_color.sh
 - 实测 `scene-0103`：40 帧全部 `color_views=6`、每帧 `color_updated>0`、总计约 1897 万次着色；耗时约 16.5s（~2.4 FPS，32 线 LiDAR + SSC-RS 推理 + 6 相机投影/PNG/MP4 编码）。
 - 已知限制：SSC-RS 使用 SemanticKITTI 64 线预训练权重，直接用于 nuScenes 32 线存在域差异；SSC-RS 仍只输出前方 `51.2m×51.2m×6.4m` 占用，6 相机可利用历史地图表面着色，但无法生成网络从未观测到的侧后方新几何。
 
-#### FlashOCC 原生占用网格 + 3D 彩色可视化（第二步 A）
+#### FlashOCC 原生占用与三维可视化
 
-`config/occupancy/pipeline_flashocc_nuscenes_color.json` 通过 `occupancy_file_infer` 回放离线 FlashOCC 的原生 `200×200×16 @ 0.4m` 占用（`grid.json` 提供尺寸/原点元数据），完整保留 80m×80m 覆盖；`temporal_occupancy_map` 使用 `400×400×16 @ 0.4m` 滚动地图（160m 窗口，z 原点由输入占用包 `origin_z` 自动对齐），开启 `color_surface_only` + `reject_sky_colors`；`temporal_map_visualizer` 同时输出 BEV 与 C++ 3D 光线投射彩色占用（未着色/天空遮挡体素为中性灰，无颜色快照回退语义色）。暂不做 FlashOCC TensorRT/MMDeploy 推理生产化：
+使用 `full` 预设构建。`flashocc_trt_infer` 按点云包的帧号读取 nuScenes 六路关键帧图像和标定，用 TensorRT 在线推理。点云包提供帧号和时间戳，点坐标不参与 FlashOCC 网络计算。当前输入是数据集回放，尚未接入实车相机流。
+
+先准备 nuScenes mini。旧清单缺少反投影矩阵，需重新生成。脚本只选择关键帧，避免同一采样的其他曝光覆盖目标图像。以下命令会重建 `build/out/flashocc/scene-0103/`，同时给规划示例生成同一批关键帧的标注轨迹。
 
 ```bash
-# 1. FlashOCC 离线结果 -> 原生 200x200x16@0.4m 占用文件 + grid.json（需 FlashOCC 环境与 prepared/scene-0103）
-python3 tools/flashocc/convert_flashocc_to_packets.py \
-  --out-dir build/out/flashocc_packets_native
-
-# 2. C++ 管线输出原生 BEV/3D 彩色与语义时序 BEV
-cd build
-./lidar_app --config ../config/occupancy/pipeline_flashocc_nuscenes_color.json
-./lidar_app --config ../config/occupancy/pipeline_flashocc_nuscenes_semantic.json
-cd ..
-
-# 3. 验收原生网格管线
-bash tests/acceptance/verify_flashocc_nuscenes_native.sh
+python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0103 --output-dir build/out/flashocc
+python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes --scene scene-0103 --out build/out/flashocc/tracks.json
 ```
 
-产物：`build/out/flashocc_nuscenes_native/temporal_map_*.png` + `.mp4`（BEV）、`build/out/flashocc_nuscenes_native_3d/temporal_map_3d_*.png` + `.mp4`（3D 彩色占用），语义输出 `build/out/flashocc_nuscenes_native_semantic*`。设计文档见 [FlashOCC 原生网格与 3D 可视化设计](docs/superpowers/specs/2026-12-21-flashocc-native-grid-3d-viz-design.md)；第一步离线对比评估流程与结论保留在 `tools/flashocc/render_flashocc_eval.py` 与 [FlashOCC 离线评估](docs/superpowers/specs/2026-12-21-flashocc-offline-eval.md)。
-
-### 资产与模型准备（首次）
-
-以下资产位于 `build/` 下，默认被 `.gitignore` 忽略：
+在目标 GPU 上构建引擎。导出需要能加载 FlashOCC R50 的 PyTorch、MMCV、MMDetection3D 环境、ONNX 和 TensorRT 10 的 `trtexec`。默认读取同级项目 `../Occ/FlashOCC` 中的 `projects/configs/flashocc/flashocc-r50.py` 和 `ckpts/flashocc-r50-256x704.pth`。以下命令使用本机导出环境，其他环境可替换 Python 和 CUDA 路径，并按目标 GPU 调整 `TORCH_CUDA_ARCH_LIST`。通过 `--flashocc-root`、`--trtexec` 指定工具位置。
 
 ```bash
-# 1. 准备参考环境、SSC-RS 源码、官方权重与 SemanticKITTI 子集
+(
+  export CUDA_HOME="$(realpath ../Occ/.cuda128)"
+  export PATH="$CUDA_HOME/bin:$PATH" TORCH_CUDA_ARCH_LIST=12.0 MAX_JOBS=2
+  ../Occ/.venv_flashocc/bin/python tools/flashocc/build_engines.py
+)
+python3 tests/acceptance/verify_flashocc_trt.py
+```
+
+`build/out/flashocc/engines/` 下的 `camera.plan` 处理六张 1600 × 900 图像，网络输入为 704 × 256。CUDA 按每路 `pixel_depth_to_key_ego` 反投影并累加鸟瞰特征，`occupancy.plan` 输出 18 类分数。CUDA 取最大值并映射到管线类别，空闲为 0。FlashOCC 节点运行时无需 Python、预生成占用包或单目深度引擎。启动时检查引擎接口和标定，缺图、解码失败或推理异常会中止管线。
+
+输出 `OccupancyPacket` 使用 `200 × 200 × 16` 网格，每格 0.4 米，按 X、Y、Z 排列，Z 变化最快。沿用原对照数据的坐标约定，以左前相机曝光时刻为投影参考，网格原点为 `(-40, -40, -1) - lidar_translation`。彩色和语义示例将占用融合到 `400 × 400 × 16` 滚动地图。
+
+```bash
+(cd build && ./lidar_app --config ../config/occupancy/pipeline_flashocc_nuscenes_color.json)
+(cd build && ./lidar_app --config ../config/occupancy/pipeline_flashocc_nuscenes_semantic.json)
+```
+
+输出位于 `build/out/flashocc_nuscenes_native*`，包括 BEV、三维着色和语义地图的 PNG 与 MP4。规划示例另需[在线深度引擎](docs/visualization/free_view.md#在线深度估计)。
+
+**可选的离线对照**使用原有 `test_results_all.pkl` 和 nuScenes 元数据。验收脚本在独立临时目录运行在线节点，推理完成后才读取参考文件。它逐帧检查类别一致率和非空体素 IoU，并验证损坏图像会阻止当前帧规划。两项指标衡量实现一致性，不能替代基于真值的精度评估。
+
+```bash
+python3 tools/flashocc/convert_flashocc_to_packets.py --prepared-scene build/out/flashocc/scene-0103 \
+  --lidar-translation 0.985793 0 1.84019
+python3 tests/acceptance/verify_flashocc_trt.py --reference build/out/flashocc_packets_native
+```
+
+历史记录见 [FlashOCC 原生网格与 3D 可视化设计](docs/superpowers/specs/2026-12-21-flashocc-native-grid-3d-viz-design.md) 和 [离线评估](docs/superpowers/specs/2026-12-21-flashocc-offline-eval.md)。
+
+### SSC-RS 测试资源
+
+[快速开始](#快速开始)读取 `model/` 下的模型。SSC-RS 数值对比测试和 `sscrs_benchmark` 另需 `build/sscrs_assets/export/` 下的权重与引擎，以及 `build/sscrs_assets/fixtures/` 下的参考张量。测试程序可用环境变量 `SSCRS_ASSETS` 指向已有资源目录。
+
+首次准备时，以下脚本会获取参考实现、Python 环境、检查点和 SemanticKITTI 序列 08 的 3 帧数据。生成参考张量需要可用的 GPU 和参考环境。
+
+```bash
 bash tools/sscrs_reference/setup_reference.sh
-
-# 2. 导出运行时权重（SSCR 格式，供 C++/CUDA 读取）
-build/sscrs_ref/venv/bin/python tools/export/sscrs_export.py \
-  --weights build/sscrs_assets/weights/weights_epoch_035.pth \
-  --out build/sscrs_assets/export/sscrs_weights.bin
-
-# 3. 导出 DenseHead ONNX（纯标准算子，无自定义插件）
-build/sscrs_ref/venv/bin/python tools/export/sscrs_export.py \
-  --weights build/sscrs_assets/weights/weights_epoch_035.pth \
-  --onnx build/sscrs_assets/export/dense_head.onnx
-
-# 4. 构建 TensorRT DenseHead 引擎
-bash tools/export/build_sscrs_dense_engine.sh
-
-# 5. （可选）生成 Golden fixtures，供单元测试与 parity 验证
 build/sscrs_ref/venv/bin/python tools/sscrs_reference/export_fixtures.py
+```
+
+如果本机可以加载 Git LFS 提供的引擎，可直接复制测试用文件。`cp -n` 保留目标目录中已有的文件。
+
+```bash
+mkdir -p build/sscrs_assets/export
+cp -n model/sscrs/sscrs_weights.bin model/sscrs/dense_head.engine build/sscrs_assets/export/
+ctest --preset full
+```
+
+如果需要用本机环境重新导出测试模型，可改用以下流程。导出与构建会更新 `build/sscrs_assets/export/` 下的文件。运行配置仍使用 `model/sscrs/`，如需切换模型，请在配置中指定对应的 `model_path` 和 `weights_path`。
+
+```bash
+build/sscrs_ref/venv/bin/python tools/export/sscrs_export.py \
+  --weights build/sscrs_assets/weights/weights_epoch_035.pth \
+  --out build/sscrs_assets/export/sscrs_weights.bin \
+  --onnx build/sscrs_assets/export/dense_head.onnx
+bash tools/export/build_sscrs_dense_engine.sh
+ctest --preset full
 ```
 
 ### 测试与验收
 
+请从仓库根目录调用验收脚本。脚本使用 `build/` 下的程序和数据，部分脚本会清理对应的输出目录。实时回放验收需要 CUDA 和 `ffprobe`。
+
 ```bash
+# 在线六相机深度、FlashOCC 在线推理、A* 路径叠加和实时帧率
+bash tests/acceptance/verify_free_view_realtime.sh --planning
+
 # 评估/可视化集成测试（需要先编译 lidar_app）
 bash tests/acceptance/verify_sscrs_files.sh
 
@@ -451,10 +542,10 @@ bash tests/acceptance/verify_sscrs_temporal_color.sh
 # nuScenes 真实 LiDAR + 6 相机时序着色验收（需先准备 scene-0103）
 bash tests/acceptance/verify_sscrs_nuscenes_color.sh
 
-# FlashOCC 原生 0.4m 占用 + 3D 彩色可视化验收（需先生成 build/out/flashocc_packets_native）
+# FlashOCC 原生 0.4m 占用 + 3D 彩色可视化验收（需先生成 FlashOCC 双引擎和场景）
 bash tests/acceptance/verify_flashocc_nuscenes_native.sh
 
-# 全量验收：SSC-RS 及地图相关 CTest+ benchmark FPS + SSC-RS/现有检测可视化/时序地图/相机着色回归
+# SSC-RS 及地图相关 CTest、基准测试、检测可视化和时序地图回归
 bash tests/acceptance/verify_sscrs_acceptance.sh
 ```
 
@@ -508,13 +599,31 @@ python3 tools/to_ply/sscrs_to_ply.py \
   --pattern '*.bin'
 ```
 
-生成的点云/体素图可直接用 MeshLab、CloudCompare 或 Open3D 打开。例如，当前工作机已将 `data/test_1/pointcloud` 的 108 帧预测结果导出到：
-
-```text
-build/out/ply_test1/pred_000000.ply … pred_000107.ply
-```
+生成的点云或体素图可用 MeshLab、CloudCompare 或 Open3D 打开。
 
 ## 性能
+
+### 自由视角与规划
+
+在 RTX 5060 8GB 上使用 Release 构建，连续运行三次 `bash tests/acceptance/verify_free_view_realtime.sh --planning`。每次回放 nuScenes mini 的 `scene-0103` 共 40 帧。FlashOCC 输入为每路 704 × 256，显示分支的单目深度输入为每路 518 × 294，渲染分辨率为 960 × 540。
+
+| 指标 | 第一次 | 第二次 | 第三次 |
+|---|---|---|---|
+| 建图频率 | 10.04 Hz | 10.02 Hz | 10.01 Hz |
+| 独立渲染频率 | 30.10 Hz | 30.08 Hz | 30.06 Hz |
+| FlashOCC 推理（均值 / P95） | 15.64 / 17.48 ms | 14.64 / 15.55 ms | 14.61 / 16.30 ms |
+| FlashOCC 含读图和解码（均值 / P95） | 23.11 / 25.09 ms | 21.92 / 23.35 ms | 21.59 / 24.15 ms |
+| 深度处理（均值 / P95） | 18.19 / 19.91 ms | 16.79 / 18.10 ms | 16.87 / 19.23 ms |
+| 高斯建图含深度处理（均值 / P95） | 59.68 / 65.66 ms | 55.48 / 63.96 ms | 55.78 / 66.59 ms |
+| 输出视频帧数 | 118 | 118 | 118 |
+
+三次回放均通过[实时验收](tests/acceptance/verify_free_view_realtime.sh)，没有错过渲染帧。40 帧均使用同帧占用代价地图，36 帧有可行路径，另外 4 帧无解。显示节点收到的路径点数逐帧匹配规划结果。与原离线预测对照，体素类别一致率和非空体素 IoU 均约为 99.90%。
+
+测试从文件读取六路图像、点云、位姿和标注轨迹，按 10 Hz 加速回放原始 2 Hz 关键帧。渲染器在相邻地图之间插值，并使用 250 ms 的显示缓冲。实车传感器到控制器的端到端延迟尚未测量。
+
+### PointPillars 单模型历史数据
+
+下表仅统计 RTX 3090 上的检测阶段，不包含跟踪、占用、规划或渲染。
 
 | 阶段 | 延迟 | 说明 |
 |------|------|------|

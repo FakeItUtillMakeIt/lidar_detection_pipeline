@@ -53,7 +53,7 @@ void AsyncPipeline::stop() {
 }
 
 bool AsyncPipeline::isRunning() const {
-    return running_ && (!infer_finished_ || pipeline_->keepOpen());
+    return running_ && !failed_ && (!infer_finished_ || pipeline_->keepOpen());
 }
 
 double AsyncPipeline::getFPS() const {
@@ -76,7 +76,7 @@ void AsyncPipeline::readerLoop() {
 
     // An empty UDP poll is transient. File readers can report EOF immediately.
     auto last_frame = std::chrono::steady_clock::now();
-    while (running_) {
+    while (running_ && !failed_) {
         auto cloud = std::make_shared<PointCloudPacket>();
         if (!source_node->readNext(cloud)) {
             if (source_node->atEnd()) break;
@@ -89,7 +89,7 @@ void AsyncPipeline::readerLoop() {
         }
 
         // 非阻塞推入队列
-        while (running_ && !input_queue_.try_push(cloud)) {
+        while (running_ && !failed_ && !input_queue_.try_push(cloud)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         last_frame = std::chrono::steady_clock::now();
@@ -117,7 +117,13 @@ void AsyncPipeline::inferLoop() {
         if (!cloud) break;  // 队列关闭
 
         // 执行推理（会自动 broadcast 到下游节点）
-        infer_node->pushData(*cloud);
+        try {
+            infer_node->pushData(*cloud);
+        } catch (const std::exception& e) {
+            LOG_ERROR_FMT("[AsyncPipeline {}] Frame {} failed: {}", id_, (*cloud)->frame_id, e.what());
+            failed_ = true;
+            break;
+        }
 
         processed_frames_++;
     }

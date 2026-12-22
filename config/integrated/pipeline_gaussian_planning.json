@@ -7,7 +7,7 @@
       "id": "source",
       "type": "bin_source",
       "params": {
-        "input_path": "../../../dataset/nuscenes/prepared/scene-0103/pointcloud",
+        "input_path": "./out/flashocc/scene-0103/pointcloud",
         "input_type": "bin"
       }
     },
@@ -18,9 +18,11 @@
     },
     {
       "id": "occ_infer",
-      "type": "occupancy_file_infer",
+      "type": "flashocc_trt_infer",
       "params": {
-        "input_dir": "./out/flashocc_packets_native"
+        "model_path": "./out/flashocc/engines/occupancy.plan",
+        "camera_engine": "./out/flashocc/engines/camera.plan",
+        "camera_manifest": "./out/flashocc/scene-0103/cameras.json"
       }
     },
     {
@@ -38,7 +40,7 @@
       "id": "tracks",
       "type": "track_replay",
       "params": {
-        "tracks_file": "./out/free_view/tracks.json"
+        "tracks_file": "./out/flashocc/tracks.json"
       }
     },
     {
@@ -62,7 +64,7 @@
       "type": "pose_estimator",
       "params": {
         "pose_source": "external",
-        "pose_file": "../../../dataset/nuscenes/prepared/scene-0103/poses.csv",
+        "pose_file": "./out/flashocc/scene-0103/poses.csv",
         "pose_format": "csv",
         "odom_voxel_size": 0.4,
         "odom_max_correspondence": 1.0,
@@ -80,7 +82,7 @@
       "id": "map",
       "type": "gaussian_map",
       "params": {
-        "camera_manifest": "../../../dataset/nuscenes/prepared/scene-0103/cameras.json",
+        "camera_manifest": "./out/flashocc/scene-0103/cameras.json",
         "voxel_m": 0.05,
         "radius_m": 0.085,
         "range_m": 60,
@@ -88,7 +90,7 @@
         "max_points": 800000,
         "use_tracks": true,
         "object_frames": 3,
-        "depth_engine": "./out/free_view/engines/depth_v2_small_518.plan",
+        "depth_engine": "./out/free_view/engines/depth_v2_small_294.plan",
         "textured_surfaces": true,
         "sensor_height_m": 1.84,
         "map_hz": 10,
