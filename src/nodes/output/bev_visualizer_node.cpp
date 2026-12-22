@@ -1,7 +1,7 @@
 // src/nodes/output/bev_visualizer_node.cpp
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "bev_visualizer_node.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 #include <cerrno>
 #include <cinttypes>
 #include <cstring>

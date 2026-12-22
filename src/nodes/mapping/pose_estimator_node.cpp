@@ -10,7 +10,7 @@
 #include <vector>
 
 #include "3rd_party/log_mgr/log_mgr.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 
 namespace lidar_core {
 namespace nodes {
@@ -415,6 +415,40 @@ void PoseEstimatorNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     }
 
     broadcast(std::make_shared<core::EgoPosePacket>(out));
+}
+
+
+void configureNode(PoseEstimatorNode& node, const nlohmann::json& params) {
+    nodes::PoseEstimatorConfig pose_cfg;
+    const std::string pose_source = params.value("pose_source", std::string("auto"));
+    if (pose_source == "external") {
+        pose_cfg.mode = nodes::PoseEstimatorMode::External;
+    } else if (pose_source == "lidar_odometry") {
+        pose_cfg.mode = nodes::PoseEstimatorMode::LidarOdometry;
+    } else {
+        if (pose_source != "auto") {
+            LOG_WARN_FMT("[{}] Unknown pose_source '{}', using 'auto'",
+                         node.getName(), pose_source);
+        }
+        pose_cfg.mode = nodes::PoseEstimatorMode::Auto;
+    }
+    pose_cfg.pose_file = params.value("pose_file", std::string(""));
+    pose_cfg.pose_format = params.value("pose_format", std::string("auto"));
+    pose_cfg.odom.voxel_size = params.value("odom_voxel_size", pose_cfg.odom.voxel_size);
+    pose_cfg.odom.max_correspondence = params.value("odom_max_correspondence", pose_cfg.odom.max_correspondence);
+    pose_cfg.odom.max_iterations = params.value("odom_max_iterations", pose_cfg.odom.max_iterations);
+    pose_cfg.odom.min_points = params.value("odom_min_points", pose_cfg.odom.min_points);
+    pose_cfg.odom.max_translation = params.value("odom_max_translation", pose_cfg.odom.max_translation);
+    pose_cfg.odom.max_rotation_deg = params.value("odom_max_rotation_deg", pose_cfg.odom.max_rotation_deg);
+    pose_cfg.odom.max_range = params.value("odom_max_range", pose_cfg.odom.max_range);
+    pose_cfg.odom.max_points = params.value("odom_max_points", pose_cfg.odom.max_points);
+    pose_cfg.odom.convergence_threshold = params.value("odom_convergence_threshold", pose_cfg.odom.convergence_threshold);
+    pose_cfg.reset_translation = params.value("pose_reset_translation", pose_cfg.reset_translation);
+    pose_cfg.reset_rotation_deg = params.value("pose_reset_rotation_deg", pose_cfg.reset_rotation_deg);
+    node.setPoseEstimatorConfig(pose_cfg);
+    LOG_INFO_FMT("[{}] Pose estimator config: source={}, pose_file='{}', format='{}', odom_voxel={}, odom_max_corr={}",
+                 node.getName(), pose_source, pose_cfg.pose_file, pose_cfg.pose_format,
+                 pose_cfg.odom.voxel_size, pose_cfg.odom.max_correspondence);
 }
 
 REGISTER_NODE("pose_estimator", PoseEstimatorNode)

@@ -3,7 +3,6 @@
 #include "lidar_core/core/async_pipeline.h"
 #include "lidar_core/nodes/i_source_node.h"
 #include "lidar_core/nodes/i_infer_node.h"
-#include "nodes/source/bin_source_node.h"
 #include <iostream>
 
 namespace lidar_core {
@@ -66,9 +65,8 @@ double AsyncPipeline::getFPS() const {
 void AsyncPipeline::readerLoop() {
     auto source_node = std::dynamic_pointer_cast<nodes::ISourceNode>(
         pipeline_->getNode("source"));
-    auto bin_source = std::dynamic_pointer_cast<nodes::BinSourceNode>(source_node);
 
-    if (!bin_source) {
+    if (!source_node) {
         LOG_ERROR_FMT("[AsyncPipeline {}] source node not found or wrong type", id_);
         running_ = false;
         return;
@@ -78,7 +76,7 @@ void AsyncPipeline::readerLoop() {
 
     while (running_) {
         auto cloud = std::make_shared<PointCloudPacket>();
-        if (!bin_source->readNext(cloud)) {
+        if (!source_node->readNext(cloud)) {
             break;  // 数据读完
         }
 

@@ -1,7 +1,7 @@
 // src/nodes/control/pid_controller.cpp
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "pid_controller.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 #include <cmath>
 #include <algorithm>
 

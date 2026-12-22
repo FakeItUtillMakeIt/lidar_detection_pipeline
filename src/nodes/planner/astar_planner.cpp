@@ -2,7 +2,7 @@
 // A*路径规划算法实现
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "astar_planner.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 #include <cmath>
 #include <algorithm>
 #include <limits>

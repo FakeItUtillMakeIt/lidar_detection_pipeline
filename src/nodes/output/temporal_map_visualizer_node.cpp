@@ -14,7 +14,7 @@
 #include "temporal_map_3d_renderer.h"
 
 #include "3rd_party/log_mgr/log_mgr.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 
 namespace lidar_core {
 namespace nodes {
@@ -439,6 +439,48 @@ void TemporalMapVisualizerNode::render(const core::TemporalOccupancyPacket& pack
 }
 
 #endif  // WITH_OPENCV
+
+
+void configureNode(TemporalMapVisualizerNode& node, const nlohmann::json& params) {
+    configureNode(static_cast<IOutputNode&>(node), params);
+    node.setScale(params.value("scale", 1));
+    node.setVideoPath(params.value("video_path", std::string("")));
+    node.setVideoFps(params.value("video_fps", 10.0));
+    nodes::Render3DConfig cfg3d;
+    cfg3d.enabled = params.value("enable_3d", cfg3d.enabled);
+    if (params.contains("output_dir_3d") && params["output_dir_3d"].is_string()) {
+        cfg3d.output_dir = params["output_dir_3d"].get<std::string>();
+    }
+    if (params.contains("video_path_3d") && params["video_path_3d"].is_string()) {
+        cfg3d.video_path = params["video_path_3d"].get<std::string>();
+    }
+    cfg3d.width = params.value("render3d_width", cfg3d.width);
+    cfg3d.height = params.value("render3d_height", cfg3d.height);
+    cfg3d.fov_deg = params.value("view3d_fov", cfg3d.fov_deg);
+    cfg3d.max_distance = params.value("view3d_max_distance", cfg3d.max_distance);
+    auto parseVec3 = [&](const char* key, std::array<float, 3>& out) {
+        if (!params.contains(key) || !params[key].is_array() ||
+            params[key].size() != 3) {
+            return;
+        }
+        if (!params[key][0].is_number() || !params[key][1].is_number() ||
+            !params[key][2].is_number()) {
+            return;
+        }
+        out = {params[key][0].get<float>(), params[key][1].get<float>(),
+               params[key][2].get<float>()};
+    };
+    parseVec3("view3d_pos", cfg3d.view_pos);
+    parseVec3("view3d_target", cfg3d.view_target);
+    node.setRender3DConfig(cfg3d);
+    LOG_INFO_FMT("[{}] Temporal map visualizer config: output_dir='{}', output_type='{}', scale={}, video_path='{}', video_fps={:.2f}, enable_3d={}, output_dir_3d='{}', video_path_3d='{}', size_3d={}x{}, fov_3d={:.1f}, max_dist_3d={:.1f}",
+                 node.getName(), node.getOutputDir(),
+                 params.value("output_type", std::string("file")),
+                 node.getScale(), node.getVideoPath(),
+                 node.getVideoFps(), cfg3d.enabled,
+                 cfg3d.output_dir, cfg3d.video_path, cfg3d.width,
+                 cfg3d.height, cfg3d.fov_deg, cfg3d.max_distance);
+}
 
 REGISTER_NODE("temporal_map_visualizer", TemporalMapVisualizerNode)
 

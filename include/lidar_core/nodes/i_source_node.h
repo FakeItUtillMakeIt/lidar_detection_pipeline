@@ -12,6 +12,9 @@ class ISourceNode : public core::Node {
 public:
     using core::Node::Node;
     
+    virtual bool readNext(std::shared_ptr<core::PointCloudPacket> packet) = 0;
+    virtual bool atEnd() const { return false; }
+
     // 设置输入路径
     virtual void setInputPath(const std::string& path) = 0;
     

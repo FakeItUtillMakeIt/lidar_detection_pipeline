@@ -13,7 +13,6 @@
 #include "lidar_core/nodes/i_source_node.h"
 #include "lidar_core/nodes/i_infer_node.h"
 #include "lidar_core/nodes/i_output_node.h"
-#include "src/nodes/source/bin_source_node.h"
 
 #include "3rd_party/log_mgr/log_mgr.h"
 
@@ -59,7 +58,6 @@ static int runSync(const nlohmann::json& config) {
         return 1;
     }
 
-    auto bin_source = std::dynamic_pointer_cast<lidar_core::nodes::BinSourceNode>(source_node);
 
     uint64_t frame_count = 0;
     auto total_start = std::chrono::steady_clock::now();
@@ -70,8 +68,8 @@ static int runSync(const nlohmann::json& config) {
 
     while (g_running && pipeline->isRunning()) {
         auto cloud_packet = std::make_shared<lidar_core::core::PointCloudPacket>();
-        if (bin_source && !bin_source->readNext(cloud_packet)) {
-            if (bin_source->atEnd() && !pipeline->keepOpen()) break;
+        if (!source_node->readNext(cloud_packet)) {
+            if (source_node->atEnd() && !pipeline->keepOpen()) break;
             if (idle_count < kIdleLimit) ++idle_count;
             if (idle_count >= kIdleLimit && !pipeline->keepOpen()) {
                 LOG_INFO_FMT("[Main] No data for {} consecutive polls, exiting", idle_count);

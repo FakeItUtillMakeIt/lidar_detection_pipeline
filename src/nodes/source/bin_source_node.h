@@ -23,10 +23,10 @@ public:
     void stop() override;
     void pushData(std::shared_ptr<core::BasePacket> packet) override;
 
-    bool atEnd() const;
+    bool atEnd() const override;
 
     // 读取下一帧数据
-    bool readNext(std::shared_ptr<core::PointCloudPacket> packet);
+    bool readNext(std::shared_ptr<core::PointCloudPacket> packet) override;
 
 private:
     std::string input_path_;

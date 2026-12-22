@@ -1,5 +1,5 @@
-// src/nodes/registry/node_factory.cpp
-#include "node_factory.h"
+// src/core/node_factory.cpp
+#include "lidar_core/core/node_factory.h"
 #include <iostream>
 #include <unordered_map>
 

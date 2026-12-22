@@ -2,7 +2,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "occupancy_costmap_node.h"
 
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 #include "lidar_core/core/ego_marker.hpp"
 
 #include <algorithm>

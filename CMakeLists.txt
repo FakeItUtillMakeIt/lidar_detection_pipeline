@@ -1,12 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
 
 # CUDA 编译器和架构 (可以通过 -D 覆盖，例如 -DCMAKE_CUDA_ARCHITECTURES=89)
-if(NOT CMAKE_CUDA_COMPILER)
-    set(CMAKE_CUDA_COMPILER "/usr/local/cuda-13.1/bin/nvcc" CACHE STRING "CUDA compiler path")
-endif()
-if(NOT CMAKE_CXX_COMPILER)
-    set(CMAKE_CXX_COMPILER "/usr/bin/g++-9" CACHE STRING "C++ compiler path")
-endif()
 if(NOT CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES "86" CACHE STRING "CUDA architectures (e.g. 86 for Ampere, 89 for Ada)")
 endif()
@@ -102,7 +96,7 @@ add_library(lidar_core SHARED
     src/core/node.cpp
     src/core/pipeline_manager.cpp
     src/core/async_pipeline.cpp
-    src/nodes/registry/node_factory.cpp
+    src/core/node_factory.cpp
     ${PROJECT_SOURCE_DIR}/3rd_party/log_mgr/log_mgr.cpp
 )
 
@@ -235,7 +229,7 @@ endif()
 
 # 跟踪节点
 set(TRACK_NODE_SOURCES
-    src/nodes/registry/node_registry.cpp
+    src/nodes/registry/parameters.cpp
 )
 
 if(WITH_TRACK)
@@ -324,6 +318,7 @@ endif()
 add_executable(lidar_app example/main.cpp 
     ${PROJECT_SOURCE_DIR}/3rd_party/log_mgr/log_mgr.cpp)
 
+target_link_options(lidar_app PRIVATE "LINKER:--no-as-needed")
 target_link_libraries(lidar_app
     PRIVATE
         lidar_core

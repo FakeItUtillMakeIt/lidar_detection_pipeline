@@ -2,7 +2,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "bin_source_node.h"
 #include "bin_reader.hpp"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 #include <iostream>
 
 namespace lidar_core {

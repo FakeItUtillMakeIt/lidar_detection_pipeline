@@ -8,7 +8,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "camera_color_projector.h"
 #include "multi_camera_color_projector.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 
 namespace lidar_core {
 namespace nodes {
@@ -220,6 +220,44 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
     for (auto& out : outputs) {
         broadcast(out);
     }
+}
+
+
+void configureNode(TemporalOccupancyMapNode& node, const nlohmann::json& params) {
+    core::TemporalMapConfig map_cfg;
+    map_cfg.resolution = params.value("resolution", map_cfg.resolution);
+    map_cfg.map_width = params.value("map_width", map_cfg.map_width);
+    map_cfg.map_height = params.value("map_height", map_cfg.map_height);
+    map_cfg.map_depth = params.value("map_depth", map_cfg.map_depth);
+    map_cfg.recenter_threshold_cells = params.value("recenter_threshold_cells", map_cfg.recenter_threshold_cells);
+    map_cfg.z_recenter_threshold_cells = params.value("z_recenter_threshold_cells", map_cfg.z_recenter_threshold_cells);
+    map_cfg.hit_alpha = params.value("hit_alpha", map_cfg.hit_alpha);
+    map_cfg.conflict_alpha = params.value("conflict_alpha", map_cfg.conflict_alpha);
+    map_cfg.miss_alpha = params.value("miss_alpha", map_cfg.miss_alpha);
+    map_cfg.occupied_threshold = params.value("occupied_threshold", map_cfg.occupied_threshold);
+    map_cfg.min_confidence = params.value("min_confidence", map_cfg.min_confidence);
+    map_cfg.decay_half_life_s = params.value("decay_half_life_s", map_cfg.decay_half_life_s);
+    map_cfg.decay_sweep_interval_frames = params.value("decay_sweep_interval_frames", map_cfg.decay_sweep_interval_frames);
+    map_cfg.nominal_frame_dt_s = params.value("nominal_frame_dt_s", map_cfg.nominal_frame_dt_s);
+    map_cfg.use_free_space_clearing = params.value("use_free_space_clearing", map_cfg.use_free_space_clearing);
+    map_cfg.enable_color = params.value("enable_color", map_cfg.enable_color);
+    map_cfg.color_surface_only = params.value("color_surface_only", map_cfg.color_surface_only);
+    map_cfg.reject_sky_colors = params.value("reject_sky_colors", map_cfg.reject_sky_colors);
+    map_cfg.max_pending_frames = params.value("max_pending_frames", map_cfg.max_pending_frames);
+    map_cfg.camera_image_dir = params.value("camera_image_dir", map_cfg.camera_image_dir);
+    map_cfg.calib_velo_to_cam = params.value("calib_velo_to_cam", map_cfg.calib_velo_to_cam);
+    map_cfg.calib_cam_to_cam = params.value("calib_cam_to_cam", map_cfg.calib_cam_to_cam);
+    map_cfg.camera_index = params.value("camera_index", map_cfg.camera_index);
+    map_cfg.camera_image_digits = params.value("camera_image_digits", map_cfg.camera_image_digits);
+    map_cfg.camera_min_depth = params.value("camera_min_depth", map_cfg.camera_min_depth);
+    map_cfg.camera_manifest = params.value("camera_manifest", map_cfg.camera_manifest);
+    node.setTemporalMapConfig(map_cfg);
+    LOG_INFO_FMT("[{}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s, color={} (surface_only={}, reject_sky={}), camera_image_dir='{}', camera_manifest='{}'",
+                 node.getName(), map_cfg.map_width, map_cfg.map_height, map_cfg.map_depth,
+                 map_cfg.resolution, map_cfg.recenter_threshold_cells,
+                 map_cfg.decay_half_life_s, map_cfg.enable_color,
+                 map_cfg.color_surface_only, map_cfg.reject_sky_colors,
+                 map_cfg.camera_image_dir, map_cfg.camera_manifest);
 }
 
 REGISTER_NODE("temporal_occupancy_map", TemporalOccupancyMapNode)

@@ -1,5 +1,5 @@
 #pragma once
-#include "nodes/registry/node_factory.h"
+#include "lidar_core/core/node_factory.h"
 
 namespace lidar_core::nodes::view {
 // Unlike the legacy registrar these nodes consume their parameters at construction.

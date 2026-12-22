@@ -2,7 +2,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "cloud_fanout_node.h"
 
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 
 namespace lidar_core {
 namespace nodes {

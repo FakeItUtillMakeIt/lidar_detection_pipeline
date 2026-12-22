@@ -7,7 +7,7 @@
 #include "nodes/output/free_view/timeline.h"
 #include "nodes/output/free_view/raster.h"
 #include "nodes/mapping/gaussian_map.h"
-#include "nodes/registry/node_factory.h"
+#include "lidar_core/core/node_factory.h"
 
 namespace lidar_core::nodes::view {
 namespace {

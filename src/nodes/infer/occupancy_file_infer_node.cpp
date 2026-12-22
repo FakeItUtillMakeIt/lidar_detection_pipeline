@@ -10,7 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "3rd_party/log_mgr/log_mgr.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 
 namespace lidar_core {
 namespace nodes {

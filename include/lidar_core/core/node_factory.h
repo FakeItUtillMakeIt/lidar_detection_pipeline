@@ -1,4 +1,3 @@
-// src/nodes/registry/node_factory.h
 #pragma once
 
 #include "lidar_core/core/node.h"
@@ -25,21 +24,5 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-template<typename T>
-class NodeRegistrar {
-public:
-    NodeRegistrar(const std::string& type) {
-        NodeFactory::instance().registerCreator(type, [](const nlohmann::json&) -> std::shared_ptr<Node> {
-            return std::make_shared<T>();
-        });
-    }
-};
-
 } // namespace core
 } // namespace lidar_core
-
-// 注册宏
-#define REGISTER_NODE(type, full_class_name) \
-    namespace { \
-        static lidar_core::core::NodeRegistrar<full_class_name> _node_registrar(type); \
-    }
