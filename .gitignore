@@ -43,6 +43,7 @@
 # Build directories / CMake artifacts
 /[Bb]uild*/
 CMakeCache.txt
+CMakeUserPresets.json
 CMakeFiles/
 cmake_install.cmake
 compile_commands.json
@@ -53,8 +54,8 @@ CTestTestfile.cmake
 **/out/
 /logs/
 *.log
-core
-core.*
+/core
+/core.*
 
 # Python
 __pycache__/
