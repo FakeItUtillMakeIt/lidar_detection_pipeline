@@ -428,6 +428,13 @@ std::shared_ptr<Node> Pipeline::getNode(const std::string& name) {
     return nullptr;
 }
 
+bool Pipeline::keepOpen() const {
+    for (const auto& item : nodes_) {
+        if (item.second->keepOpen()) return true;
+    }
+    return false;
+}
+
 bool Pipeline::isRunning() const {
     std::lock_guard<std::mutex> lock(mutex_);
     for (const auto& node : nodes_) {

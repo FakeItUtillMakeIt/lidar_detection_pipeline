@@ -1,0 +1,100 @@
+{
+  "pipeline": {
+    "id": "lidar_gaussian_view"
+  },
+  "nodes": [
+    {
+      "id": "source",
+      "type": "bin_source",
+      "params": {
+        "input_path": "../../../dataset/nuscenes/prepared/scene-0103/pointcloud",
+        "input_type": "bin"
+      }
+    },
+    {
+      "id": "infer",
+      "type": "cloud_fanout",
+      "params": {}
+    },
+    {
+      "id": "pose_estimator",
+      "type": "pose_estimator",
+      "params": {
+        "pose_source": "external",
+        "pose_file": "../../../dataset/nuscenes/prepared/scene-0103/poses.csv",
+        "pose_format": "csv",
+        "odom_voxel_size": 0.4,
+        "odom_max_correspondence": 1.0,
+        "odom_max_iterations": 12,
+        "odom_min_points": 50,
+        "odom_max_translation": 2.0,
+        "odom_max_rotation_deg": 20.0,
+        "odom_max_range": 50.0,
+        "odom_max_points": 2000,
+        "pose_reset_translation": 1.0,
+        "pose_reset_rotation_deg": 10.0
+      }
+    },
+    {
+      "id": "map",
+      "type": "gaussian_map",
+      "params": {
+        "camera_manifest": "../../../dataset/nuscenes/prepared/scene-0103/cameras.json",
+        "voxel_m": 0.05,
+        "radius_m": 0.085,
+        "range_m": 60,
+        "history_frames": 12,
+        "max_points": 800000,
+        "use_tracks": false,
+        "object_frames": 3,
+        "depth_dir": ""
+      }
+    },
+    {
+      "id": "map_vis",
+      "type": "free_view_visualizer",
+      "params": {
+        "view3d_mode": "orbit",
+        "view3d_target": [
+          0,
+          0,
+          -1.25
+        ],
+        "view3d_distance": 17,
+        "view3d_elevation": 38,
+        "view3d_azimuth": 180,
+        "view3d_orbit_dps": 36,
+        "view3d_interactive": false,
+        "view3d_history": 12,
+        "render3d_width": 960,
+        "render3d_height": 540,
+        "video_fps": 4,
+        "video_path_3d": "./out/free_view/lidar.mp4",
+        "view3d_renderer": "gaussian",
+        "view3d_device": "auto"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "source",
+      "to": "infer"
+    },
+    {
+      "from": "infer",
+      "to": "pose_estimator"
+    },
+    {
+      "from": "infer",
+      "to": "map"
+    },
+    {
+      "from": "pose_estimator",
+      "to": "map"
+    },
+    {
+      "from": "map",
+      "to": "map_vis"
+    }
+  ]
+}
