@@ -6,7 +6,8 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = {"timestamp_manifest", "model_path", "weights_path", "pose_file", "camera_manifest", "camera_engine", "depth_engine",
+MODEL_FILES = {"model_path", "weights_path", "camera_engine", "depth_engine"}
+FILES = MODEL_FILES | {"timestamp_manifest", "pose_file", "camera_manifest",
          "calib_velo_to_cam", "calib_cam_to_cam", "tracks_file"}
 DIRECTORIES = {"input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
 REQUIRED = {
@@ -20,7 +21,7 @@ REQUIRED = {
 }
 
 
-def validate(config, work_dir):
+def validate(config, work_dir, models_only=False):
     if not config["pipeline"]["id"]:
         raise ValueError("missing pipeline.id")
     nodes = {}
@@ -50,13 +51,14 @@ def validate(config, work_dir):
             raise ValueError(f"{name} mixes online and cached depth")
         if work_dir is None:
             continue
-        for key in sorted((FILES | DIRECTORIES | {"input_path"}) & params.keys()):
+        keys = MODEL_FILES if models_only else FILES | DIRECTORIES | {"input_path"}
+        for key in sorted(keys & params.keys()):
             if not params[key]:
                 continue
             path = work_dir / params[key]
             if key in FILES:
                 valid = path.is_file() and path.stat().st_size > 0
-                if valid and key in {"model_path", "weights_path", "depth_engine", "camera_engine"}:
+                if valid and key in MODEL_FILES:
                     with path.open("rb") as stream:
                         if stream.read(64).startswith(b"version https://git-lfs.github.com/spec/"):
                             raise ValueError(f"{name}.{key} is a Git LFS pointer, run git lfs pull")
@@ -65,7 +67,11 @@ def validate(config, work_dir):
             else:
                 valid = path.is_dir()
             if not valid:
-                raise ValueError(f"{name}.{key} missing or invalid at {path.resolve()}")
+                hint = ""
+                if key in MODEL_FILES:
+                    hint = (", see tools/flashocc/build_engines.py" if kind == "flashocc_trt_infer"
+                            else ", run git lfs pull")
+                raise ValueError(f"{name}.{key} missing or invalid at {path.resolve()}{hint}")
     if nodes.get("source") not in {"bin_source", "flashocc_camera_source"} or "infer" not in nodes:
         raise ValueError("lidar_app requires source and infer entry nodes")
     camera_source = nodes["source"] == "flashocc_camera_source"
@@ -122,7 +128,10 @@ def validate(config, work_dir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("configs", nargs="*", type=Path, help="default: all bundled pipelines")
-    parser.add_argument("--assets", action="store_true", help="check input files and directories")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--models-only", action="store_true",
+                        help="check runtime model files without requiring scene data")
+    checks.add_argument("--assets", action="store_true", help="check input files and directories")
     parser.add_argument("--work-dir", type=Path, default=ROOT / "build")
     args = parser.parse_args()
     paths = args.configs or sorted((ROOT / "config").rglob("pipeline*.json"))
@@ -131,7 +140,8 @@ def main():
     failed = 0
     for path in paths:
         try:
-            validate(json.loads(path.read_text()), args.work_dir if args.assets else None)
+            work_dir = args.work_dir if args.assets or args.models_only else None
+            validate(json.loads(path.read_text()), work_dir, args.models_only)
         except (OSError, KeyError, TypeError, ValueError) as error:
             print(f"{path}: {error}", file=sys.stderr)
             failed += 1

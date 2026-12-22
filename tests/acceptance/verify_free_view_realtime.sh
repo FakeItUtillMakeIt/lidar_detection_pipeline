@@ -2,8 +2,10 @@
 # Throughput and frame-count check on the 40-frame scene-0103 replay.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../../build"
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+work="$root/build"
+mkdir "$work"
 python3 - "$work" "$@" <<'PY'
 import argparse
 import json
@@ -28,10 +30,11 @@ if args.fusion:
 if args.vision:
     path = Path('../config/integrated/pipeline_vision_gaussian_planning.json')
     # Isolated working directory with no point clouds, annotations or cached predictions.
-    for asset in ['flashocc/engines/camera.plan', 'flashocc/engines/occupancy.plan',
-                  'free_view/engines/depth_v2_small_294.plan', 'vision/scene-0103/cameras.json',
-                  'vision/scene-0103/images', 'vision/scene-0103/poses.csv']:
-        source = Path('out') / asset
+    for source in map(Path, [
+            '../model/flashocc/camera.plan', '../model/flashocc/occupancy.plan',
+            '../model/depth_anything_v2/depth_v2_small_294.plan',
+            'out/vision/scene-0103/cameras.json', 'out/vision/scene-0103/images',
+            'out/vision/scene-0103/poses.csv']):
         dest = args.work / source
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.symlink_to(source.resolve(strict=True))

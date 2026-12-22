@@ -89,4 +89,7 @@ if __name__ == '__main__':
     parser.add_argument('--reference', type=Path, help='optional native packet directory')
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
-        verify(Path(tmp), args.reference)
+        work = Path(tmp)/'build'
+        work.mkdir()
+        (work.parent/'model').symlink_to(ROOT/'model', target_is_directory=True)
+        verify(work, args.reference)

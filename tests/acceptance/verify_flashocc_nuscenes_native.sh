@@ -14,7 +14,9 @@ mkdir -p "$LOG_DIR"
 python3 "$REPO_ROOT/tools/validation/check_configs.py" --assets \
     "$REPO_ROOT"/config/occupancy/pipeline_flashocc_nuscenes_{color,semantic}.json
 
-cd "$LOG_DIR"
+ln -s "$REPO_ROOT/model" "$LOG_DIR/model"
+mkdir "$LOG_DIR/build"
+cd "$LOG_DIR/build"
 mkdir out
 ln -s "$BUILD_DIR/out/flashocc" out/flashocc
 

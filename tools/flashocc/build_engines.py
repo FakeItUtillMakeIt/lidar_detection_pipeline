@@ -1,99 +1,66 @@
 #!/usr/bin/env python3
 """Export FlashOCC R50 image and BEV networks. Runtime pooling is implemented in CUDA."""
 import argparse
-import os
+import hashlib
 from pathlib import Path
 import shutil
 import subprocess
-import sys
+import tempfile
 
-import torch
-from torch import nn
-
-
-class CameraEncoder(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.backbone = model.img_backbone
-        self.neck = model.img_neck
-        self.depth_net = model.img_view_transformer.depth_net
-
-    def forward(self, images):
-        feature = self.neck(self.backbone(images))[0]
-        encoded = self.depth_net(feature)
-        return encoded[:, :88].softmax(dim=1), encoded[:, 88:].permute(0, 2, 3, 1)
+MODEL_DIR = Path(__file__).resolve().parents[2] / 'model/flashocc'
+CHECKPOINT = 'flashocc-r50-256x704.pth'
+CHECKPOINT_SHA256 = '99f08ddb759f29adb31a6dcae088f9b159a756db56e533f3d5b65d411c75021b'
+CHECKPOINT_URL = 'https://drive.google.com/file/d/1k9BzXB2nRyvXhqf7GQx3XNSej6Oq6I-B/view'
+NAMES = ('camera', 'occupancy')
 
 
-class StableSoftplus(nn.Module):
-    def forward(self, x):
-        # TensorRT can overflow exp(x) in FP16 even on normal camera frames.
-        return torch.relu(x) + torch.log1p(torch.exp(-torch.abs(x)))
-
-
-class OccupancyHead(nn.Module):
-    def __init__(self, model):
-        super().__init__()
-        self.backbone = model.img_bev_encoder_backbone
-        self.neck = model.img_bev_encoder_neck
-        self.head = model.occ_head
-        activation = self.head.predicter[1]
-        if not isinstance(activation, nn.Softplus) or activation.beta != 1:
-            raise ValueError('Expected the R50 Softplus activation')
-        self.head.predicter[1] = StableSoftplus()
-
-    def forward(self, bev):
-        x = self.backbone(bev.permute(0, 3, 1, 2))
-        return self.head(self.neck(x))
+def verify_checkpoint(path):
+    if not path.is_file():
+        raise FileNotFoundError(f'Download {CHECKPOINT_URL} to {path}')
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(chunk)
+    if digest.hexdigest() != CHECKPOINT_SHA256:
+        raise ValueError(f'Unexpected FlashOCC M1 checkpoint at {path}, expected {CHECKPOINT_SHA256}')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--flashocc-root', type=Path,
                         default=Path(__file__).resolve().parents[3] / 'Occ/FlashOCC')
-    parser.add_argument('--out', type=Path, default=Path('build/out/flashocc/engines'))
+    parser.add_argument('--out', type=Path, default=MODEL_DIR)
     parser.add_argument('--trtexec', default=shutil.which('trtexec') or '/usr/src/tensorrt/bin/trtexec')
-    parser.add_argument('--onnx-only', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--onnx-only', action='store_true')
+    mode.add_argument('--from-onnx', action='store_true', help='Reuse model/flashocc ONNX without PyTorch')
     args = parser.parse_args()
+    if not args.onnx_only:
+        executable = shutil.which(args.trtexec)
+        if not executable:
+            parser.error('Install TensorRT 10 and pass --trtexec /path/to/trtexec')
+        args.trtexec = str(Path(executable).resolve())
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    root = args.flashocc_root.resolve()
-    # The upstream registry imports extensions with paths relative to its checkout.
-    os.chdir(root)
-    sys.path.insert(0, str(root))
-    from mmcv import Config
-    from mmdet3d.models import build_model
-    import projects.mmdet3d_plugin  # noqa: F401
-
-    cfg = Config.fromfile('projects/configs/flashocc/flashocc-r50.py')
-    cfg.model.img_backbone.pretrained = None
-    model = build_model(cfg.model)
-    checkpoint = torch.load('ckpts/flashocc-r50-256x704.pth', map_location='cpu', weights_only=False)
-    model.load_state_dict(checkpoint['state_dict'], strict=True)
-    model.eval()
-    torch.set_num_threads(4)
-    graphs = [
-        ('camera', CameraEncoder(model), 'images', (6, 3, 256, 704),
-         {'depth': (6, 88, 16, 44), 'features': (6, 16, 44, 64)}),
-        ('occupancy', OccupancyHead(model), 'bev', (1, 200, 200, 64),
-         {'logits': (1, 200, 200, 16, 18)}),
-    ]
-    with torch.no_grad():
-        for name, network, input_name, shape, outputs in graphs:
-            example = torch.zeros(shape)
-            network.eval()
-            result = network(example)
-            actual = result if isinstance(result, tuple) else (result,)
-            if [tuple(x.shape) for x in actual] != list(outputs.values()):
-                raise ValueError(f'Unexpected {name} outputs: {[x.shape for x in actual]}')
-            torch.onnx.export(network, example, str(out / f'{name}.onnx'), dynamo=False,
-                              input_names=[input_name], output_names=list(outputs), opset_version=17)
-    if not args.onnx_only:
-        for name, *_ in graphs:
-            tmp = out / f'{name}.plan.tmp'
-            subprocess.run([args.trtexec, f'--onnx={out}/{name}.onnx', '--fp16',
-                            f'--saveEngine={tmp}', f'--timingCacheFile={out}/flashocc.timing',
-                            '--skipInference'], check=True)
-            tmp.replace(out / f'{name}.plan')
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        stage = Path(tmp)
+        if not args.from_onnx:
+            root = args.flashocc_root.resolve()
+            checkpoint = root/'ckpts'/CHECKPOINT
+            verify_checkpoint(checkpoint)
+            from export_onnx import export_onnx
+            export_onnx(root, stage, checkpoint)
+        if not args.onnx_only:
+            for name in NAMES:
+                graph = (MODEL_DIR if args.from_onnx else stage)/f'{name}.onnx'
+                if not graph.is_file() or graph.stat().st_size < 1024:
+                    parser.error(f'Missing ONNX at {graph}, export FlashOCC first')
+                subprocess.run([args.trtexec, f'--onnx={graph}', '--fp16',
+                                f'--saveEngine={stage}/{name}.plan',
+                                f'--timingCacheFile={out}/flashocc.timing', '--skipInference'], check=True)
+        for path in stage.iterdir():
+            path.replace(out/path.name)
+            print(f'Installed {out/path.name}')
 
 
 if __name__ == '__main__':

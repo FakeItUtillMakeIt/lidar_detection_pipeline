@@ -14,8 +14,8 @@
       "id": "infer",
       "type": "flashocc_trt_infer",
       "params": {
-        "model_path": "./out/flashocc/engines/occupancy.plan",
-        "camera_engine": "./out/flashocc/engines/camera.plan",
+        "model_path": "../model/flashocc/occupancy.plan",
+        "camera_engine": "../model/flashocc/camera.plan",
         "input_type": "camera"
       }
     },

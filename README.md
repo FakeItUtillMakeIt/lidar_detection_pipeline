@@ -23,6 +23,8 @@ python3 tools/validation/check_configs.py --assets --work-dir build-perception c
 
 运行结束时应看到 `Processed 10 frames`。检测结果写入 `build-perception/out/perception/detections/000000.txt` 至 `000009.txt`。占用分支在内存中生成 `OccupancyPacket`，每帧日志包含 `Inferred frame_id` 和 `voxels=2097152`。这个示例没有规划、控制或显示节点。
 
+相机与融合示例使用 `model/flashocc/` 下的两个本地引擎，需先按 [FlashOCC 准备步骤](#flashocc-原生占用与三维可视化)导出。两档在线深度引擎和对应 ONNX 随 Git LFS 分发。准备场景数据前可用 `python3 tools/validation/check_configs.py --models-only` 检查全部配置引用的运行时模型。
+
 ### 选择运行场景
 
 | 目标 | 构建预设 | 配置 | 输入 |
@@ -47,7 +49,7 @@ python3 tools/validation/check_configs.py --assets --work-dir build-perception c
 | `src/common/` | CUDA 和 TensorRT 公共代码 |
 | `src/nodes/` | 输入、感知、定位、建图、规划、控制、可视化、文件输出和节点注册 |
 | `config/` | `detection/` 检测、`occupancy/` 占用、`planning/` 规划、`visualization/` 回放、`integrated/` 联合示例 |
-| `model/`、`assets/` | Git LFS 模型及其校验清单 |
+| `model/`、`assets/` | 模型和引擎、来源与许可说明、Git LFS 文件校验清单 |
 | `resource/` | 规划演示视频和参考图 |
 | `data/` | 仓库示例点云。额外的 `test_1/` 序列由本地准备 |
 | `tests/` | `unit/` 按模块组织的 GTest、`integration/` 诊断程序、`acceptance/` 验收脚本 |
@@ -173,7 +175,7 @@ python3 tools/validation/check_configs.py
 ctest --preset full -E '^(weights|sparse_ops|preprocess|sparse_conv|semantic_branch|dense_engine|sscrs_engine|occupancy_infer_node)$'
 ```
 
-在安装了 Python 3 的完整构建中，基础测试共 15 项。要运行全部 23 项，请先[准备 SSC-RS 测试资源](#ssc-rs-测试资源)，再执行 `ctest --preset full`。仅下载 Git LFS 模型不会生成参考张量。
+在安装了 Python 3 的完整构建中，基础测试共 17 项。要运行全部 25 项，请先[准备 SSC-RS 测试资源](#ssc-rs-测试资源)，再执行 `ctest --preset full`。仅下载 Git LFS 模型不会生成参考张量。
 
 未使用预设时可运行 `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release`。编译器由 CMake 自动查找，首次配置可通过 `CXX`、`CUDACXX` 或对应的 CMake 变量指定。默认 CUDA 架构为 86，可传 `-DCMAKE_CUDA_ARCHITECTURES=89` 等参数。非标准 TensorRT 安装可设置 `TensorRT_Inc` 和 `TensorRT_Lib`。若旧缓存中的 Release 优化参数为空，运行 `cmake --preset full -U CMAKE_CXX_FLAGS_RELEASE` 后重新构建。
 
@@ -275,7 +277,7 @@ cmake --build --preset offline-view -j4
 (cd build-offline-view && ./lidar_app --config ../config/visualization/pipeline_gaussian_view.json --interactive)
 ```
 
-查看规划叠加时，使用 `full` 构建，并按[在线深度估计](docs/visualization/free_view.md#在线深度估计)构建 294 档深度引擎，再按 [FlashOCC 在线推理](#flashocc-原生占用与三维可视化)准备场景、轨迹和两个占用引擎。运行前可单独检查这个配置。
+查看规划叠加时，使用 `full` 构建，并按[在线深度估计](docs/visualization/free_view.md#在线深度估计)准备 294 档深度引擎，再按 [FlashOCC 在线推理](#flashocc-原生占用与三维可视化)准备场景、轨迹和两个占用引擎。运行前可单独检查这个配置。
 
 ```bash
 python3 tools/validation/check_configs.py --assets config/integrated/pipeline_gaussian_planning.json
@@ -523,7 +525,9 @@ python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0103 --output-dir 
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes --scene scene-0103 --out build/out/flashocc/tracks.json
 ```
 
-在目标 GPU 上构建引擎。导出需要能加载 FlashOCC R50 的 PyTorch、MMCV、MMDetection3D 环境、ONNX 和 TensorRT 10 的 `trtexec`。默认读取同级项目 `../Occ/FlashOCC` 中的 `projects/configs/flashocc/flashocc-r50.py` 和 `ckpts/flashocc-r50-256x704.pth`。以下命令使用本机导出环境，其他环境可替换 Python 和 CUDA 路径，并按目标 GPU 调整 `TORCH_CUDA_ARCH_LIST`。通过 `--flashocc-root`、`--trtexec` 指定工具位置。
+在目标 GPU 上构建引擎。首次使用请从 [FlashOCC 官方模型表](https://github.com/Yzichen/FlashOCC#main-results)获取 [M1 R50 256×704 权重](https://drive.google.com/file/d/1k9BzXB2nRyvXhqf7GQx3XNSej6Oq6I-B/view)，放到 FlashOCC 源码目录的 `ckpts/flashocc-r50-256x704.pth`。脚本在加载前校验 SHA-256，默认同时导出 ONNX 和 FP16 引擎。已有这两份 ONNX 时可直接运行 `python3 tools/flashocc/build_engines.py --from-onnx`，只需 TensorRT 10 和 Python 标准库。详见[模型来源与校验](assets/README.md)。
+
+从权重导出需要能加载 FlashOCC R50 的 PyTorch、MMCV、MMDetection3D 环境、ONNX 和 TensorRT 10 的 `trtexec`。默认读取同级项目 `../Occ/FlashOCC` 中的 `projects/configs/flashocc/flashocc-r50.py` 和 `ckpts/flashocc-r50-256x704.pth`。以下命令使用本机导出环境，其他环境可替换 Python 和 CUDA 路径，并按目标 GPU 调整 `TORCH_CUDA_ARCH_LIST`。通过 `--flashocc-root`、`--trtexec` 指定工具位置。
 
 ```bash
 (
@@ -534,7 +538,7 @@ python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes --scene scene-0103
 python3 tests/acceptance/verify_flashocc_trt.py
 ```
 
-`build/out/flashocc/engines/` 下的 `camera.plan` 处理六张 1600 × 900 图像，网络输入为 704 × 256。CUDA 按每路 `pixel_depth_to_key_ego` 反投影并累加鸟瞰特征，`occupancy.plan` 输出 18 类分数。CUDA 取最大值并映射到管线类别，空闲为 0。FlashOCC 节点运行时无需 Python、预生成占用包或单目深度引擎。启动时检查引擎接口和标定，缺图、解码失败或推理异常会中止管线。
+`model/flashocc/` 下的 `camera.plan` 处理六张 1600 × 900 图像，网络输入为 704 × 256。CUDA 按每路 `pixel_depth_to_key_ego` 反投影并累加鸟瞰特征，`occupancy.plan` 输出 18 类分数。CUDA 取最大值并映射到管线类别，空闲为 0。FlashOCC 节点运行时无需 Python、预生成占用包或单目深度引擎。启动时检查引擎接口和标定，缺图、解码失败或推理异常会中止管线。
 
 输出 `OccupancyPacket` 使用 `200 × 200 × 16` 网格，每格 0.4 米，按 X、Y、Z 排列，Z 变化最快。沿用原对照数据的坐标约定，以左前相机曝光时刻为投影参考，网格原点为 `(-40, -40, -1) - lidar_translation`。彩色和语义示例将占用融合到 `400 × 400 × 16` 滚动地图。
 

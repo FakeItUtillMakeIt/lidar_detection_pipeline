@@ -47,7 +47,7 @@
         "max_points": 800000,
         "use_tracks": false,
         "object_frames": 3,
-        "depth_engine": "./out/free_view/engines/depth_v2_small_518.plan",
+        "depth_engine": "../model/depth_anything_v2/depth_v2_small_518.plan",
         "tracks_file": "./out/free_view/tracks.json",
         "textured_surfaces": true,
         "sensor_height_m": 1.84,

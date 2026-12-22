@@ -50,25 +50,25 @@ cd build
 
 先准备 scene-0103 的点云、六相机图片与投影清单、外部位姿。示例使用标注轨迹，可将 `tracks_file` 置空以跳过轨迹。输入仍来自文件回放，深度图和补点在每次运行时从当前图像和点云生成，直接送入建图节点。无需预先生成深度 PNG 和补点 BIN。
 
-在仓库根目录构建。模型导出使用 PyTorch、Transformers、ONNX 和 TensorRT 10 的 `trtexec`，本机验证版本为 PyTorch 2.11、Transformers 5.17、TensorRT 10.8。首次导出会加载 Hugging Face 的 `depth-anything/Depth-Anything-V2-Small-hf`，已有本地缓存时可加 `--local-only`。可用 `--trtexec` 指定工具路径。引擎应在目标 GPU 和对应 TensorRT 环境中构建，运行时无需 Python。
+在仓库根目录运行 `git lfs pull`，然后用 `sha256sum -c assets/models.sha256` 校验文件。两档 Depth Anything V2 Small 的 ONNX 和 TensorRT 引擎均位于 `model/depth_anything_v2/`。若引擎与目标 GPU 或 TensorRT 环境不兼容，可用 `python3 tools/nuscenes/build_depth_engine.py --from-onnx` 重建。详见[模型准备、版本与重建](../../assets/README.md)。运行时无需 Python。
 
 ```bash
 cmake --build build --target lidar_app -j4
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
     --scene scene-0103 --out build/out/free_view/tracks.json
-python3 tools/nuscenes/build_depth_engine.py
+python3 tools/validation/check_configs.py --models-only config/visualization/pipeline_gaussian_online.json
 cd build
 ./lidar_app --config ../config/visualization/pipeline_gaussian_online.json --async
 # 桌面交互，关闭视频输出
 ./lidar_app --config ../config/visualization/pipeline_gaussian_online.json --async --interactive
 ```
 
-默认生成两个静态 Batch 6 的 FP16 引擎，输入 `images` 为 FP32 NCHW，输出 `depth` 为 FP32 NHW 相对视差。只构建一档可加 `--sizes 518` 或 `--sizes 294`。用 `gaussian_map.depth_engine` 切换，路径相对进程工作目录。
+两档均为静态 Batch 6 的 FP16 引擎，输入 `images` 为 FP32 NCHW，输出 `depth` 为 FP32 NHW 相对视差。只构建一档可加 `--sizes 518` 或 `--sizes 294`。用 `gaussian_map.depth_engine` 切换，路径相对进程工作目录。
 
 | 用途 | 每路网络输入 | `depth_engine` |
 |---|---|---|
-| 独立深度示例默认 | 924 × 518 | `./out/free_view/engines/depth_v2_small_518.plan` |
-| 规划示例默认 | 518 × 294 | `./out/free_view/engines/depth_v2_small_294.plan` |
+| 独立深度示例默认 | 924 × 518 | `../model/depth_anything_v2/depth_v2_small_518.plan` |
+| 规划示例默认 | 518 × 294 | `../model/depth_anything_v2/depth_v2_small_294.plan` |
 
 - 六路同尺寸 RGB 图像并行解码后，CUDA 在独立流上执行双三次缩放、归一化和推理。C++ 按每路 LiDAR 投影稳健拟合相机逆深度，进行局部残差校正。相机 Z 网格按原图宽高各四分之一生成，补点按 10 像素步长采样，仅保留雷达支持且深度连续的区域。
 - 在线模式与 `depth_dir`、`surface_dir` 互斥。引擎缺失、接口不匹配或清单相机数量不符会导致启动失败。单帧相机不足六路或尺寸不一致时，对可用图像采用 LiDAR 插值。单路拟合失败时该路跳过补点并使用 LiDAR 插值。没有可用图像时跳过该帧。

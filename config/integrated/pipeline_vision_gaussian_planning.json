@@ -14,8 +14,8 @@
       "id": "infer",
       "type": "flashocc_trt_infer",
       "params": {
-        "model_path": "./out/flashocc/engines/occupancy.plan",
-        "camera_engine": "./out/flashocc/engines/camera.plan",
+        "model_path": "../model/flashocc/occupancy.plan",
+        "camera_engine": "../model/flashocc/camera.plan",
         "input_type": "camera"
       }
     },
@@ -80,7 +80,7 @@
         "range_m": 60,
         "history_frames": 3,
         "max_points": 800000,
-        "depth_engine": "./out/free_view/engines/depth_v2_small_294.plan",
+        "depth_engine": "../model/depth_anything_v2/depth_v2_small_294.plan",
         "textured_surfaces": true,
         "sensor_height_m": 1.84,
         "map_hz": 10,
