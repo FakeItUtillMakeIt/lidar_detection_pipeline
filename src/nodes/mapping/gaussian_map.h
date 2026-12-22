@@ -29,7 +29,15 @@ private:
     struct Cell { Splat point; uint64_t frame; };
     using Grid = std::unordered_map<uint64_t, Cell>;
     MapOptions options_;
-    Grid world_;
+    // Compact static cells in one pass each update. Bucket chains hold indices
+    // rather than pointers, so vector growth cannot invalidate the index.
+    struct WorldCell {
+        uint64_t key, frame;
+        Splat point;
+        int next;
+    };
+    std::vector<WorldCell> world_;
+    std::vector<int> heads_;
     std::unordered_map<int,Grid> objects_;
 };
 

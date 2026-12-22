@@ -62,7 +62,7 @@ static int runSync(const nlohmann::json& config) {
     auto bin_source = std::dynamic_pointer_cast<lidar_core::nodes::BinSourceNode>(source_node);
 
     uint64_t frame_count = 0;
-    auto total_start = std::chrono::high_resolution_clock::now();
+    auto total_start = std::chrono::steady_clock::now();
 
     // idle timeout: 连续 ~5 秒无数据则退出
     const int kIdleLimit = 5000;
@@ -71,6 +71,7 @@ static int runSync(const nlohmann::json& config) {
     while (g_running && pipeline->isRunning()) {
         auto cloud_packet = std::make_shared<lidar_core::core::PointCloudPacket>();
         if (bin_source && !bin_source->readNext(cloud_packet)) {
+            if (bin_source->atEnd() && !pipeline->keepOpen()) break;
             if (idle_count < kIdleLimit) ++idle_count;
             if (idle_count >= kIdleLimit && !pipeline->keepOpen()) {
                 LOG_INFO_FMT("[Main] No data for {} consecutive polls, exiting", idle_count);
@@ -84,7 +85,7 @@ static int runSync(const nlohmann::json& config) {
         frame_count++;
     }
 
-    auto total_end = std::chrono::high_resolution_clock::now();
+    auto total_end = std::chrono::steady_clock::now();
     double total_sec = std::chrono::duration<double>(total_end - total_start).count();
 
     LOG_INFO_FMT("[Main] Done. Processed {} frames in {}s", frame_count, total_sec);

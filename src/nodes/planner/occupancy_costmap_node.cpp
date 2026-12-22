@@ -104,13 +104,20 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
         return;
     }
 
-    const size_t expected_size =
-        static_cast<size_t>(core::OccupancyPacket::kWidth) *
-        static_cast<size_t>(core::OccupancyPacket::kHeight) *
-        static_cast<size_t>(core::OccupancyPacket::kDepth);
-    if (occupancy->classes.size() < expected_size) {
-        LOG_ERROR_FMT("[OccupancyCostmapNode] Occupancy grid too small: {} < {}",
-                      occupancy->classes.size(), expected_size);
+    const size_t expected_size = occupancy->cellCount();
+    if (!occupancy->gridValid() || occupancy->classes.size() != expected_size) {
+        LOG_ERROR_FMT("[OccupancyCostmapNode] Invalid occupancy dimensions or payload");
+        return;
+    }
+    const float voxel_size = occupancy->voxel_size;
+    const int width_3d = occupancy->width;
+    const int height_3d = occupancy->height;
+    const int depth_3d = occupancy->depth;
+    // Derive BEV geometry from the input (SSC-RS and native FlashOCC differ).
+    const double cols = std::ceil(width_3d * static_cast<double>(voxel_size) / config_.resolution);
+    const double rows = std::ceil(height_3d * static_cast<double>(voxel_size) / config_.resolution);
+    if (!(cols >= 1 && rows >= 1 && cols * rows <= 64 * 1024 * 1024)) {
+        LOG_ERROR_FMT("[OccupancyCostmapNode] Invalid projected grid size");
         return;
     }
 
@@ -118,26 +125,20 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     out->frame_id = occupancy->frame_id;
     out->timestamp_ns = occupancy->timestamp_ns;
 
-    const int width_3d = core::OccupancyPacket::kWidth;
-    const int height_3d = core::OccupancyPacket::kHeight;
-    const int depth_3d = core::OccupancyPacket::kDepth;
-    const float voxel_size = core::OccupancyPacket::kVoxelSize;
     out->width_3d = width_3d;
     out->height_3d = height_3d;
     out->depth_3d = depth_3d;
     out->voxel_size = voxel_size;
-    out->origin_x_3d = core::OccupancyPacket::kOriginX;
-    out->origin_y_3d = core::OccupancyPacket::kOriginY;
-    out->origin_z_3d = core::OccupancyPacket::kOriginZ;
+    out->origin_x_3d = occupancy->origin_x;
+    out->origin_y_3d = occupancy->origin_y;
+    out->origin_z_3d = occupancy->origin_z;
     out->cost_3d.assign(expected_size, 0.0f);
 
-    const float range_x = static_cast<float>(width_3d) * voxel_size;
-    const float range_y = static_cast<float>(height_3d) * voxel_size;
-    out->width = std::max(1, static_cast<int>(std::ceil(range_x / config_.resolution)));
-    out->height = std::max(1, static_cast<int>(std::ceil(range_y / config_.resolution)));
+    out->width = static_cast<int>(cols);
+    out->height = static_cast<int>(rows);
     out->resolution = config_.resolution;
-    out->origin_x = core::OccupancyPacket::kOriginX;
-    out->origin_y = core::OccupancyPacket::kOriginY;
+    out->origin_x = occupancy->origin_x;
+    out->origin_y = occupancy->origin_y;
     out->lethal_threshold = config_.lethal_threshold;
     out->lethal_cost = config_.lethal_cost;
     out->inflation_radius = config_.inflation_radius;
@@ -147,13 +148,13 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
 
     // 3D 代价直接来自类别代价；2D 将 z 带内的正代价体素投影到 BEV 网格。
     for (int ix = 0; ix < width_3d; ++ix) {
-        const float xc = core::OccupancyPacket::kOriginX +
+        const float xc = occupancy->origin_x +
                          (static_cast<float>(ix) + 0.5f) * voxel_size;
         for (int iy = 0; iy < height_3d; ++iy) {
-            const float yc = core::OccupancyPacket::kOriginY +
+            const float yc = occupancy->origin_y +
                              (static_cast<float>(iy) + 0.5f) * voxel_size;
             for (int iz = 0; iz < depth_3d; ++iz) {
-                const size_t idx = core::OccupancyPacket::index(ix, iy, iz);
+                const size_t idx = occupancy->cellIndex(ix, iy, iz);
                 const uint8_t cls = occupancy->classes[idx];
                 const float class_cost =
                     (static_cast<size_t>(cls) < config_.class_costs.size())
@@ -164,7 +165,7 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
                 if (cls == 0 || class_cost <= 0.0f) {
                     continue;
                 }
-                const float zc = core::OccupancyPacket::kOriginZ +
+                const float zc = occupancy->origin_z +
                                  (static_cast<float>(iz) + 0.5f) * voxel_size;
                 if (zc < config_.min_obstacle_z || zc > config_.max_obstacle_z) {
                     continue;

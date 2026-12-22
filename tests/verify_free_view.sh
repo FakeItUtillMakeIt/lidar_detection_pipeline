@@ -11,15 +11,24 @@ import sys
 work = Path(sys.argv[1])
 for name, config, backend in [('orbit','free_view','raycast'),
                               ('surface','free_view','gaussian'),
-                              ('raw','gaussian_view','gaussian')]:
+                              ('raw','gaussian_view','gaussian'),
+                              ('textures','gaussian_view','gaussian')]:
     data = json.loads(Path(f'../config/pipeline_{config}.json').read_text())
     viewer = next(node for node in data['nodes'] if node['type']=='free_view_visualizer')
     viewer['params'].update(view3d_renderer=backend, view3d_device='cpu',
                             render3d_width=480, render3d_height=270,
                             video_path_3d=str(work/f'{name}.mp4'))
+    if name in ('raw', 'textures'):
+        mapping = next(node for node in data['nodes'] if node['type']=='gaussian_map')
+        mapping['params'].update(textured_surfaces=name=='textures')
+        viewer['params'].update(view3d_ego_vehicle=name=='textures')
+        if name=='textures':
+            # Exercise the no-model path even on machines with cached depth grids.
+            mapping['params']['surface_dir'] = str(work/'missing')
+            viewer['params']['view3d_supersample'] = 2
     (work/f'{name}.json').write_text(json.dumps(data))
 PY
-for name in orbit surface raw; do
+for name in orbit surface raw textures; do
     timeout 180 ./lidar_app --config "$work/$name.json" > "$work/$name.log" 2>&1 ||
         { tail -30 "$work/$name.log"; exit 1; }
     frames=$(ffprobe -v error -select_streams v:0 -count_frames \

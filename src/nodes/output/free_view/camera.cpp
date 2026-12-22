@@ -14,10 +14,15 @@ float setting(const nlohmann::json& j, const char* key, float fallback, float lo
 }
 
 Camera::Camera(const nlohmann::json& j) {
+    if (j.value("view3d_perception",false)) layers=Layers::All;
+    ego_vehicle = j.value("view3d_ego_vehicle",false);
     lens.width = j.value("render3d_width", 960);
     lens.height = j.value("render3d_height", 540);
     if (lens.width < 8 || lens.height < 8 || lens.width > 4096 || lens.height > 4096)
         throw std::invalid_argument("invalid render size");
+    supersample = j.value("view3d_supersample",1);
+    if (supersample<1 || supersample>2 || std::max(lens.width,lens.height)*supersample>4096)
+        throw std::invalid_argument("invalid view3d_supersample or supersampled size");
     lens.fov_deg = setting(j, "view3d_fov", 58, 6, 119);
     lens.max_distance = setting(j, "view3d_max_distance", 100, 1, 10000);
     distance = setting(j, "view3d_distance", distance, 1, 500);
@@ -61,6 +66,8 @@ void Camera::advance(double seconds) {
 void Camera::key(int k) {
     const float d = distance * .06f;
     switch (k) {
+        case 'p': layers=layers==Layers::All ? Layers::Path :
+                         layers==Layers::Path ? Layers::Off : Layers::All; break;
         case 'w': move(d,0,0); break;
         case 's': move(-d,0,0); break;
         case 'a': move(0,-d,0); break;

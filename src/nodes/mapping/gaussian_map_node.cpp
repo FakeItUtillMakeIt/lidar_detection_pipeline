@@ -1,4 +1,9 @@
 #include "gaussian_map.h"
+#include "nodes/source/track_replay.h"
+#include "camera_surface.h"
+#include "depth_alignment.h"
+#include "depth_trt.h"
+#include <opencv2/imgcodecs.hpp>
 #include "multi_camera_color_projector.h"
 #include "nodes/registry/configured_node.h"
 #include "3rd_party/log_mgr/log_mgr.h"
@@ -7,6 +12,8 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <thread>
+#include <future>
 #include <opencv2/core.hpp>
 
 namespace lidar_core::nodes::view {
@@ -66,6 +73,7 @@ bool writePly(const std::filesystem::path& path, const Points& pts) {
 }
 
 class GaussianMapNode final:public core::Node {
+    using Clock=std::chrono::steady_clock;
 public:
     explicit GaussianMapNode(const nlohmann::json& p)
         : Node("GaussianMap"),
@@ -74,6 +82,17 @@ public:
                    p.value("object_frames",3),p.value("max_points",800000)},
           map_(options_), tracked_(p.value("use_tracks",false)),
           supplement_(p.value("depth_dir","")) {
+        const double hz=p.value("map_hz",0.);
+        if (hz!=0 && !(hz>=1 && hz<=120)) throw std::invalid_argument("invalid map_hz");
+        if (hz) period_=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1/hz));
+        surface_dir_=p.value("surface_dir","");
+        engine_path_=p.value("depth_engine","");
+        if (!engine_path_.empty() && (!supplement_.empty() || !surface_dir_.empty()))
+            throw std::invalid_argument("depth_engine conflicts with cached depth_dir/surface_dir");
+        textured_=p.value("textured_surfaces",false);
+        sensor_height_=p.value("sensor_height_m",1.84f);
+        if (!(sensor_height_>0 && sensor_height_<=10))
+            throw std::invalid_argument("invalid sensor_height_m");
         ply_path_=p.value("ply_path","");
         if (!ply_path_.empty()) {
             if (!p.contains("ply_frame") || !p.at("ply_frame").is_number_unsigned())
@@ -83,33 +102,35 @@ public:
         const auto file=p.value("tracks_file","");
         if (!file.empty()) {
             if (tracked_) throw std::invalid_argument("choose use_tracks or tracks_file");
-            std::ifstream stream(file);
-            if (!stream) throw std::invalid_argument("cannot open tracks_file: "+file);
-            nlohmann::json rows;
-            stream >> rows;
-            if (!rows.is_array()) throw std::invalid_argument("expected array of frames");
-            for (const auto& row:rows) {
-                if (!row.is_array()) throw std::invalid_argument("expected array of boxes");
-                auto& boxes=replay_.emplace_back();
-                for (const auto& a:row) {
-                    if (!a.is_array() || a.size()!=8) throw std::invalid_argument("invalid track");
-                    auto& d=boxes.emplace_back();
-                    d.track_id=a[0].get<int>();
-                    d.x=a[1]; d.y=a[2]; d.z=a[3];
-                    d.w=a[4]; d.l=a[5]; d.h=a[6]; d.rt=a[7];
-                }
-            }
-            if (replay_.empty()) throw std::invalid_argument("empty tracks_file");
+            replay_=loadTrackFrames(file);
         }
+        length_x_=!file.empty() || p.value("track_length_x",false);
         core::CameraProjectorConfig cfg;
         cfg.manifest_path=p.at("camera_manifest").get<std::string>();
         cfg.min_depth=p.value("camera_min_depth",.2f);
         cameras_=std::make_unique<MultiCameraColorProjector>(cfg);
     }
 
+    ~GaussianMapNode() override { stop(); }
+
     bool start() override {
         if (running_) return true;
         if (!cameras_->loadManifest()) return false;
+        if (!engine_path_.empty()) {
+            if (cameras_->cameraCount()!=6) {
+                LOG_ERROR_FMT("[DepthTRT] Expected a six-camera manifest");
+                return false;
+            }
+            try {
+                depth_=std::make_unique<DepthTrt>(engine_path_);
+                LOG_INFO_FMT("[DepthTRT] batch=6 width={} height={} engine={}",
+                             depth_->width(),depth_->height(),engine_path_);
+            } catch (const std::exception& e) {
+                LOG_ERROR_FMT("[DepthTRT] Startup failed: {}",e.what());
+                return false;
+            }
+        }
+        next_={};
         running_=true;
         return true;
     }
@@ -117,9 +138,23 @@ public:
     void stop() override {
         std::lock_guard<std::mutex> lock(mutex_);
         running_=false;
+        if (mapping_.valid()) mapping_.wait();
+        mapping_={};
+        depth_.reset();
         map_.clear();
+        road_={};
         pending_.clear();
         last_.reset();
+    }
+
+    bool keepOpen() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!mapping_.valid()) return false;
+        // Give downstream sinks another poll after the last broadcast, even
+        // when they were polled before the map in Pipeline::keepOpen().
+        if (mapping_.wait_for(std::chrono::seconds(0))==std::future_status::ready)
+            mapping_.get();
+        return true;
     }
 
     void pushData(std::shared_ptr<core::BasePacket> data) override {
@@ -145,18 +180,99 @@ public:
         pending_.erase(pending_.begin(),std::next(it));
         last_=id;
         const auto& pose=*frame.pose;
-        if (pose.reset_map) map_.clear();
+        if (pose.reset_map) {
+            finishMap();
+            map_.clear();
+            road_={};
+        }
         if (!pose.valid || !core::isFiniteTransform(pose.transform)) return;
+        // The caller is the map producer. Pace complete inputs only, never
+        // the independent renderer. Re-anchor after stalls instead of bursting.
+        auto sample=Clock::now();
+        if (period_!=Clock::duration::zero()) {
+            if (sample>=next_+period_) next_=sample;
+            std::this_thread::sleep_until(next_);
+            sample=next_;
+            next_+=period_;
+        }
+        const auto started=Clock::now();
         std::vector<core::CameraColorObservation> cameras;
-        if (!cameras_->loadFrame(id,cameras)) {
+        if (!cameras_->loadFrame(id,cameras,buffers_[slot_])) {
             LOG_WARN_FMT("[GaussianMap] No cameras for frame {}",id);
             return;
         }
-        Points local=loadSupplement(supplement_,id,options_.radius);
+        if (!depth_) {
+            auto out=build(frame,cameras,{},sample,started);
+            lock.unlock();
+            if (out) broadcast(out);
+            return;
+        }
+        auto result=estimate(cameras,*frame.cloud);
+        // At most one map in flight. Two RGB buffer sets allow frame N+1 to
+        // decode and infer while frame N still uses the previous images.
+        finishMap();
+        slot_^=1;
+        mapping_=std::async(std::launch::async,
+            [this,frame,sample,started,cameras=std::move(cameras),result=std::move(result)]() mutable {
+                try {
+                    auto out=build(frame,cameras,std::move(result),sample,started);
+                    if (out) broadcast(out);
+                } catch (const std::exception& e) {
+                    LOG_ERROR_FMT("[GaussianMap] Map worker failed: {}",e.what());
+                }
+            });
+    }
+
+private:
+    void finishMap() {
+        if (mapping_.valid()) mapping_.get();
+    }
+
+    DepthFrame estimate(const std::vector<core::CameraColorObservation>& cameras,
+                        const core::PointCloudPacket& cloud) {
+        const int w=cameras.front().width,h=cameras.front().height;
+        DepthTrt::Images images;
+        if (cameras.size()!=images.size() || !std::all_of(cameras.begin(),cameras.end(),
+            [=](const auto& c){return c.rgb && c.width==w && c.height==h;})) {
+            LOG_WARN_FMT("[DepthTRT] Incomplete batch frame={}, using LiDAR",cloud.frame_id);
+            return {};
+        }
+        for (size_t i=0;i<images.size();++i) images[i]=cameras[i].rgb;
+        try {
+            const auto start=Clock::now();
+            auto* raw=depth_->predict(images,w,h);
+            const auto predicted=Clock::now();
+            const cv::Mat1f predictions(6*depth_->height(),depth_->width(),raw);
+            auto result=alignDepth(cameras,cloud.points,predictions,options_.radius,sensor_height_);
+            LOG_INFO_FMT("[DepthTRT] frame={} fitted={} inference_ms={:.2f} depth_ms={:.2f}",
+                         cloud.frame_id,result.fitted,
+                         std::chrono::duration<double,std::milli>(predicted-start).count(),
+                         std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+            return result;
+        } catch (const std::exception& e) {
+            LOG_ERROR_FMT("[DepthTRT] Frame {} using LiDAR: {}",cloud.frame_id,e.what());
+            return {};
+        }
+    }
+
+    std::shared_ptr<GaussianPacket> build(const Pending& frame,
+            const std::vector<core::CameraColorObservation>& cameras, DepthFrame result,
+            Clock::time_point sample, Clock::time_point started) {
+        const auto map_start=Clock::now();
+        const auto id=frame.cloud->frame_id;
+        const auto& pose=*frame.pose;
+        Points local=depth_ ? std::move(result.supplement) : loadSupplement(supplement_,id,options_.radius);
         auto raw=colorCloud(frame.cloud->points,cameras,options_.radius);
         const auto extra=local.size();
         local.insert(local.end(),raw.begin(),raw.end());
+        if (textured_) {
+            local.erase(std::remove_if(local.begin(),local.end(),[this](const Splat& p) {
+                return isVehicleReturn(p.x,p.y,p.z,sensor_height_);
+            }),local.end());
+        }
         auto out=std::make_shared<GaussianPacket>();
+        out->sample_time=sample;
+        out->reset_map=pose.reset_map;
         out->frame_id=out->pose.frame_id=id;
         out->timestamp_ns=out->pose.timestamp_ns=frame.cloud->timestamp_ns;
         out->pose.ego_x=pose.transform[3];
@@ -164,30 +280,65 @@ public:
         out->pose.ego_z=pose.transform[11];
         out->pose.ego_yaw=core::yawFromTransform(pose.transform);
         out->pose.pose_source=pose.source;
-        const std::vector<core::Detection> empty;
         if (!replay_.empty() && id>=replay_.size()) {
             LOG_ERROR_FMT("[GaussianMap] Missing annotation frame {}",id);
-            return;
+            return {};
         }
-        const auto& boxes=tracked_ ? frame.tracks->detections :
-                          (replay_.empty() ? empty : replay_[id]);
+        out->world_from_lidar=pose.transform;
+        auto& boxes=out->tracks;
+        if (tracked_) boxes=frame.tracks->detections;
+        else if (!replay_.empty()) boxes=replay_[id];
+        // Map and renderer use PointPillars order (w=dx, l=dy).
+        if (length_x_) for (auto& box:boxes) std::swap(box.w,box.l);
+        // Map integration and the current-frame mesh share immutable input,
+        // but own disjoint state. Join before releasing the camera buffers.
+        auto buildMesh=[&] {
+            cv::Mat depth=result.surface_cm;
+            if (!surface_dir_.empty() && cameras.size()==cameras_->cameraCount()) {
+                const auto file=std::filesystem::path(surface_dir_)/cv::format("%06llu.png",
+                    static_cast<unsigned long long>(id));
+                if (std::filesystem::exists(file)) depth=cv::imread(file.string(),cv::IMREAD_UNCHANGED);
+            }
+            auto surfaces=std::make_shared<CameraSurfaces>(buildSurfaces(
+                cameras,frame.cloud->points,pose.transform,depth,sensor_height_));
+            road_.update(*surfaces,pose.transform,cameras,id,options_.history);
+            return surfaces;
+        };
+        std::future<std::shared_ptr<CameraSurfaces>> mesh;
+        if (textured_) {
+            if (period_!=Clock::duration::zero()) mesh=std::async(std::launch::async,buildMesh);
+            else out->surfaces=buildMesh();
+        }
         out->points=std::make_shared<Points>(map_.update(local,pose,boxes));
+        if (mesh.valid()) out->surfaces=mesh.get();
         LOG_INFO_FMT("[GaussianMap] frame={} cameras={} raw={} depth={} boxes={} points={}",
                      id,cameras.size(),raw.size(),extra,boxes.size(),out->points->size());
         if (!ply_path_.empty() && id==ply_frame_ && !writePly(ply_path_,*out->points))
             LOG_ERROR_FMT("[GaussianMap] Cannot write {}",ply_path_);
-        lock.unlock();
-        broadcast(out);
+        if (period_!=Clock::duration::zero())
+            LOG_INFO_FMT("[GaussianMap] build_ms={:.2f} integration_ms={:.2f}",
+                         std::chrono::duration<double,std::milli>(Clock::now()-started).count(),
+                         std::chrono::duration<double,std::milli>(Clock::now()-map_start).count());
+        return out;
     }
 
-private:
+    Clock::duration period_{};
+    Clock::time_point next_{};
     MapOptions options_;
     GaussianMap map_;
-    bool tracked_;
+    RoadMemory road_;
+    bool tracked_, textured_, length_x_;
+    float sensor_height_;
+    std::string surface_dir_;
     std::string supplement_, ply_path_;
     uint64_t ply_frame_=0;
     std::unique_ptr<MultiCameraColorProjector> cameras_;
-    std::mutex mutex_;
+    std::string engine_path_;
+    std::unique_ptr<DepthTrt> depth_;
+    MultiCameraColorProjector::ImageBuffers buffers_[2];
+    unsigned slot_=0;
+    mutable std::future<void> mapping_;
+    mutable std::mutex mutex_;
     std::map<uint64_t,Pending> pending_;
     std::optional<uint64_t> last_;
     std::vector<std::vector<core::Detection>> replay_;

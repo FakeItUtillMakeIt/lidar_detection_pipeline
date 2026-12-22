@@ -54,7 +54,7 @@ void AsyncPipeline::stop() {
 }
 
 bool AsyncPipeline::isRunning() const {
-    return running_ && !infer_finished_;
+    return running_ && (!infer_finished_ || pipeline_->keepOpen());
 }
 
 double AsyncPipeline::getFPS() const {

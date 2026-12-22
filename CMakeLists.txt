@@ -169,6 +169,7 @@ target_link_libraries(lidar_sscrs
 
 # 源节点
 set(SOURCE_NODE_SOURCES
+    src/nodes/source/track_replay.cpp
     src/nodes/source/reader.cpp
     src/nodes/source/bin_reader.cpp
     src/nodes/source/velodyne_reader.cpp
@@ -221,6 +222,11 @@ if(WITH_OPENCV)
         src/nodes/output/free_view/camera.cpp
         src/nodes/output/free_view/scene.cpp
         src/nodes/output/free_view/raster.cu
+        src/nodes/mapping/camera_surface.cpp
+        src/nodes/mapping/depth_trt.cu
+        src/nodes/mapping/depth_alignment.cpp
+        src/nodes/output/free_view/composite.cpp
+        src/nodes/output/free_view/perception.cpp
         src/nodes/mapping/gaussian_map.cpp
         src/nodes/mapping/gaussian_map_node.cpp
         src/nodes/output/free_view/visualizer.cpp

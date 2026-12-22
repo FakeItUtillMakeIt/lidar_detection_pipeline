@@ -11,7 +11,7 @@ cd build
 ./lidar_app --config ../config/pipeline_gaussian_view.json --interactive
 ```
 
-在有图形桌面的终端运行。交互窗口在独立线程读取最新快照。同步模式在输入结束后保留窗口，按 Esc 或关闭窗口退出。按空格固定当前快照，后台数据流继续更新，恢复时回到最新帧。默认保留最近 12 帧，已从历史队列移除的旧帧无法再回看。
+在有图形桌面的终端运行。交互窗口在独立线程读取最新快照。同步和异步模式在输入结束后均保留窗口，按 Esc 或关闭窗口退出。按空格固定当前快照，后台数据流继续更新，恢复时回到最新帧。默认保留最近 12 帧，已从历史队列移除的旧帧无法再回看。
 
 | 操作 | 效果 |
 |---|---|
@@ -19,19 +19,23 @@ cd build
 | W / S、A / D、Q / E | 前后、左右、降低或升高观察中心 |
 | F、T、O、R | 跟车、俯视、切换环绕、恢复初始配置 |
 | 空格、[、] | 暂停或恢复显示、上一帧、下一帧 |
+| P | 在规划示例中切换全部图层、仅路径、关闭叠加 |
 | Esc | 关闭交互窗口 |
 
-`--interactive` 只开启窗口，关闭该节点的 PNG 和视频输出。无显示器时去掉这个参数即可按配置离线录制。也可在 JSON 中设置 `view3d_interactive=true` 并保留文件路径，此时录制按配置轨迹逐帧执行，鼠标操作只改变窗口画面。
+`--interactive` 只开启窗口，关闭该节点的 PNG 和视频输出。无显示器时去掉这个参数即可按配置离线录制。也可在 JSON 中设置 `view3d_interactive=true` 并保留文件路径，普通录制按配置轨迹逐帧执行。实时模式会录制窗口中的相机视角，录制内容不含操作提示。
 
-## 三条示例管线
+## 示例管线
 
 在 `build/` 内执行以下命令。输出在 `out/free_view/`。
 
 | 配置 | 输入和处理 | 输出 |
 |---|---|---|
 | `pipeline_free_view.json` | FlashOCC 原生占用包、六相机着色、时序地图、光线投射 | `orbit.mp4` |
-| `pipeline_gaussian_view.json` | 原始 LiDAR、六相机投影、位姿、稀疏高斯地图 | `lidar.mp4` |
-| `pipeline_gaussian_replay.json` | 原始点云、可选深度补点、nuScenes 标注框与轨迹 | `tracks.mp4` 和 `frame20.ply` |
+| `pipeline_gaussian_view.json` | 原始 LiDAR、六相机纹理、历史路面、跟车视角 | `lidar.mp4` |
+| `pipeline_gaussian_replay.json` | 六相机纹理、可选深度补点、nuScenes 标注轨迹、2 倍超采样 | `tracks.mp4` 和 `frame20.ply` |
+| `pipeline_gaussian_realtime.json` | 深度缓存或 LiDAR 插值、10 Hz 建图、30 Hz 独立渲染 | `realtime.mp4` |
+| `pipeline_gaussian_online.json` | 六路在线 TensorRT 深度估计、10 Hz 建图、30 Hz 独立渲染 | `online.mp4` |
+| `pipeline_gaussian_planning.json` | 在线深度、FlashOCC 回放、共享目标轨迹、逐帧 A* 规划与三维叠加 | `planning.mp4` |
 
 ```bash
 ./lidar_app --config ../config/pipeline_gaussian_view.json
@@ -41,6 +45,93 @@ cd build
 
 在时序占用管线中将 `view3d_renderer` 改为 `gaussian`，即可提取六邻域表面体素并渲染。体素大小仍为 0.4 m。原始点云的稀疏地图使用 0.05 m 网格。两种高斯模式都用各向同性核，先确定每个像素最近的深度，再按高斯权重混合同一表面附近的样本。没有逐场景训练或生成式图像修复，遮挡背面、远处和无观测区域可能出现空洞与散点。
 
+## 在线深度估计
+
+先准备 scene-0103 的点云、六相机图片与投影清单、外部位姿。示例使用标注轨迹，可将 `tracks_file` 置空以跳过轨迹。输入仍来自文件回放，深度图和补点在每次运行时从当前图像和点云生成，直接送入建图节点。无需预先生成深度 PNG 和补点 BIN。
+
+在仓库根目录构建。模型导出使用 PyTorch、Transformers、ONNX 和 TensorRT 10 的 `trtexec`，本机验证版本为 PyTorch 2.11、Transformers 5.17、TensorRT 10.8。首次导出会加载 Hugging Face 的 `depth-anything/Depth-Anything-V2-Small-hf`，已有本地缓存时可加 `--local-only`。可用 `--trtexec` 指定工具路径。引擎应在目标 GPU 和对应 TensorRT 环境中构建，运行时无需 Python。
+
+```bash
+cmake --build build --target lidar_app -j4
+python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
+    --scene scene-0103 --out build/out/free_view/tracks.json
+python3 tools/nuscenes/build_depth_engine.py
+cd build
+./lidar_app --config ../config/pipeline_gaussian_online.json --async
+# 桌面交互，关闭视频输出
+./lidar_app --config ../config/pipeline_gaussian_online.json --async --interactive
+```
+
+默认生成两个静态 Batch 6 的 FP16 引擎，输入 `images` 为 FP32 NCHW，输出 `depth` 为 FP32 NHW 相对视差。只构建一档可加 `--sizes 518` 或 `--sizes 294`。用 `gaussian_map.depth_engine` 切换，路径相对进程工作目录。
+
+| 用途 | 每路网络输入 | `depth_engine` |
+|---|---|---|
+| 默认高质量 | 924 × 518 | `./out/free_view/engines/depth_v2_small_518.plan` |
+| 低延迟 | 518 × 294 | `./out/free_view/engines/depth_v2_small_294.plan` |
+
+- 六路同尺寸 RGB 图像并行解码后，CUDA 在独立流上执行双三次缩放、归一化和推理。C++ 按每路 LiDAR 投影稳健拟合相机逆深度，进行局部残差校正。相机 Z 网格按原图宽高各四分之一生成，补点按 10 像素步长采样，仅保留雷达支持且深度连续的区域。
+- 在线模式与 `depth_dir`、`surface_dir` 互斥。引擎缺失、接口不匹配或清单相机数量不符会导致启动失败。单帧相机不足六路或尺寸不一致时，对可用图像采用 LiDAR 插值。单路拟合失败时该路跳过补点并使用 LiDAR 插值。没有可用图像时跳过该帧。
+- 输入线程完成深度估计后将该帧交给建图任务，双缓冲允许下一帧解码和推理与当前建图重叠。最多一帧处于建图阶段，地图按帧号顺序发布。渲染线程独立插值。在线配置的 `view3d_delay_ms` 为 250，给相邻快照的推理和建图留出时间。这个显示缓冲独立于推理耗时。`--async` 额外开启点云文件预读。
+- 日志中 `[DepthTRT]` 的 `fitted` 是成功拟合的相机数，`inference_ms` 包含 GPU 预处理、推理和传输，`depth_ms` 还包括雷达校准和补点。`[GaussianMap]` 的 `build_ms` 从开始加载相机图像计到地图生成，含在线深度和等待上帧的时间。`integration_ms` 仅计建图任务。两者都不含显示缓冲和视频编码。
+
+## 占用与规划路径叠加
+
+[规划配置](../config/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备高质量深度引擎和 `tracks.json`，再按 README 的 FlashOCC 原生网格步骤生成 `build/out/flashocc_packets_native/` 下的 `grid.json` 和 40 帧预测。FlashOCC 和 nuScenes 目标标注来自文件，六路深度估计、代价地图和 A* 规划在运行时计算。该示例未连接控制器。
+
+```bash
+cd build
+./lidar_app --config ../config/pipeline_gaussian_planning.json --async --interactive
+# 录制 out/free_view/planning.mp4
+./lidar_app --config ../config/pipeline_gaussian_planning.json --async
+```
+
+| 图层 | 含义 |
+|---|---|
+| 蓝色箭头带、端点圆标 | 当前帧规划器输出的相对路径，投影到拟合路面。左上角显示轨迹长度。示例目标设在车前 24 米，可调整 `planner.goal_x` 和 `goal_y`。 |
+| `NO PATH` / `NO PLAN` | 规划器报告无解 / 当前帧没有有效的规划包。两种情况都清除旧路径。 |
+| 绿色、红色 | 绿色为道路和停车区域的语义预测，红色为障碍物投影。颜色用于展示原始语义，未叠加规划器的膨胀代价。 |
+| 黄色斜纹 | 可见地面附近没有有效地表语义的列。原始数据将空体素与未标注体素合并，这里只能表示缺少地面语义支持。 |
+| 紫色框、编号、点线 | 在世界坐标中跟踪目标。最近最多 8 帧内水平位移达到 0.45 米时显示，轨迹线最长 5 米。缺帧、重置或目标丢失时清空对应历史。 |
+
+管线对同一份点云按帧号分发。原生 FlashOCC 网格的尺寸、原点和分辨率由 `OccupancyPacket` 传到代价地图。示例用 0.4 米网格、0.8 米膨胀半径和 2 米影响范围。`track_replay` 将同一帧的目标框送给 A* 和高斯建图，`track_length_x=true` 表示输入框的长度沿局部 X 轴。相机、深度补点和渲染结果仅在显示分支使用。
+
+`view3d_perception=true` 时，显示节点接收 `OccupancyPacket` 和 `PlanningPacket`，在对应的高斯地图到达时按帧号取出结果。配置中的分发顺序保证先送代价地图，再送目标框触发规划，最后生成高斯地图。未匹配的输入最多缓存 8 帧。切换视角和插值时，图层与当前显示的地图使用同一份原始位姿，只有相机和自车随显示时钟插值。按 P 切换图层不改变规划结果。
+
+## 10 Hz 建图与 30 Hz 渲染
+
+在仓库根目录编译，按下文“补点与动态目标回放”准备 `tracks.json`。深度缓存可选，缺失时使用 LiDAR 插值。要完全跳过标注和深度缓存，将地图参数 `tracks_file`、`depth_dir` 和 `surface_dir` 设为空字符串。
+
+```bash
+cmake --build build --target lidar_app test_free_view -j4
+cd build
+./lidar_app --config ../config/pipeline_gaussian_realtime.json --interactive
+# 无窗口录制，输出 out/free_view/realtime.mp4
+./lidar_app --config ../config/pipeline_gaussian_realtime.json
+```
+
+| 节点参数 | 实时示例 | 行为 |
+|---|---:|---|
+| `gaussian_map` 的 `map_hz` | 10 | 按单调时钟每 100 毫秒处理一组完整输入。0 表示随输入处理。 |
+| `free_view_visualizer` 的 `view3d_render_hz` | 30 | 在独立线程调度绘制和录制，覆盖 `video_fps`。0 保持原来每张地图一帧的导出方式。 |
+| `view3d_delay_ms` | 200 | 显示时间落后于建图采样时间，给下一张地图留出计算时间。减小延迟可能导致视角短暂静止。 |
+| `view3d_history` | 6 | 只保留最近的不可变场景快照。渲染线程落后时跳过过期时刻。 |
+| `view3d_supersample` | 1 | 实时示例以 960 × 540 直接绘制。高清离线回放仍使用 2。 |
+
+渲染线程从相邻快照插值自车位置和航向，航向按最短角度变化。使用距离当前显示时间最近的三维几何和纹理重新投影，动态目标仍按地图频率更新。位姿来源切换、地图重置、帧号不连续或间隔超过 1 秒时停止跨帧插值。没有后继帧时保持最后一个位姿，仍可操作相机。文件输入结束后录制会等待最后一帧完成。
+
+示例按 10 Hz 重放输入文件，沿用外部位姿和标注框。它改变了原始数据的播放速度。40 组输入覆盖 39 个间隔，满速录制包含 40 个原始位姿和 78 个插值位姿，共 118 帧。在线深度配置的测速包含深度模型推理。两种配置都未运行在线检测和跟踪。画面不是传感器实时观测的替代品。
+
+验收时查看退出日志 `[FreeView] maps=...` 中实测的 `map_hz`、`render_hz`、插值帧数 `interpolated` 和错过的渲染时刻 `missed`。视频标称帧率只表示播放速度。交互模式下暂停或等待操作会影响平均值，请用无窗口录制测吞吐。
+
+## 纹理与跟车画面
+
+高斯示例默认使用后方跟车视角。鼠标拖动可以检查侧面，按 O 开启环绕。要录制环绕视频，将 `view3d_mode` 设为 `orbit`，建议同时设置 `view3d_target=[0,0,-0.8]`、`view3d_elevation=28`、`view3d_distance=10`。原有 FlashOCC 配置不受影响。
+
+- `gaussian_map.textured_surfaces` 启用相机纹理。每路相机按宽高各四分之一构建网格，按深度跳变切断三角形。渲染器优先用当前纹理，保留足够近且有邻域支持的高斯点，用邻域颜色填补剩余空洞。无深度图时使用 LiDAR 扫描线插值，远处和楼顶细节会减少。
+- `sensor_height_m` 是雷达到路面的初始高度，示例为 1.84 米。每帧用近处点拟合路面，在局部 3 厘米网格上融合重叠相机颜色。自车盲区最多回用 `history_frames` 帧内的路面纹理，重置位姿时清空。开启纹理时会剔除车身范围内高于路面 0.5 米的自车回波。
+- `free_view_visualizer` 的 `view3d_ego_vehicle` 绘制约 4.6 米长的示意车和接地阴影。`view3d_supersample` 取 1 或 2，取 2 时高斯画面的宽高各放大一倍再缩回，内部宽高各不超过 4096。交互时建议取 1。要恢复纯高斯点显示，可关闭 `textured_surfaces` 与 `view3d_ego_vehicle` 并设置 `view3d_supersample=1`。
+- 远景深度在 35 米以外经过压缩，天空、首帧盲区和缺失的表面会近似显示。大角度侧视、反光车辆、细杆和移动目标边缘可能拉伸或闪烁。纹理、填补颜色与自车模型只用于显示，不进入 PLY、检测或规划。
+
 ## 补点与动态目标回放
 
 以下命令在仓库根目录执行。轨迹转换需要 NumPy。深度工具额外使用 PyTorch、Transformers 和 OpenCV Python，默认模型为 Depth Anything V2 Small。已有本地权重时可以追加 `--local-only`。
@@ -49,10 +140,13 @@ cd build
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
     --scene scene-0103 --out build/out/free_view/tracks.json
 python3 tools/nuscenes/free_view_depth.py ~/dataset/nuscenes/prepared/scene-0103 \
-    --out build/out/free_view/depth --size 224 --stride 10
+    --out build/out/free_view/depth --surface-dir build/out/free_view/quality \
+    --size 518 --stride 10 --device cuda
 cd build
 ./lidar_app --config ../config/pipeline_gaussian_replay.json
 ```
+
+无 GPU 时将 `--device cuda` 换成 `--device cpu`。仅需旧版补点时可省略 `--surface-dir`。该目录对应 `gaussian_map` 的 `surface_dir`，每个六位帧号对应一张 16 位单通道 PNG，按清单中的相机顺序纵向拼接各路相机的 Z 深度（厘米），0 表示无效。scene-0103 的六路输入对应 400 × 1350。请勿混用不同场景或相机顺序的缓存。
 
 深度工具用每路相机的 LiDAR 投影拟合逆深度的比例和偏置，在有可靠观测的邻域内校正，过滤深度突变。每帧补点文件由连续的 16 字节记录组成，每条含小端 float32 XYZ、RGB 三字节和一个填充字节。缺失补点时只用原始 LiDAR。补点仅用于显示。回放配置导出第 20 帧的局部世界坐标地图，PLY 包含 XYZ、RGB 和半径，可用点云查看器打开。
 
@@ -64,8 +158,8 @@ cd build
 
 - `view3d_mode` 支持 `follow`、`orbit`、`top` 和 `world`。默认跟车，`world` 的目标使用固定世界坐标。可用 `view3d_follow_ego` 覆盖跟随行为。跟车使用平移与 yaw，忽略自车的 roll 和 pitch。
 - `view3d_target` 使用米，跟车时以 LiDAR 为原点，x 前、y 左、z 上。`view3d_azimuth`、`view3d_elevation` 和垂直视场角 `view3d_fov` 使用度。180° 方位对应车后。`view3d_distance` 为相机到目标的距离，`view3d_max_distance` 为渲染距离上限。
-- `view3d_orbit_dps` 是每秒旋转角度，`view3d_auto_rotate` 控制是否自动旋转。视频每张地图产生一帧，按 `video_fps` 计算运镜步长，窗口使用实际经过时间。
-- `view3d_device=auto` 在高斯模式下优先使用 CUDA 光栅化，无 GPU 时使用 CPU。显式选择 `cuda` 需要可用 GPU。建图、投影与体素光线投射仍在 CPU 执行。工程编译仍需项目原有的 CUDA 和 TensorRT 依赖。
+- `view3d_orbit_dps` 是每秒旋转角度，`view3d_auto_rotate` 控制是否自动旋转。普通录制每张地图产生一帧，按 `video_fps` 计算运镜步长，实时模式按渲染时钟推进。
+- `view3d_device=auto` 在高斯模式下优先使用 CUDA 光栅化，无 GPU 时使用 CPU。显式选择 `cuda` 需要可用 GPU。CUDA 路径在 GPU 上投影并绘制高斯点、相机三角形和路面网格，按渲染线程复用显存。CPU 负责六相机并行解码、雷达对齐、建图、空洞填补、自车绘制及体素光线投射。工程编译仍需项目原有的 CUDA 和 TensorRT 依赖。
 - `history_frames`、`object_frames` 分别限制静态和目标保留帧数。`range_m` 和 `max_points` 限制局部范围与地图点数。到达上限后仅更新已有单元，直到旧点被清除。窗口的 `view3d_history` 越大，占用的快照内存越多。
 - `output_dir_3d` 可单独输出 PNG，`video_path_3d` 设置视频路径。`ply_path` 和 `ply_frame` 在 `gaussian_map` 上成对设置，只保存指定帧。
 
@@ -76,6 +170,14 @@ cmake --build build --target lidar_app test_free_view -j4
 ctest --test-dir build -R '^free_view$' --output-on-failure
 # 依赖 scene-0103 和 FlashOCC 原生占用包，输出写入临时目录
 bash tests/verify_free_view.sh
+# 以下两项需要 CUDA。首项需要深度缓存和轨迹，第二项仅需已准备的场景。
+bash tests/verify_free_view_realtime.sh
+bash tests/verify_free_view_realtime.sh --raw
+# 在线验收要求 40 帧各有六路有效拟合及补点，检查帧序、视频帧数和实测频率
+bash tests/verify_free_view_realtime.sh --online 518
+bash tests/verify_free_view_realtime.sh --online 294
+# 逐帧比对原生 OCC、A* 输出与显示节点接收的路径点数，包含无解帧
+bash tests/verify_free_view_realtime.sh --planning
 ```
 
 无 CUDA 设备时，CPU 与 GPU 的对照用例会跳过。控制器单测可在无显示器环境运行。窗口显示仍需在支持 OpenCV HighGUI 的桌面上确认。

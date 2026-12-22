@@ -50,21 +50,24 @@
         "depth_dir": "./out/free_view/depth",
         "tracks_file": "./out/free_view/tracks.json",
         "ply_frame": 20,
-        "ply_path": "./out/free_view/frame20.ply"
+        "ply_path": "./out/free_view/frame20.ply",
+        "textured_surfaces": true,
+        "sensor_height_m": 1.84,
+        "surface_dir": "./out/free_view/quality"
       }
     },
     {
       "id": "map_vis",
       "type": "free_view_visualizer",
       "params": {
-        "view3d_mode": "orbit",
+        "view3d_mode": "follow",
         "view3d_target": [
+          1.5,
           0,
-          0,
-          -1.25
+          -0.18
         ],
-        "view3d_distance": 17,
-        "view3d_elevation": 38,
+        "view3d_distance": 9.6,
+        "view3d_elevation": 15,
         "view3d_azimuth": 180,
         "view3d_orbit_dps": 36,
         "view3d_interactive": false,
@@ -74,7 +77,10 @@
         "video_fps": 4,
         "video_path_3d": "./out/free_view/tracks.mp4",
         "view3d_renderer": "gaussian",
-        "view3d_device": "auto"
+        "view3d_device": "auto",
+        "view3d_fov": 48,
+        "view3d_supersample": 2,
+        "view3d_ego_vehicle": true
       }
     }
   ],

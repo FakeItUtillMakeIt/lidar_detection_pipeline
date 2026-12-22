@@ -11,6 +11,10 @@ std::shared_ptr<const Points> surfacePoints(const core::TemporalOccupancySnapsho
 struct Scene {
     core::TemporalOccupancyPacket pose;
     std::shared_ptr<const Points> points;
+    std::shared_ptr<const Perception> perception;
+    std::shared_ptr<const CameraSurfaces> surfaces;
+    std::chrono::steady_clock::time_point sample_time{};
+    bool reset_map=false;
     cv::Mat render(const Camera& camera, bool gpu) const;
 };
 

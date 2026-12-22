@@ -31,7 +31,7 @@ lidar_detection_pipeline/
 
 ## 文档
 
-- [自由视角三维回放](docs/free_view.md) 支持鼠标交互、自动环绕、原始 LiDAR 六相机着色、高斯渲染、深度补点与轨迹回放。在 `build/` 中运行 `./lidar_app --config ../config/pipeline_gaussian_view.json --interactive`。
+- [自由视角三维回放](docs/free_view.md) 支持鼠标交互、自动环绕、六相机纹理重投影、历史路面融合、高斯渲染、深度补点与轨迹回放。在 `build/` 中运行 `./lidar_app --config ../config/pipeline_gaussian_view.json --interactive`。准备轨迹后可选择 [在线 TensorRT 六路深度估计](config/pipeline_gaussian_online.json) 或 [离线深度缓存](config/pipeline_gaussian_realtime.json)，两者都按 10 Hz 建图、30 Hz 独立渲染。引擎构建与验证步骤见[在线深度估计](docs/free_view.md#在线深度估计)。[规划叠加示例](docs/free_view.md#占用与规划路径叠加)在同一画面显示 OCC、目标框、运动轨迹和 A* 路径。
 
 - SSC-RS TensorRT 部署：[设计](docs/superpowers/specs/2026-12-16-ssc-rs-trt-design.md) / [计划](docs/superpowers/plans/2026-12-16-ssc-rs-trt.md)
 - 时序局部占用地图（跨帧融合/位姿/滚动窗口）：[设计](docs/superpowers/specs/2026-12-21-occupancy-temporal-map-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-temporal-map.md)

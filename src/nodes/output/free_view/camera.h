@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../temporal_map_3d_renderer.h"
+#include "perception.h"
 #include <nlohmann/json.hpp>
 #include <opencv2/core.hpp>
 
@@ -11,6 +12,9 @@ struct Camera {
     cv::Vec3f target{0, 0, -1.25f};
     float distance = 16, azimuth = 180, elevation = 35;
     float speed = 36;
+    int supersample = 1;
+    Layers layers=Layers::Off;
+    bool ego_vehicle = false;
     bool follow = true, rotating = false;
 
     explicit Camera(const nlohmann::json& params);

@@ -1,4 +1,5 @@
 #include "scene.h"
+#include "composite.h"
 #include "raster.h"
 #include <algorithm>
 #include <cmath>
@@ -8,33 +9,9 @@
 namespace lidar_core::nodes::view {
 namespace {
 
-std::vector<Projected> project(const Points& points, const Render3DConfig& view) {
-    const cv::Vec3f eye(view.view_pos.data()), center(view.view_target.data());
-    const auto forward = cv::normalize(center-eye);
-    const auto right = cv::normalize(forward.cross({0,0,1}));
-    const auto up = right.cross(forward);
-    const float focal = .5f*view.height/std::tan(view.fov_deg*CV_PI/360);
-    std::vector<Projected> result;
-    result.reserve(points.size()/2);
-    for (const auto& p:points) {
-        const auto v = cv::Vec3f(p.x,p.y,p.z) - eye;
-        const float z = v.dot(forward);
-        if (!(z>.1f && z<=view.max_distance && p.radius>0)) continue;
-        const float u = (view.width-1)*.5f + v.dot(right)*focal/z;
-        const float y = (view.height-1)*.5f - v.dot(up)*focal/z;
-        const float sigma = std::clamp(p.radius*focal/z, .55f, 10.f);
-        const float r = 2.5f*sigma;
-        if (!(u>=-r && u<view.width+r && y>=-r && y<view.height+r)) continue;
-        result.push_back({u,y,z,1.5f*p.radius,1.f/(sigma*sigma),
-            std::max(0,int(std::ceil(u-r))), std::min(view.width-1,int(u+r)),
-            std::max(0,int(std::ceil(y-r))), std::min(view.height-1,int(y+r)),
-            p.b,p.g,p.r});
-    }
-    return result;
-}
-
-void rasterCpu(const std::vector<Projected>& pts, cv::Mat& img) {
-    std::vector<float> depth(img.total(), 1.e30f);
+void rasterCpu(const std::vector<Projected>& pts, cv::Mat& img, cv::Mat1f& z) {
+    if (z.empty()) z=cv::Mat1f(img.size(),1.e30f);
+    auto* depth=z.ptr<float>();
     std::vector<cv::Vec4f> sum(img.total(), cv::Vec4f::all(0));
     for (bool blend : {false,true}) {
         for (const auto& p:pts) {
@@ -87,18 +64,34 @@ std::shared_ptr<const Points> surfacePoints(const core::TemporalOccupancySnapsho
 }
 
 cv::Mat Scene::render(const Camera& camera, bool gpu) const {
-    const auto view = camera.world(pose);
+    auto view = camera.world(pose);
     if (points) {
+        view.width*=camera.supersample;
+        view.height*=camera.supersample;
         cv::Mat img(view.height,view.width,CV_8UC3,cv::Scalar(16,12,12));
-        const auto pts=project(*points,view);
-        if (!pts.empty()) {
-            if (gpu) {
-                if (!rasterCuda(pts.data(),pts.size(),img.cols,img.rows,img.data))
-                    throw std::runtime_error("CUDA splat failed, try view3d_device=cpu");
-            } else rasterCpu(pts,img);
+        cv::Mat1f depth;
+        if (surfaces || camera.ego_vehicle) depth=cv::Mat1f(img.size(),1.e30f);
+        const auto mesh=meshView(view);
+        const bool textured=surfaces && !surfaces->grids.empty();
+        if (gpu && !points->empty()) {
+            if (!rasterCuda(points->data(),points->size(),mesh,textured,img.data,
+                            depth.empty()?nullptr:depth.ptr<float>()))
+                throw std::runtime_error("CUDA splat failed, try view3d_device=cpu");
+        } else if (!points->empty()) {
+            std::vector<Projected> pts;
+            pts.reserve(points->size()/2);
+            Projected footprint;
+            for (const auto& p:*points)
+                if (projectSplat(p,mesh,textured,footprint)) pts.push_back(footprint);
+            if (!pts.empty()) rasterCpu(pts,img,depth);
         }
-        cv::putText(img,"Gaussian frame "+std::to_string(pose.frame_id),{8,18},
+        if (surfaces || camera.ego_vehicle || perception)
+            composite(view,pose,surfaces.get(),camera.ego_vehicle,gpu,img,depth,perception.get(),camera.layers);
+        else cv::putText(img,"Gaussian frame "+std::to_string(pose.frame_id),{8,18},
                     cv::FONT_HERSHEY_SIMPLEX,.5,{230,230,235},1,cv::LINE_AA);
+        if (camera.supersample>1)
+            cv::resize(img,img,{camera.lens.width,camera.lens.height},0,0,cv::INTER_AREA);
+        if (perception) paintLegend(*perception,camera.layers,img);
         return img;
     }
     // The camera has already been transformed into the world frame.

@@ -103,19 +103,35 @@ Points GaussianMap::update(const Points& local,const core::EgoPosePacket& pose,
         const float x=p.x-t[3],y=p.y-t[7],z=p.z-t[11];
         return !(x*x+y*y+z*z<=range2);
     };
-    size_t used=0;
-    auto prune=[&](Grid& grid,int ttl,bool fixed) {
-        for (auto it=grid.begin();it!=grid.end();) {
-            auto& cell=it->second;
-            if (frame-cell.frame>=uint64_t(ttl) || (fixed && outside(cell.point)))
-                it=grid.erase(it);
-            else ++it;
+    // Iterating a half-million node-based hash entries twice per frame is
+    // expensive. Rebuild a compact index while expiring the static cells.
+    const size_t cap=options_.max_points;
+    size_t buckets=1024;
+    while (buckets<std::min(cap,world_.size()+local.size())) buckets*=2;
+    heads_.assign(buckets,-1);
+    auto bucket=[&](uint64_t k) -> int& {
+        k=(k^(k>>30))*0xbf58476d1ce4e5b9ULL;
+        k=(k^(k>>27))*0x94d049bb133111ebULL;
+        return heads_[(k^(k>>31)) & (buckets-1)];
+    };
+    int kept=0;
+    for (const auto& cell:world_) {
+        if (frame-cell.frame>=uint64_t(options_.history) || outside(cell.point)) continue;
+        int& head=bucket(cell.key);
+        world_[kept]=cell;
+        world_[kept].next=head;
+        head=kept++;
+    }
+    world_.resize(kept);
+    size_t used=world_.size();
+    for (auto it=objects_.begin();it!=objects_.end();) {
+        auto& grid=it->second;
+        for (auto pos=grid.begin();pos!=grid.end();) {
+            if (frame-pos->second.frame>=uint64_t(options_.object_history))
+                pos=grid.erase(pos);
+            else ++pos;
         }
         used+=grid.size();
-    };
-    prune(world_,options_.history,true);
-    for (auto it=objects_.begin();it!=objects_.end();) {
-        prune(it->second,options_.object_history,false);
         if (it->second.empty()) it=objects_.erase(it);
         else ++it;
     }
@@ -124,8 +140,23 @@ Points GaussianMap::update(const Points& local,const core::EgoPosePacket& pose,
         if (d.w>0 && d.l>0 && d.h>0 && std::isfinite(d.rt+d.x+d.y+d.z+d.w+d.l+d.h))
             active.emplace_back(d);
     Points result;
-    const size_t cap=options_.max_points;
     result.reserve(std::min(cap,used+local.size()));
+    auto storeWorld=[&](const Splat& p) {
+        uint64_t key;
+        if (!keyOf(p,options_.voxel,key)) return;
+        int& head=bucket(key);
+        for (int i=head;i>=0;i=world_[i].next) {
+            auto& cell=world_[i];
+            if (cell.key!=key) continue;
+            cell.point=p;
+            cell.frame=frame;
+            return;
+        }
+        if (used>=cap) return;
+        world_.push_back({key,frame,p,head});
+        head=int(world_.size())-1;
+        ++used;
+    };
     auto store=[&](Grid& grid,const Splat& p) {
         uint64_t key;
         if (!keyOf(p,options_.voxel,key)) return;
@@ -143,7 +174,7 @@ Points GaussianMap::update(const Points& local,const core::EgoPosePacket& pose,
             object=true;
             break;
         }
-        if (!object) store(world_,world);
+        if (!object) storeWorld(world);
     }
     // Missing tracks are hidden immediately. Their local history can be reused
     // if the same ID returns before the object timeout.
@@ -156,9 +187,9 @@ Points GaussianMap::update(const Points& local,const core::EgoPosePacket& pose,
             if (!outside(p)) result.push_back(p);
         }
     }
-    for (auto& entry:world_) {
+    for (const auto& entry:world_) {
         if (result.size()==cap) break;
-        result.push_back(entry.second.point);
+        result.push_back(entry.point);
     }
     return result;
 }
