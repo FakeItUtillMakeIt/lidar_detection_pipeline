@@ -1,7 +1,7 @@
 // include/lidar_core/core/node.h
 #pragma once
 
-#include "packet.h"
+#include "lidar_core/messages/packet.h"
 #include <atomic>
 #include <memory>
 #include <string>

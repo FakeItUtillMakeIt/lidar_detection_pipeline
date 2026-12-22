@@ -269,12 +269,12 @@ def main():
     )
     parser.add_argument(
         "--nuscenes-root",
-        default="/home/sevnce/dataset/nuscenes",
+        default=str(Path.home() / "dataset/nuscenes"),
         help="Extracted nuScenes mini root (containing v1.0-mini/ and samples/)",
     )
     parser.add_argument(
         "--output-dir",
-        default="/home/sevnce/dataset/nuscenes/prepared",
+        default=str(Path.home() / "dataset/nuscenes/prepared"),
         help="Prepared output root directory",
     )
     parser.add_argument(

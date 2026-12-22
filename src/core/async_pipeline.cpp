@@ -1,9 +1,8 @@
 // src/core/async_pipeline.cpp
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "lidar_core/core/async_pipeline.h"
-#include "lidar_core/nodes/i_source_node.h"
-#include "lidar_core/nodes/i_infer_node.h"
-#include "nodes/source/bin_source_node.h"
+#include "lidar_core/interfaces/i_source_node.h"
+#include "lidar_core/interfaces/i_infer_node.h"
 #include <iostream>
 
 namespace lidar_core {
@@ -66,9 +65,8 @@ double AsyncPipeline::getFPS() const {
 void AsyncPipeline::readerLoop() {
     auto source_node = std::dynamic_pointer_cast<nodes::ISourceNode>(
         pipeline_->getNode("source"));
-    auto bin_source = std::dynamic_pointer_cast<nodes::BinSourceNode>(source_node);
 
-    if (!bin_source) {
+    if (!source_node) {
         LOG_ERROR_FMT("[AsyncPipeline {}] source node not found or wrong type", id_);
         running_ = false;
         return;
@@ -76,16 +74,25 @@ void AsyncPipeline::readerLoop() {
 
     LOG_INFO_FMT("[AsyncPipeline {}] Reader thread started", id_);
 
+    // An empty UDP poll is transient. File readers can report EOF immediately.
+    auto last_frame = std::chrono::steady_clock::now();
     while (running_) {
         auto cloud = std::make_shared<PointCloudPacket>();
-        if (!bin_source->readNext(cloud)) {
-            break;  // 数据读完
+        if (!source_node->readNext(cloud)) {
+            if (source_node->atEnd()) break;
+            if (std::chrono::steady_clock::now() - last_frame >= std::chrono::seconds(5)) {
+                LOG_INFO_FMT("[AsyncPipeline {}] No input for 5 seconds", id_);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
         }
 
         // 非阻塞推入队列
         while (running_ && !input_queue_.try_push(cloud)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
+        last_frame = std::chrono::steady_clock::now();
     }
 
     // 通知推理线程没有更多数据

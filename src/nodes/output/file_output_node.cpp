@@ -1,7 +1,7 @@
 // src/nodes/output/file_output_node.cpp
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "file_output_node.h"
-#include "node_factory.h"
+#include "nodes/registry/register_node.h"
 #include <iostream>
 
 namespace lidar_core {

@@ -43,6 +43,7 @@
 # Build directories / CMake artifacts
 /[Bb]uild*/
 CMakeCache.txt
+CMakeUserPresets.json
 CMakeFiles/
 cmake_install.cmake
 compile_commands.json
@@ -53,8 +54,8 @@ CTestTestfile.cmake
 **/out/
 /logs/
 *.log
-core
-core.*
+/core
+/core.*
 
 # Python
 __pycache__/
@@ -85,5 +86,5 @@ Thumbs.db
 /kitti_*
 /[Tt]est_*
 
-# Local model weights (tracked model files are already in git; use LFS for large updates)
+# New local models stay private until explicitly staged with git add -f (Git LFS).
 /model

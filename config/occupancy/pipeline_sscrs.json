@@ -1,0 +1,35 @@
+{
+    "pipeline": {
+        "id": "lidar_detection_pipeline_sscrs"
+    },
+    "nodes": [
+        {
+            "id": "source",
+            "type": "bin_source",
+            "params": {
+                "input_path": "./sscrs_assets/SemanticKITTI/dataset/sequences/08/velodyne",
+                "input_type": "bin"
+            }
+        },
+        {
+            "id": "infer",
+            "type": "occupancy_infer",
+            "params": {
+                "model_path": "../model/sscrs/dense_head.engine",
+                "weights_path": "../model/sscrs/sscrs_weights.bin"
+            }
+        },
+        {
+            "id": "vis",
+            "type": "occupancy_visualizer",
+            "params": {
+                "output_dir": "./out/occupancy",
+                "output_type": "file"
+            }
+        }
+    ],
+    "edges": [
+        {"from": "source", "to": "infer"},
+        {"from": "infer", "to": "vis"}
+    ]
+}
