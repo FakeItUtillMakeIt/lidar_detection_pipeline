@@ -2,6 +2,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "lidar_core/core/pipeline.h"
 #include <nlohmann/json.hpp>
+#include <array>
 #include <iostream>
 
 // 节点工厂头文件
@@ -92,11 +93,40 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                         temporal_vis->setScale(params.value("scale", 1));
                         temporal_vis->setVideoPath(params.value("video_path", std::string("")));
                         temporal_vis->setVideoFps(params.value("video_fps", 10.0));
-                        LOG_INFO_FMT("[Pipeline {}] Temporal map visualizer config: output_dir='{}', output_type='{}', scale={}, video_path='{}', video_fps={:.2f}",
+                        nodes::Render3DConfig cfg3d;
+                        cfg3d.enabled = params.value("enable_3d", cfg3d.enabled);
+                        if (params.contains("output_dir_3d") && params["output_dir_3d"].is_string()) {
+                            cfg3d.output_dir = params["output_dir_3d"].get<std::string>();
+                        }
+                        if (params.contains("video_path_3d") && params["video_path_3d"].is_string()) {
+                            cfg3d.video_path = params["video_path_3d"].get<std::string>();
+                        }
+                        cfg3d.width = params.value("render3d_width", cfg3d.width);
+                        cfg3d.height = params.value("render3d_height", cfg3d.height);
+                        cfg3d.fov_deg = params.value("view3d_fov", cfg3d.fov_deg);
+                        cfg3d.max_distance = params.value("view3d_max_distance", cfg3d.max_distance);
+                        auto parseVec3 = [&](const char* key, std::array<float, 3>& out) {
+                            if (!params.contains(key) || !params[key].is_array() ||
+                                params[key].size() != 3) {
+                                return;
+                            }
+                            if (!params[key][0].is_number() || !params[key][1].is_number() ||
+                                !params[key][2].is_number()) {
+                                return;
+                            }
+                            out = {params[key][0].get<float>(), params[key][1].get<float>(),
+                                   params[key][2].get<float>()};
+                        };
+                        parseVec3("view3d_pos", cfg3d.view_pos);
+                        parseVec3("view3d_target", cfg3d.view_target);
+                        temporal_vis->setRender3DConfig(cfg3d);
+                        LOG_INFO_FMT("[Pipeline {}] Temporal map visualizer config: output_dir='{}', output_type='{}', scale={}, video_path='{}', video_fps={:.2f}, enable_3d={}, output_dir_3d='{}', video_path_3d='{}', size_3d={}x{}, fov_3d={:.1f}, max_dist_3d={:.1f}",
                                      id_, temporal_vis->getOutputDir(),
                                      params.value("output_type", std::string("file")),
                                      temporal_vis->getScale(), temporal_vis->getVideoPath(),
-                                     temporal_vis->getVideoFps());
+                                     temporal_vis->getVideoFps(), cfg3d.enabled,
+                                     cfg3d.output_dir, cfg3d.video_path, cfg3d.width,
+                                     cfg3d.height, cfg3d.fov_deg, cfg3d.max_distance);
                     }
                 }
             }
@@ -157,6 +187,8 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                     map_cfg.nominal_frame_dt_s = params.value("nominal_frame_dt_s", map_cfg.nominal_frame_dt_s);
                     map_cfg.use_free_space_clearing = params.value("use_free_space_clearing", map_cfg.use_free_space_clearing);
                     map_cfg.enable_color = params.value("enable_color", map_cfg.enable_color);
+                    map_cfg.color_surface_only = params.value("color_surface_only", map_cfg.color_surface_only);
+                    map_cfg.reject_sky_colors = params.value("reject_sky_colors", map_cfg.reject_sky_colors);
                     map_cfg.max_pending_frames = params.value("max_pending_frames", map_cfg.max_pending_frames);
                     map_cfg.camera_image_dir = params.value("camera_image_dir", map_cfg.camera_image_dir);
                     map_cfg.calib_velo_to_cam = params.value("calib_velo_to_cam", map_cfg.calib_velo_to_cam);
@@ -164,12 +196,14 @@ bool Pipeline::buildFromJson(const nlohmann::json& config) {
                     map_cfg.camera_index = params.value("camera_index", map_cfg.camera_index);
                     map_cfg.camera_image_digits = params.value("camera_image_digits", map_cfg.camera_image_digits);
                     map_cfg.camera_min_depth = params.value("camera_min_depth", map_cfg.camera_min_depth);
+                    map_cfg.camera_manifest = params.value("camera_manifest", map_cfg.camera_manifest);
                     map_node->setTemporalMapConfig(map_cfg);
-                    LOG_INFO_FMT("[Pipeline {}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s, color={}, camera_image_dir='{}'",
+                    LOG_INFO_FMT("[Pipeline {}] Temporal map config: {}x{}x{} res={}, recenter_threshold={}, decay_half_life={}s, color={} (surface_only={}, reject_sky={}), camera_image_dir='{}', camera_manifest='{}'",
                                  id_, map_cfg.map_width, map_cfg.map_height, map_cfg.map_depth,
                                  map_cfg.resolution, map_cfg.recenter_threshold_cells,
                                  map_cfg.decay_half_life_s, map_cfg.enable_color,
-                                 map_cfg.camera_image_dir);
+                                 map_cfg.color_surface_only, map_cfg.reject_sky_colors,
+                                 map_cfg.camera_image_dir, map_cfg.camera_manifest);
                 }
             }
 

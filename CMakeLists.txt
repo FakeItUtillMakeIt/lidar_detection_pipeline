@@ -184,6 +184,7 @@ set(MAPPING_NODE_SOURCES
     src/nodes/mapping/lidar_odometry.cpp
     src/nodes/mapping/pose_estimator_node.cpp
     src/nodes/mapping/camera_color_projector.cpp
+    src/nodes/mapping/multi_camera_color_projector.cpp
 )
 
 # 推理节点 (包含 CUDA 文件)
@@ -191,6 +192,7 @@ set(INFER_NODE_SOURCES
     src/nodes/infer/pointpillar/engine.cpp
     src/nodes/infer/detection_infer_node.cpp
     src/nodes/infer/occupancy_infer_node.cpp
+    src/nodes/infer/occupancy_file_infer_node.cpp
     src/nodes/infer/common/tensorrt.cpp
     src/nodes/infer/pointpillar/detector.cpp
     src/nodes/infer/pointpillar/pointpillar-scatter.cpp
@@ -211,6 +213,7 @@ set(OUTPUT_NODE_SOURCES
     src/nodes/output/bev_visualizer_node.cpp
     src/nodes/output/occupancy_visualizer_node.cpp
     src/nodes/output/temporal_map_visualizer_node.cpp
+    src/nodes/output/temporal_map_3d_renderer.cpp
 )
 
 # 跟踪节点

@@ -15,6 +15,7 @@
 #include "lidar_core/core/node.h"
 #include "lidar_core/core/packet.h"
 #include "lidar_core/core/temporal_map_types.hpp"
+#include "nodes/infer/occupancy_file_infer_node.h"
 #include "nodes/mapping/temporal_occupancy_map_node.h"
 
 namespace {
@@ -29,7 +30,27 @@ using lidar_core::core::TemporalMapConfig;
 using lidar_core::core::TemporalOccupancyPacket;
 using lidar_core::core::TemporalOccupancySnapshot;
 using lidar_core::core::Transform4f;
+using lidar_core::nodes::OccupancyFileInferNode;
 using lidar_core::nodes::TemporalOccupancyMapNode;
+
+class OccFileTempDir {
+public:
+    OccFileTempDir() {
+        char tmpl[] = "/tmp/opencode/occ_file_node_XXXXXX";
+        char* created = mkdtemp(tmpl);
+        if (created != nullptr) path_ = created;
+    }
+    ~OccFileTempDir() {
+        if (!path_.empty()) {
+            std::error_code ec;
+            std::filesystem::remove_all(path_, ec);
+        }
+    }
+    bool valid() const { return !path_.empty(); }
+    const std::string& path() const { return path_; }
+private:
+    std::string path_;
+};
 
 constexpr size_t kSpatialNumel =
     static_cast<size_t>(OccupancyPacket::kWidth) * OccupancyPacket::kHeight *
@@ -101,6 +122,168 @@ uint8_t snapshotClassAtWorld(const TemporalOccupancySnapshot& s,
 }
 
 }  // namespace
+
+TEST(OccupancyFileInferNodeTest, LoadsGridJsonAndOccupancyFile) {
+    OccFileTempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    {
+        std::ofstream f(tmp.path() + "/grid.json");
+        f << R"({"width":4,"height":3,"depth":2,"voxel_size":0.5,)"
+             R"("origin_x":-1.0,"origin_y":2.0,"origin_z":0.25})";
+    }
+    std::vector<uint8_t> data(4u * 3u * 2u, 0);
+    data[4] = 9;
+    {
+        std::ofstream f(tmp.path() + "/000007.bin", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(data.data()),
+                static_cast<std::streamsize>(data.size()));
+    }
+
+    auto node = std::make_shared<OccupancyFileInferNode>();
+    node->setParams({{"input_dir", tmp.path()}});
+    ASSERT_TRUE(node->loadModel(""));
+    auto capture = std::make_shared<CaptureNode<OccupancyPacket>>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+    auto cloud = std::make_shared<PointCloudPacket>();
+    cloud->frame_id = 7;
+    cloud->timestamp_ns = 123;
+    node->pushData(cloud);
+    node->stop();
+
+    ASSERT_EQ(capture->packets.size(), 1u);
+    const auto& out = *capture->packets[0];
+    EXPECT_EQ(out.frame_id, 7u);
+    EXPECT_EQ(out.width, 4);
+    EXPECT_EQ(out.height, 3);
+    EXPECT_EQ(out.depth, 2);
+    EXPECT_FLOAT_EQ(out.voxel_size, 0.5f);
+    EXPECT_FLOAT_EQ(out.origin_x, -1.0f);
+    EXPECT_FLOAT_EQ(out.origin_y, 2.0f);
+    EXPECT_FLOAT_EQ(out.origin_z, 0.25f);
+    ASSERT_EQ(out.classes.size(), 24u);
+    EXPECT_EQ(out.classes[4], 9);
+}
+
+TEST(OccupancyFileInferNodeTest, FallsBackToDefaultGridWithoutGridJson) {
+    OccFileTempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    std::vector<uint8_t> data(kSpatialNumel, 0);
+    data[100] = 5;
+    {
+        std::ofstream f(tmp.path() + "/000001.bin", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(data.data()),
+                static_cast<std::streamsize>(data.size()));
+    }
+    auto node = std::make_shared<OccupancyFileInferNode>();
+    node->setParams({{"input_dir", tmp.path()}});
+    ASSERT_TRUE(node->loadModel(""));
+    auto capture = std::make_shared<CaptureNode<OccupancyPacket>>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+    auto cloud = std::make_shared<PointCloudPacket>();
+    cloud->frame_id = 1;
+    node->pushData(cloud);
+    node->stop();
+
+    ASSERT_EQ(capture->packets.size(), 1u);
+    const auto& out = *capture->packets[0];
+    EXPECT_EQ(out.width, 256);
+    EXPECT_EQ(out.height, 256);
+    EXPECT_EQ(out.depth, 32);
+    EXPECT_FLOAT_EQ(out.voxel_size, 0.2f);
+    EXPECT_FLOAT_EQ(out.origin_y, -25.6f);
+    EXPECT_FLOAT_EQ(out.origin_z, -2.0f);
+    EXPECT_EQ(out.classes[100], 5);
+}
+
+TEST(OccupancyFileInferNodeTest, RejectsTruncatedOccupancyFile) {
+    OccFileTempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    {
+        std::ofstream f(tmp.path() + "/grid.json");
+        f << R"({"width":4,"height":3,"depth":2,"voxel_size":0.5,)"
+             R"("origin_x":-1.0,"origin_y":2.0,"origin_z":0.25})";
+    }
+    {
+        std::ofstream f(tmp.path() + "/000002.bin", std::ios::binary);
+        const char junk[10] = {};
+        f.write(junk, sizeof(junk));
+    }
+    auto node = std::make_shared<OccupancyFileInferNode>();
+    node->setParams({{"input_dir", tmp.path()}});
+    ASSERT_TRUE(node->loadModel(""));
+    auto capture = std::make_shared<CaptureNode<OccupancyPacket>>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+    auto cloud = std::make_shared<PointCloudPacket>();
+    cloud->frame_id = 2;
+    node->pushData(cloud);
+    node->stop();
+    EXPECT_TRUE(capture->packets.empty());
+}
+
+TEST(OccupancyFileInferNodeTest, RejectsMalformedGridJson) {
+    OccFileTempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    {
+        std::ofstream f(tmp.path() + "/grid.json");
+        f << R"({"width":4,"height":3})";
+    }
+    auto node = std::make_shared<OccupancyFileInferNode>();
+    node->setParams({{"input_dir", tmp.path()}});
+    EXPECT_FALSE(node->loadModel(""));
+    EXPECT_FALSE(node->start());
+}
+
+TEST(OccupancyFileInferNodeTest, RejectsInvalidGridNumericMetadata) {
+    const char* kBadGrids[] = {
+        R"({"width":4,"height":3,"depth":2,"voxel_size":0.5,"origin_x":0,"origin_y":0,"origin_z":1e39})",
+        R"({"width":4,"height":3,"depth":2,"voxel_size":0,"origin_x":0,"origin_y":0,"origin_z":0})",
+        R"({"width":4,"height":3,"depth":2,"voxel_size":1e39,"origin_x":0,"origin_y":0,"origin_z":0})",
+        R"({"width":100000,"height":100000,"depth":100000,"voxel_size":0.5,"origin_x":0,"origin_y":0,"origin_z":0})",
+        R"({not valid json)",
+    };
+    for (const char* grid : kBadGrids) {
+        OccFileTempDir tmp;
+        ASSERT_TRUE(tmp.valid());
+        {
+            std::ofstream f(tmp.path() + "/grid.json");
+            f << grid;
+        }
+        auto node = std::make_shared<OccupancyFileInferNode>();
+        node->setParams({{"input_dir", tmp.path()}});
+        EXPECT_FALSE(node->loadModel("")) << grid;
+        EXPECT_FALSE(node->start()) << grid;
+    }
+}
+
+TEST(OccupancyFileInferNodeTest, RejectsOversizedOccupancyFile) {
+    OccFileTempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    {
+        std::ofstream f(tmp.path() + "/grid.json");
+        f << R"({"width":4,"height":3,"depth":2,"voxel_size":0.5,)"
+             R"("origin_x":-1.0,"origin_y":2.0,"origin_z":0.25})";
+    }
+    std::vector<uint8_t> data(25, 0);
+    {
+        std::ofstream f(tmp.path() + "/000003.bin", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(data.data()),
+                static_cast<std::streamsize>(data.size()));
+    }
+    auto node = std::make_shared<OccupancyFileInferNode>();
+    node->setParams({{"input_dir", tmp.path()}});
+    ASSERT_TRUE(node->loadModel(""));
+    auto capture = std::make_shared<CaptureNode<OccupancyPacket>>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+    auto cloud = std::make_shared<PointCloudPacket>();
+    cloud->frame_id = 3;
+    node->pushData(cloud);
+    node->stop();
+    EXPECT_TRUE(capture->packets.empty());
+}
 
 TEST(TemporalOccupancyMapNodeTest, ProcessesOccupancyThenPose) {
     auto node = std::make_shared<TemporalOccupancyMapNode>();

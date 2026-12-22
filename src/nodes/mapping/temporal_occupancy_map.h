@@ -22,6 +22,12 @@ public:
         core::TemporalMapStats* stats = nullptr,
         const core::CameraColorObservation* camera = nullptr);
 
+    std::shared_ptr<const core::TemporalOccupancySnapshot> updateWithCameras(
+        const core::OccupancyPacket& occupancy,
+        const core::EgoPosePacket& pose,
+        core::TemporalMapStats* stats,
+        const std::vector<core::CameraColorObservation>& cameras);
+
     void reset();
 
     const core::TemporalMapConfig& config() const { return config_; }
@@ -31,6 +37,12 @@ public:
     float confidenceAtWorld(float wx, float wy, float wz) const;
 
 private:
+    std::shared_ptr<const core::TemporalOccupancySnapshot> updateImpl(
+        const core::OccupancyPacket& occupancy,
+        const core::EgoPosePacket& pose,
+        core::TemporalMapStats* stats,
+        const std::vector<core::CameraColorObservation>& cameras);
+
     size_t cellIndex(int x, int y, int z) const;
     bool worldToCell(float wx, float wy, float wz, int& ix, int& iy, int& iz) const;
     void initializeAtPose(const core::EgoPosePacket& pose);
@@ -49,6 +61,13 @@ private:
     float origin_x_ = 0.0f;
     float origin_y_ = 0.0f;
     float origin_z_ = 0.0f;
+    int packet_width_ = core::OccupancyPacket::kWidth;
+    int packet_height_ = core::OccupancyPacket::kHeight;
+    int packet_depth_ = core::OccupancyPacket::kDepth;
+    float packet_voxel_size_ = core::OccupancyPacket::kVoxelSize;
+    float packet_origin_x_ = core::OccupancyPacket::kOriginX;
+    float packet_origin_y_ = core::OccupancyPacket::kOriginY;
+    float packet_origin_z_ = core::OccupancyPacket::kOriginZ;
     std::vector<uint8_t> classes_;
     std::vector<float> confidence_;
     std::vector<uint64_t> last_update_ns_;

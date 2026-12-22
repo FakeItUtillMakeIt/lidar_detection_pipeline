@@ -45,6 +45,22 @@ TemporalMapConfig makeConfig() {
     return c;
 }
 
+std::shared_ptr<OccupancyPacket> makeNativeOccupancy(uint64_t frame_id = 0,
+                                                     uint64_t timestamp_ns = 0) {
+    auto packet = std::make_shared<OccupancyPacket>();
+    packet->frame_id = frame_id;
+    packet->timestamp_ns = timestamp_ns;
+    packet->width = 200;
+    packet->height = 200;
+    packet->depth = 16;
+    packet->voxel_size = 0.4f;
+    packet->origin_x = -40.985793f;
+    packet->origin_y = -40.0f;
+    packet->origin_z = -2.84019f;
+    packet->classes.assign(packet->cellCount(), 0);
+    return packet;
+}
+
 std::shared_ptr<OccupancyPacket> makeEmptyOccupancy(uint64_t frame_id = 0,
                                                     uint64_t timestamp_ns = 0) {
     auto packet = std::make_shared<OccupancyPacket>();
@@ -76,6 +92,97 @@ EgoPosePacket makePose(float tx, float ty, float tz, float yaw = 0.0f,
     t[11] = tz;
     pose.transform = t;
     return pose;
+}
+
+TEST(TemporalOccupancyMapTest, NativeFlashOccGridMapsToWorldAndDerivesZOrigin) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.resolution = 0.4f;
+    cfg.map_width = 16;
+    cfg.map_height = 16;
+    cfg.map_depth = 16;
+    cfg.recenter_threshold_cells = 1000;
+    cfg.z_recenter_threshold_cells = 1000;
+    TemporalOccupancyMap map(cfg);
+    auto occ = makeNativeOccupancy(0, 0);
+    // cell (102,100,2) center local = (0.014207, 0.2, -1.84019)
+    occ->classes[occ->cellIndex(102, 100, 2)] = 3;
+    auto snapshot = map.update(*occ, makePose(0.0f, 0.0f, 0.0f));
+    ASSERT_NE(snapshot, nullptr);
+    EXPECT_NEAR(snapshot->origin_z, -2.84019f, 1e-4f);
+    EXPECT_EQ(map.classAtWorld(0.014207f, 0.2f, -1.84019f), 3);
+}
+
+TEST(TemporalOccupancyMapTest, NativeGridZRecenterKeepsCellAligned) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.resolution = 0.4f;
+    cfg.map_width = 16;
+    cfg.map_height = 16;
+    cfg.map_depth = 16;
+    cfg.recenter_threshold_cells = 1000;
+    cfg.z_recenter_threshold_cells = 1;
+    cfg.use_free_space_clearing = false;
+    TemporalOccupancyMap map(cfg);
+    auto occ0 = makeNativeOccupancy(0, 0);
+    occ0->classes[occ0->cellIndex(102, 100, 2)] = 3;  // local z=-1.84019
+    auto snap0 = map.update(*occ0, makePose(0.0f, 0.0f, 0.0f));
+    ASSERT_NE(snap0, nullptr);
+    // Ego rises +0.8m; world cell (-1.84019) is now local z=-2.64019 = z index 0
+    // center of native packet (origin_z=-2.84019). Recenter must shift map z by 2
+    // cells and keep the world cell aligned.
+    auto occ1 = makeNativeOccupancy(1, 0);
+    occ1->classes[occ1->cellIndex(102, 100, 0)] = 3;
+    TemporalMapStats stats;
+    auto snap1 = map.update(*occ1, makePose(0.0f, 0.0f, 0.8f), &stats);
+    ASSERT_NE(snap1, nullptr);
+    EXPECT_GE(stats.recenter_count, 1);
+    EXPECT_EQ(map.classAtWorld(0.014207f, 0.2f, -1.84019f), 3);
+}
+
+TEST(TemporalOccupancyMapTest, RejectsInvalidPacketGrid) {
+    TemporalOccupancyMap map(makeConfig());
+    auto bad_size = makeEmptyOccupancy(0, 0);
+    bad_size->width = 4;
+    bad_size->height = 4;
+    bad_size->depth = 4;  // size mismatch
+    EXPECT_EQ(map.update(*bad_size, makePose(0, 0, 0)), nullptr);
+    auto nan_grid = makeEmptyOccupancy(1, 0);
+    nan_grid->origin_z = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(map.update(*nan_grid, makePose(0, 0, 0)), nullptr);
+}
+
+TEST(TemporalOccupancyMapTest, RejectsMixedPacketGridMetadata) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.resolution = 0.4f;
+    cfg.map_width = 16;
+    cfg.map_height = 16;
+    cfg.map_depth = 16;
+    cfg.recenter_threshold_cells = 1000;
+    cfg.z_recenter_threshold_cells = 1000;
+    TemporalOccupancyMap map(cfg);
+    auto occ0 = makeNativeOccupancy(0, 0);
+    occ0->classes[occ0->cellIndex(102, 100, 2)] = 3;
+    ASSERT_NE(map.update(*occ0, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_z = makeNativeOccupancy(1, 0);
+    bad_z->origin_z = 0.0f;
+    bad_z->classes[bad_z->cellIndex(102, 100, 2)] = 1;
+    EXPECT_EQ(map.update(*bad_z, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_x = makeNativeOccupancy(2, 0);
+    bad_x->origin_x += 0.4f;
+    bad_x->classes[bad_x->cellIndex(102, 100, 2)] = 1;
+    EXPECT_EQ(map.update(*bad_x, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_voxel = makeNativeOccupancy(3, 0);
+    bad_voxel->voxel_size = 0.2f;
+    bad_voxel->classes[bad_voxel->cellIndex(102, 100, 2)] = 1;
+    EXPECT_EQ(map.update(*bad_voxel, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_dims = makeEmptyOccupancy(4, 0);
+    setClass(*bad_dims, 25, 128, 15, 1);
+    EXPECT_EQ(map.update(*bad_dims, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    EXPECT_EQ(map.classAtWorld(0.014207f, 0.2f, -1.84019f), 3);
 }
 
 // World point for OccupancyPacket voxel (25,128,15): (5.1, 0.1, 1.1).
@@ -490,4 +597,142 @@ TEST(TemporalOccupancyMapTest, DecaySweepClearsSnapshotColor) {
     EXPECT_EQ(snap1->rgb[idx * 3u + 0u], 0);
     EXPECT_EQ(snap1->rgb[idx * 3u + 1u], 0);
     EXPECT_EQ(snap1->rgb[idx * 3u + 2u], 0);
+}
+
+TEST(TemporalOccupancyMapTest, MultiCameraColorPriorityAndInvalidSkipped) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.use_free_space_clearing = false;
+    TemporalOccupancyMap map(cfg);
+    auto occ = makeEmptyOccupancy(0, 0);
+    setClass(*occ, 25, 128, 15, 1);
+
+    std::vector<uint8_t> rgb0(8u * 8u * 3u, 0);
+    std::vector<uint8_t> rgb1(8u * 8u * 3u, 0);
+    const size_t pix = (0u * 8u + 4u) * 3u;
+    rgb0[pix + 0] = 200; rgb0[pix + 1] = 0; rgb0[pix + 2] = 0;
+    rgb1[pix + 0] = 0; rgb1[pix + 1] = 0; rgb1[pix + 2] = 200;
+    const std::array<float, 12> proj{
+        1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+    lidar_core::core::CameraColorObservation view0;
+    view0.rgb = rgb0.data(); view0.width = 8; view0.height = 8;
+    view0.min_depth = 0.5f; view0.projection = proj;
+    lidar_core::core::CameraColorObservation view1;
+    view1.rgb = rgb1.data(); view1.width = 8; view1.height = 8;
+    view1.min_depth = 0.5f; view1.projection = proj;
+    lidar_core::core::CameraColorObservation invalid;
+    invalid.rgb = nullptr; invalid.width = 8; invalid.height = 8;
+
+    TemporalMapStats stats;
+    auto snapshot = map.updateWithCameras(*occ, makePose(0.0f, 0.0f, 0.0f), &stats,
+                                          {invalid, view0, view1});
+    ASSERT_NE(snapshot, nullptr);
+    ASSERT_TRUE(snapshot->hasColor());
+    const int ix = static_cast<int>(std::floor((5.1f - snapshot->origin_x) / snapshot->resolution));
+    const int iy = static_cast<int>(std::floor((0.1f - snapshot->origin_y) / snapshot->resolution));
+    const int iz = static_cast<int>(std::floor((1.1f - snapshot->origin_z) / snapshot->resolution));
+    const size_t idx = snapshot->index(ix, iy, iz);
+    EXPECT_EQ(snapshot->color_valid[idx], 1);
+    // First valid view has highest priority (processed last).
+    EXPECT_EQ(snapshot->rgb[idx * 3u + 0u], 200);
+    EXPECT_EQ(snapshot->rgb[idx * 3u + 1u], 0);
+    EXPECT_EQ(snapshot->rgb[idx * 3u + 2u], 0);
+    EXPECT_GE(stats.color_updated, 1u);
+}
+
+TEST(TemporalOccupancyMapTest, SurfaceOnlyColorSkipsInteriorVoxel) {
+    auto makeBlock = [&]() {
+        auto occ = makeEmptyOccupancy(0, 0);
+        for (int dx = 0; dx < 3; ++dx) {
+            for (int dy = 0; dy < 3; ++dy) {
+                for (int dz = 0; dz < 3; ++dz) {
+                    setClass(*occ, 24 + dx, 127 + dy, 14 + dz, 1);
+                }
+            }
+        }
+        return occ;
+    };
+    const int kW = 1000;
+    const int kH = 1000;
+    std::vector<uint8_t> rgb(static_cast<size_t>(kW) * kH * 3u, 0);
+    for (size_t i = 0; i < static_cast<size_t>(kW) * kH; ++i) {
+        rgb[i * 3u + 0u] = 200;
+        rgb[i * 3u + 1u] = 100;
+        rgb[i * 3u + 2u] = 50;
+    }
+    lidar_core::core::CameraColorObservation cam;
+    cam.rgb = rgb.data();
+    cam.width = kW;
+    cam.height = kH;
+    cam.min_depth = 0.5f;
+    cam.projection = {100, 0, 0, 0, 0, 100, 0, 0, 0, 0, 1, 0};
+
+    auto occ = makeBlock();
+    TemporalMapConfig all_cfg = makeConfig();
+    all_cfg.enable_color = true;
+    all_cfg.color_surface_only = false;
+    TemporalOccupancyMap all_map(all_cfg);
+    auto all_snap = all_map.update(*occ, makePose(0, 0, 0), nullptr, &cam);
+    ASSERT_NE(all_snap, nullptr);
+
+    TemporalMapConfig surf_cfg = makeConfig();
+    surf_cfg.enable_color = true;
+    surf_cfg.color_surface_only = true;
+    TemporalOccupancyMap surf_map(surf_cfg);
+    TemporalMapStats surf_stats;
+    auto surf_snap = surf_map.update(*occ, makePose(0, 0, 0), &surf_stats, &cam);
+    ASSERT_NE(surf_snap, nullptr);
+    EXPECT_GT(surf_stats.color_updated, 0u);
+    auto cell = [&](const std::shared_ptr<const TemporalOccupancySnapshot>& s,
+                    float wx, float wy, float wz) {
+        const int ix = static_cast<int>(std::floor((wx - s->origin_x) / s->resolution));
+        const int iy = static_cast<int>(std::floor((wy - s->origin_y) / s->resolution));
+        const int iz = static_cast<int>(std::floor((wz - s->origin_z) / s->resolution));
+        return s->index(ix, iy, iz);
+    };
+    const size_t center = cell(surf_snap, 5.1f, 0.1f, 1.1f);
+    EXPECT_EQ(all_snap->color_valid[cell(all_snap, 5.1f, 0.1f, 1.1f)], 1);
+    EXPECT_EQ(surf_snap->color_valid[center], 0);
+}
+
+TEST(TemporalOccupancyMapTest, RejectSkyColorSkipsBrightNeutralTopPixels) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.enable_color = true;
+    cfg.reject_sky_colors = true;
+    TemporalOccupancyMap map(cfg);
+
+    std::vector<uint8_t> rgb(8u * 8u * 3u, 0);
+    auto setPixel = [&](int u, int v, uint8_t r, uint8_t g, uint8_t b) {
+        const size_t p = (static_cast<size_t>(v) * 8u + static_cast<size_t>(u)) * 3u;
+        rgb[p] = r;
+        rgb[p + 1] = g;
+        rgb[p + 2] = b;
+    };
+    setPixel(4, 0, 255, 255, 255);
+    setPixel(1, 1, 10, 180, 30);
+    lidar_core::core::CameraColorObservation cam;
+    cam.rgb = rgb.data();
+    cam.width = 8;
+    cam.height = 8;
+    cam.min_depth = 0.5f;
+    cam.projection = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+
+    auto occ = makeEmptyOccupancy(0, 0);
+    setClass(*occ, 25, 128, 15, 1);
+    setClass(*occ, 8, 135, 15, 1);
+    TemporalMapStats stats;
+    auto snap = map.update(*occ, makePose(0, 0, 0), &stats, &cam);
+    ASSERT_NE(snap, nullptr);
+    ASSERT_TRUE(snap->hasColor());
+    EXPECT_EQ(stats.color_updated, 1u);
+    auto cell = [&](float wx, float wy, float wz) {
+        const int ix = static_cast<int>(std::floor((wx - snap->origin_x) / snap->resolution));
+        const int iy = static_cast<int>(std::floor((wy - snap->origin_y) / snap->resolution));
+        const int iz = static_cast<int>(std::floor((wz - snap->origin_z) / snap->resolution));
+        return snap->index(ix, iy, iz);
+    };
+    EXPECT_EQ(snap->color_valid[cell(5.1f, 0.1f, 1.1f)], 0);
+    const size_t c_idx = cell(1.7f, 1.5f, 1.1f);
+    EXPECT_EQ(snap->color_valid[c_idx], 1);
+    EXPECT_EQ(snap->rgb[c_idx * 3u + 1u], 180);
 }

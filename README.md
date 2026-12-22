@@ -34,6 +34,7 @@ lidar_detection_pipeline/
 - SSC-RS TensorRT 部署：[设计](docs/superpowers/specs/2026-12-16-ssc-rs-trt-design.md) / [计划](docs/superpowers/plans/2026-12-16-ssc-rs-trt.md)
 - 时序局部占用地图（跨帧融合/位姿/滚动窗口）：[设计](docs/superpowers/specs/2026-12-21-occupancy-temporal-map-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-temporal-map.md)
 - 相机着色时序占用地图与 MP4：[设计](docs/superpowers/specs/2026-12-21-occupancy-camera-color-design.md) / [计划](docs/superpowers/plans/2026-12-21-occupancy-camera-color.md)
+- nuScenes 真实 LiDAR + 6 相机占用着色：[设计](docs/superpowers/specs/2026-12-21-nuscenes-multicam-color-design.md) / [计划](docs/superpowers/plans/2026-12-21-nuscenes-multicam-color.md)
 
 ## 架构
 
@@ -97,12 +98,13 @@ Detection[]
 | `file_output` | 输出检测结果的 .txt 文件 | `output_dir`, `output_type` |
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
+| `occupancy_file_infer` | 离线回放预生成占用栅格（支持 `grid.json` 原生网格元数据） | `input_dir`, `file_pattern`（默认 `%06llu.bin`）, `grid_file`（默认 `grid.json`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `cloud_fanout` | 点云广播扇出，同时驱动检测与占用分支 | 无 |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
 | `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
-| `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth` |
-| `temporal_map_visualizer` | 时序局部占用地图 BEV PNG/MP4 可视化（含 Ego 标记与相机 RGB） | `output_dir`, `output_type`, `scale`, `video_path`, `video_fps` |
+| `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `color_surface_only`, `reject_sky_colors`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth`, `camera_manifest` |
+| `temporal_map_visualizer` | 时序局部占用地图 BEV PNG/MP4 可视化（可选 3D 彩色光线投射 PNG/MP4） | `output_dir`, `output_type`, `scale`, `video_path`, `video_fps`, `enable_3d`, `output_dir_3d`, `video_path_3d`, `render3d_width`, `render3d_height`, `view3d_pos`, `view3d_target`, `view3d_fov`, `view3d_max_distance` |
 | `tracker` | OC-SORT 跟踪 | `det_thresh`, `max_age`, `iou_threshold` |
 | `attribute` | 属性计算 | `dt` |
 
@@ -367,6 +369,56 @@ bash tests/verify_sscrs_temporal_color.sh
 bash tests/verify_sscrs_temporal_color.sh
 ```
 
+#### nuScenes 真实 LiDAR + 6 相机着色（Phase 3）
+
+本机已下载官方 nuScenes `v1.0-mini` 到 `/home/sevnce/dataset/nuscenes`（`samples/LIDAR_TOP` 404 帧、6 路 `samples/CAM_*` 各 404 张、`v1.0-mini/*.json` 标定/位姿/采样元数据、`sweeps/LIDAR_TOP` 3531 帧）。开发期转换工具把原始 nuScenes 转成运行时友好格式（C++ 运行时仍不依赖 Python）：
+
+```bash
+python3 tools/nuscenes/prepare_nuscenes_mini.py \
+  --nuscenes-root /home/sevnce/dataset/nuscenes \
+  --output-dir /home/sevnce/dataset/nuscenes/prepared \
+  --scene scene-0103
+
+cd build
+./lidar_app --config ../config/pipeline_sscrs_nuscenes_color.json
+cd ..
+bash tests/verify_sscrs_nuscenes_color.sh
+```
+
+转换输出每个场景 `prepared/<scene>/`：
+
+- `pointcloud/%06d.bin`：LiDAR_TOP 原始点云按标定旋转到 ego 朝向（x 前、y 左、z 上、保留 LiDAR 原点），N×4 float32（x,y,z,intensity），供 SSC-RS 输入；
+- `images/CAM_FRONT|CAM_FRONT_LEFT|CAM_FRONT_RIGHT|CAM_BACK|CAM_BACK_LEFT|CAM_BACK_RIGHT/%06d.jpg`：6 路相机图像软链接；
+- `poses.csv`：按 LiDAR 关键帧 ego_pose 计算的 `T_world_lidar`（首帧 LiDAR 系为世界原点），供 `pose_estimator` 外部位姿模式；
+- `cameras.json`：每帧 6 相机 3×4 投影矩阵 `P = K [R|t]_{cam<-proc}`，使用各相机自身时间戳的 ego_pose 做运动补偿，可直接把当前 LiDAR 坐标系点投影到对应相机像素。
+
+运行时：
+- `temporal_occupancy_map` 配置 `camera_manifest` 进入多相机模式；颜色投影对象为**地图当前可见占用体素**（包括历史保留表面），逐相机独立像素深度缓冲，6 相机按 `cameras.json` 顺序优先，缺图/坏相机跳过，单相机 KITTI 模式行为不变。
+- `nuscenes_color` 配置输出 `build/out/nuscenes_multicam/temporal_map_*.png` 与 `build/out/nuscenes_multicam.mp4`（`scene-0103` 40 帧、640×640、H.264/yuv420p、4 FPS 回放 2 Hz 关键帧、10s、约 1.9MB）。
+- 实测 `scene-0103`：40 帧全部 `color_views=6`、每帧 `color_updated>0`、总计约 1897 万次着色；耗时约 16.5s（~2.4 FPS，32 线 LiDAR + SSC-RS 推理 + 6 相机投影/PNG/MP4 编码）。
+- 已知限制：SSC-RS 使用 SemanticKITTI 64 线预训练权重，直接用于 nuScenes 32 线存在域差异；SSC-RS 仍只输出前方 `51.2m×51.2m×6.4m` 占用，6 相机可利用历史地图表面着色，但无法生成网络从未观测到的侧后方新几何。
+
+#### FlashOCC 原生占用网格 + 3D 彩色可视化（第二步 A）
+
+`config/pipeline_flashocc_nuscenes_color.json` 通过 `occupancy_file_infer` 回放离线 FlashOCC 的原生 `200×200×16 @ 0.4m` 占用（`grid.json` 提供尺寸/原点元数据），完整保留 80m×80m 覆盖；`temporal_occupancy_map` 使用 `400×400×16 @ 0.4m` 滚动地图（160m 窗口，z 原点由输入占用包 `origin_z` 自动对齐），开启 `color_surface_only` + `reject_sky_colors`；`temporal_map_visualizer` 同时输出 BEV 与 C++ 3D 光线投射彩色占用（未着色/天空遮挡体素为中性灰，无颜色快照回退语义色）。暂不做 FlashOCC TensorRT/MMDeploy 推理生产化：
+
+```bash
+# 1. FlashOCC 离线结果 -> 原生 200x200x16@0.4m 占用文件 + grid.json（需 FlashOCC 环境与 prepared/scene-0103）
+/home/sevnce/project/Occ/.venv_flashocc/bin/python tools/flashocc/convert_flashocc_to_packets.py \
+  --out-dir build/out/flashocc_packets_native
+
+# 2. C++ 管线输出原生 BEV/3D 彩色与语义时序 BEV
+cd build
+./lidar_app --config ../config/pipeline_flashocc_nuscenes_color.json
+./lidar_app --config ../config/pipeline_flashocc_nuscenes_semantic.json
+cd ..
+
+# 3. 验收原生网格管线
+bash tests/verify_flashocc_nuscenes_native.sh
+```
+
+产物：`build/out/flashocc_nuscenes_native/temporal_map_*.png` + `.mp4`（BEV）、`build/out/flashocc_nuscenes_native_3d/temporal_map_3d_*.png` + `.mp4`（3D 彩色占用），语义输出 `build/out/flashocc_nuscenes_native_semantic*`。设计文档见 [FlashOCC 原生网格与 3D 可视化设计](docs/superpowers/specs/2026-12-21-flashocc-native-grid-3d-viz-design.md)；第一步离线对比评估流程与结论保留在 `tools/flashocc/render_flashocc_eval.py` 与 [FlashOCC 离线评估](docs/superpowers/specs/2026-12-21-flashocc-offline-eval.md)。
+
 ### 资产与模型准备（首次）
 
 以下资产位于 `build/` 下，默认被 `.gitignore` 忽略：
@@ -403,6 +455,12 @@ bash tests/verify_sscrs_temporal.sh
 
 # 相机着色时序地图验收（彩色 PNG + MP4）
 bash tests/verify_sscrs_temporal_color.sh
+
+# nuScenes 真实 LiDAR + 6 相机时序着色验收（需先准备 scene-0103）
+bash tests/verify_sscrs_nuscenes_color.sh
+
+# FlashOCC 原生 0.4m 占用 + 3D 彩色可视化验收（需先生成 build/out/flashocc_packets_native）
+bash tests/verify_flashocc_nuscenes_native.sh
 
 # 全量验收：全部 CTest（当前 19 项）+ benchmark FPS + SSC-RS/现有检测可视化/时序地图/相机着色回归
 bash tests/verify_sscrs_acceptance.sh

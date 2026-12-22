@@ -6,6 +6,7 @@
 #include <string>
 
 #include "lidar_core/nodes/i_output_node.h"
+#include "temporal_map_3d_renderer.h"
 
 #ifdef WITH_OPENCV
 #include <opencv2/opencv.hpp>
@@ -28,6 +29,8 @@ public:
     std::string getVideoPath() const { return video_path_; }
     void setVideoFps(double fps);
     double getVideoFps() const { return video_fps_; }
+    void setRender3DConfig(const Render3DConfig& config);
+    const Render3DConfig& getRender3DConfig() const { return render3d_config_; }
     void close() override;
 
     bool start() override;
@@ -47,7 +50,9 @@ private:
     std::string window_name_ = "TemporalMap";
     bool show_window_ = false;
     int scale_ = 1;
+    Render3DConfig render3d_config_;
     std::unique_ptr<VideoWriterState> video_state_;
+    std::unique_ptr<VideoWriterState> video_state3d_;
     std::mutex mutex_;
 };
 

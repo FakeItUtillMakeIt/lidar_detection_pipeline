@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <vector>
 #include <cstddef>
@@ -77,8 +78,45 @@ public:
     static constexpr float kOriginY = -25.6f;
     static constexpr float kOriginZ = -2.0f;
 
+    // Runtime grid metadata (defaults keep the original SSC-RS layout).
+    int width = kWidth;
+    int height = kHeight;
+    int depth = kDepth;
+    float voxel_size = kVoxelSize;
+    float origin_x = kOriginX;
+    float origin_y = kOriginY;
+    float origin_z = kOriginZ;
+
     static size_t index(int x, int y, int z) {
         return (static_cast<size_t>(x) * kWidth + static_cast<size_t>(y)) * kDepth +
+               static_cast<size_t>(z);
+    }
+
+    size_t cellCount() const {
+        if (width <= 0 || height <= 0 || depth <= 0) return 0;
+        const size_t w = static_cast<size_t>(width);
+        const size_t h = static_cast<size_t>(height);
+        const size_t d = static_cast<size_t>(depth);
+        const size_t kMax = std::numeric_limits<size_t>::max();
+        constexpr size_t kMaxCells = 64u * 1024u * 1024u;
+        if (w > kMax / h) return 0;
+        const size_t wh = w * h;
+        if (wh > kMax / d) return 0;
+        const size_t total = wh * d;
+        if (total > kMaxCells) return 0;
+        return total;
+    }
+
+    bool gridValid() const {
+        return width > 0 && height > 0 && depth > 0 &&
+               std::isfinite(voxel_size) && voxel_size > 0.0f &&
+               std::isfinite(origin_x) && std::isfinite(origin_y) &&
+               std::isfinite(origin_z) && cellCount() > 0;
+    }
+
+    size_t cellIndex(int x, int y, int z) const {
+        return (static_cast<size_t>(x) * static_cast<size_t>(height) +
+                static_cast<size_t>(y)) * static_cast<size_t>(depth) +
                static_cast<size_t>(z);
     }
 
@@ -86,7 +124,7 @@ public:
         return std::make_shared<OccupancyPacket>(*this);
     }
 
-    std::vector<uint8_t> classes;  // 256*256*32, 值域 0..19
+    std::vector<uint8_t> classes;  // size = width*height*depth, 值域 0..19
 };
 
 // 由语义占用栅格生成的 2D/3D 代价地图数据包

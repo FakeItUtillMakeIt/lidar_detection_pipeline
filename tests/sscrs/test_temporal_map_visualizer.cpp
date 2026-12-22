@@ -2,6 +2,7 @@
 
 #include <opencv2/opencv.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,7 @@ namespace {
 using lidar_core::core::OccupancyPacket;
 using lidar_core::core::TemporalOccupancyPacket;
 using lidar_core::core::TemporalOccupancySnapshot;
+using lidar_core::nodes::Render3DConfig;
 using lidar_core::nodes::TemporalMapVisualizerNode;
 
 class TempDir {
@@ -221,6 +223,246 @@ TEST(TemporalMapVisualizerNodeTest, ScaleAndColorHook) {
     EXPECT_EQ(sem_px[0], 245);
     EXPECT_EQ(sem_px[1], 230);
     EXPECT_EQ(sem_px[2], 100);
+}
+
+TEST(TemporalMapVisualizerNodeTest, Renders3DPngWithCameraColor) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto snap = makeSnapshot();
+    const size_t cell_idx = snap->index(7, 2, 1);
+    snap->classes[cell_idx] = 1;
+    snap->rgb.assign(snap->classes.size() * 3u, 0);
+    snap->color_valid.assign(snap->classes.size(), 0);
+    snap->rgb[cell_idx * 3u + 0u] = 255;
+    snap->color_valid[cell_idx] = 1;
+
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.output_dir = tmp.path();
+    cfg.width = 80;
+    cfg.height = 60;
+    cfg.fov_deg = 60.0f;
+    cfg.max_distance = 20.0f;
+    cfg.view_pos = {0.0f, -1.5f, 2.0f};
+    cfg.view_target = {3.5f, -1.5f, -0.5f};
+
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setRender3DConfig(cfg);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(5, snap, 0.0f, 0.0f, 0.0f));
+    node->stop();
+
+    const std::string file = tmp.path() + "/temporal_map_3d_000005.png";
+    ASSERT_TRUE(std::filesystem::exists(file)) << file;
+    cv::Mat img = cv::imread(file, cv::IMREAD_COLOR);
+    ASSERT_FALSE(img.empty());
+    ASSERT_EQ(img.cols, 80);
+    ASSERT_EQ(img.rows, 60);
+    const cv::Vec3b px = img.at<cv::Vec3b>(30, 40);
+    EXPECT_GT(px[2], 80);
+    EXPECT_GT(px[2], px[0]);
+    EXPECT_GT(px[2], px[1]);
+}
+
+TEST(TemporalMapVisualizerNodeTest, Renders3DSemanticFallback) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto snap = makeSnapshot();
+    snap->classes[snap->index(7, 2, 1)] = 1;
+
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.output_dir = tmp.path();
+    cfg.width = 80;
+    cfg.height = 60;
+    cfg.fov_deg = 60.0f;
+    cfg.max_distance = 20.0f;
+    cfg.view_pos = {0.0f, -1.5f, 2.0f};
+    cfg.view_target = {3.5f, -1.5f, -0.5f};
+
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setRender3DConfig(cfg);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(6, snap, 0.0f, 0.0f, 0.0f));
+    node->stop();
+
+    cv::Mat img = cv::imread(tmp.path() + "/temporal_map_3d_000006.png", cv::IMREAD_COLOR);
+    ASSERT_FALSE(img.empty());
+    const cv::Vec3b px = img.at<cv::Vec3b>(30, 40);
+    EXPECT_GT(px[0], 80);
+    EXPECT_GT(px[0], px[1]);
+    EXPECT_GT(px[1], px[2]);
+}
+
+TEST(TemporalMapVisualizerNodeTest, Writes3DMp4AndDisabledByDefault) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto snap = makeSnapshot();
+    snap->classes[snap->index(7, 2, 1)] = 1;
+
+    auto off_node = std::make_shared<TemporalMapVisualizerNode>();
+    off_node->setOutputDir(tmp.path());
+    off_node->setOutputType("file");
+    ASSERT_TRUE(off_node->start());
+    off_node->pushData(makePacket(0, snap));
+    off_node->stop();
+    EXPECT_FALSE(std::filesystem::exists(tmp.path() + "/temporal_map_3d_000000.png"));
+
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.video_path = tmp.path() + "/33d.mp4";
+    cfg.width = 80;
+    cfg.height = 60;
+    cfg.fov_deg = 60.0f;
+    cfg.max_distance = 20.0f;
+    cfg.view_pos = {0.0f, -1.5f, 2.0f};
+    cfg.view_target = {3.5f, -1.5f, -0.5f};
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setRender3DConfig(cfg);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(1, snap, 0.0f, 0.0f, 0.0f));
+    node->pushData(makePacket(2, snap, 0.0f, 0.0f, 0.0f));
+    node->stop();
+
+    const std::string video = tmp.path() + "/33d.mp4";
+    ASSERT_TRUE(std::filesystem::exists(video));
+    cv::VideoCapture cap(video);
+    ASSERT_TRUE(cap.isOpened());
+    int frames = 0;
+    cv::Mat frame;
+    while (cap.read(frame)) {
+        EXPECT_EQ(frame.cols, 80);
+        EXPECT_EQ(frame.rows, 60);
+        frames++;
+    }
+    EXPECT_EQ(frames, 2);
+}
+
+TEST(TemporalMapVisualizerNodeTest, 3DRendersEmptySceneWithoutHits) {
+    TempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    auto snap = makeSnapshot();
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.output_dir = tmp.path();
+    cfg.width = 80;
+    cfg.height = 60;
+    cfg.fov_deg = 60.0f;
+    cfg.max_distance = 20.0f;
+    cfg.view_pos = {0.0f, -1.5f, 2.0f};
+    cfg.view_target = {3.5f, -1.5f, -0.5f};
+
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setOutputDir(tmp.path());
+    node->setOutputType("file");
+    node->setRender3DConfig(cfg);
+    ASSERT_TRUE(node->start());
+    node->pushData(makePacket(7, snap));
+    node->stop();
+
+    cv::Mat img = cv::imread(tmp.path() + "/temporal_map_3d_000007.png", cv::IMREAD_COLOR);
+    ASSERT_FALSE(img.empty());
+    const cv::Vec3b bg = img.at<cv::Vec3b>(50, 10);
+    EXPECT_EQ(bg[0], 16);
+    EXPECT_EQ(bg[1], 12);
+    EXPECT_EQ(bg[2], 12);
+}
+
+TEST(TemporalMapVisualizerNodeTest, 3DRendererPerformanceAt960x540) {
+    auto snap = std::make_shared<TemporalOccupancySnapshot>();
+    snap->width = 400;
+    snap->height = 400;
+    snap->depth = 16;
+    snap->resolution = 0.4f;
+    snap->origin_x = -80.0f;
+    snap->origin_y = -80.0f;
+    snap->origin_z = -2.84f;
+    const size_t total = 400u * 400u * 16u;
+    snap->classes.assign(total, 0);
+    snap->rgb.assign(total * 3u, 0);
+    snap->color_valid.assign(total, 0);
+    // Ground plane + side walls to exercise rays across the map.
+    for (int x = 0; x < 400; ++x) {
+        for (int y = 0; y < 400; ++y) {
+            const int gz = 3;
+            const size_t gi = snap->index(x, y, gz);
+            snap->classes[gi] = 11;
+            snap->color_valid[gi] = 1;
+            snap->rgb[gi * 3u + 0u] = 110;
+            snap->rgb[gi * 3u + 1u] = 110;
+            snap->rgb[gi * 3u + 2u] = 110;
+            if (y < 60 || y > 339) {
+                for (int z = 4; z < 16; ++z) {
+                    const size_t wi = snap->index(x, y, z);
+                    snap->classes[wi] = 15;
+                    snap->color_valid[wi] = 1;
+                    snap->rgb[wi * 3u + 0u] = 120;
+                    snap->rgb[wi * 3u + 1u] = 100;
+                    snap->rgb[wi * 3u + 2u] = 90;
+                }
+            }
+        }
+    }
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.width = 960;
+    cfg.height = 540;
+    cfg.fov_deg = 58.0f;
+    cfg.max_distance = 80.0f;
+    auto packet = std::make_shared<TemporalOccupancyPacket>();
+    packet->frame_id = 1;
+    packet->ego_x = -78.0f;
+    packet->ego_y = -78.0f;
+    packet->ego_z = 0.0f;
+    cv::Mat warmup = renderTemporalMap3D(*snap, *packet, cfg);
+    ASSERT_FALSE(warmup.empty());
+    const auto start = std::chrono::steady_clock::now();
+    cv::Mat img = renderTemporalMap3D(*snap, *packet, cfg);
+    const double ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    ASSERT_FALSE(img.empty());
+    ASSERT_EQ(img.cols, 960);
+    ASSERT_EQ(img.rows, 540);
+    EXPECT_LT(ms, 250.0) << "3D render took " << ms << " ms";
+}
+
+TEST(TemporalMapVisualizerNodeTest, 3DSanitizesExtremeConfigAndNonFinitePose) {
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.width = 100000;
+    cfg.height = 100000;
+    cfg.max_distance = 1e30f;
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setRender3DConfig(cfg);
+    const Render3DConfig& out_cfg = node->getRender3DConfig();
+    EXPECT_LE(out_cfg.width, 4096);
+    EXPECT_LE(out_cfg.height, 4096);
+    EXPECT_LE(out_cfg.max_distance, 10000.0f);
+
+    auto snap = makeSnapshot();
+    snap->classes[snap->index(7, 2, 1)] = 1;
+    auto packet = makePacket(1, snap, 0.0f, 0.0f, 0.0f);
+    packet->ego_y = std::numeric_limits<float>::quiet_NaN();
+    Render3DConfig small;
+    small.enabled = true;
+    small.width = 80;
+    small.height = 60;
+    small.fov_deg = 60.0f;
+    small.max_distance = 20.0f;
+    small.view_pos = {0.0f, -1.5f, 2.0f};
+    small.view_target = {3.5f, -1.5f, -0.5f};
+    cv::Mat img = renderTemporalMap3D(*snap, *packet, small);
+    ASSERT_FALSE(img.empty());
+    const cv::Vec3b bg = img.at<cv::Vec3b>(50, 10);
+    EXPECT_EQ(bg[0], 16);
+    EXPECT_EQ(bg[1], 12);
+    EXPECT_EQ(bg[2], 12);
 }
 
 TEST(TemporalMapVisualizerNodeTest, InvalidOrNullPacketDoesNotCrash) {

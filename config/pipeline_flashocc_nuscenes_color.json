@@ -1,0 +1,101 @@
+{
+    "pipeline": {
+        "id": "lidar_detection_pipeline_flashocc_nuscenes_native"
+    },
+    "nodes": [
+        {
+            "id": "source",
+            "type": "bin_source",
+            "params": {
+                "input_path": "../../../dataset/nuscenes/prepared/scene-0103/pointcloud",
+                "input_type": "bin"
+            }
+        },
+        {
+            "id": "infer",
+            "type": "cloud_fanout",
+            "params": {}
+        },
+        {
+            "id": "occ_infer",
+            "type": "occupancy_file_infer",
+            "params": {
+                "input_dir": "./out/flashocc_packets_native"
+            }
+        },
+        {
+            "id": "pose_estimator",
+            "type": "pose_estimator",
+            "params": {
+                "pose_source": "external",
+                "pose_file": "../../../dataset/nuscenes/prepared/scene-0103/poses.csv",
+                "pose_format": "csv",
+                "odom_voxel_size": 0.4,
+                "odom_max_correspondence": 1.0,
+                "odom_max_iterations": 12,
+                "odom_min_points": 50,
+                "odom_max_translation": 2.0,
+                "odom_max_rotation_deg": 20.0,
+                "odom_max_range": 50.0,
+                "odom_max_points": 2000,
+                "pose_reset_translation": 1.0,
+                "pose_reset_rotation_deg": 10.0
+            }
+        },
+        {
+            "id": "temporal_map",
+            "type": "temporal_occupancy_map",
+            "params": {
+                "resolution": 0.4,
+                "map_width": 400,
+                "map_height": 400,
+                "map_depth": 16,
+                "recenter_threshold_cells": 24,
+                "z_recenter_threshold_cells": 4,
+                "hit_alpha": 0.55,
+                "conflict_alpha": 0.3,
+                "miss_alpha": 0.35,
+                "occupied_threshold": 0.3,
+                "min_confidence": 0.02,
+                "decay_half_life_s": 8.0,
+                "decay_sweep_interval_frames": 10,
+                "nominal_frame_dt_s": 0.5,
+                "use_free_space_clearing": true,
+                "enable_color": true,
+                "color_surface_only": true,
+                "reject_sky_colors": true,
+                "max_pending_frames": 8,
+                "camera_min_depth": 0.2,
+                "camera_manifest": "../../../dataset/nuscenes/prepared/scene-0103/cameras.json"
+            }
+        },
+        {
+            "id": "map_vis",
+            "type": "temporal_map_visualizer",
+            "params": {
+                "output_dir": "./out/flashocc_nuscenes_native",
+                "output_type": "file",
+                "scale": 1,
+                "video_path": "./out/flashocc_nuscenes_native.mp4",
+                "video_fps": 4.0,
+                "enable_3d": true,
+                "output_dir_3d": "./out/flashocc_nuscenes_native_3d",
+                "video_path_3d": "./out/flashocc_nuscenes_native_3d.mp4",
+                "render3d_width": 960,
+                "render3d_height": 540,
+                "view3d_pos": [-2.0, 0.0, 9.2],
+                "view3d_target": [20.0, 0.0, -1.8],
+                "view3d_fov": 58.0,
+                "view3d_max_distance": 80.0
+            }
+        }
+    ],
+    "edges": [
+        {"from": "source", "to": "infer"},
+        {"from": "infer", "to": "occ_infer"},
+        {"from": "infer", "to": "pose_estimator"},
+        {"from": "occ_infer", "to": "temporal_map"},
+        {"from": "pose_estimator", "to": "temporal_map"},
+        {"from": "temporal_map", "to": "map_vis"}
+    ]
+}
