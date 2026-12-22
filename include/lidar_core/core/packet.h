@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <memory>
 #include <vector>
 #include <cstddef>
@@ -93,15 +94,24 @@ public:
 
     size_t cellCount() const {
         if (width <= 0 || height <= 0 || depth <= 0) return 0;
-        return static_cast<size_t>(width) * static_cast<size_t>(height) *
-               static_cast<size_t>(depth);
+        const size_t w = static_cast<size_t>(width);
+        const size_t h = static_cast<size_t>(height);
+        const size_t d = static_cast<size_t>(depth);
+        const size_t kMax = std::numeric_limits<size_t>::max();
+        constexpr size_t kMaxCells = 64u * 1024u * 1024u;
+        if (w > kMax / h) return 0;
+        const size_t wh = w * h;
+        if (wh > kMax / d) return 0;
+        const size_t total = wh * d;
+        if (total > kMaxCells) return 0;
+        return total;
     }
 
     bool gridValid() const {
         return width > 0 && height > 0 && depth > 0 &&
                std::isfinite(voxel_size) && voxel_size > 0.0f &&
                std::isfinite(origin_x) && std::isfinite(origin_y) &&
-               std::isfinite(origin_z);
+               std::isfinite(origin_z) && cellCount() > 0;
     }
 
     size_t cellIndex(int x, int y, int z) const {

@@ -5,7 +5,9 @@
 #include <cmath>
 #include <string>
 
+#ifdef WITH_OPENCV
 #include <opencv2/imgproc.hpp>
+#endif
 
 namespace lidar_core {
 namespace nodes {
@@ -81,8 +83,8 @@ const std::array<cv::Vec3b, kClassColorCount>& temporalMapSemanticColors() {
 cv::Mat renderTemporalMap3D(const core::TemporalOccupancySnapshot& snapshot,
                             const core::TemporalOccupancyPacket& packet,
                             const Render3DConfig& config) {
-    const int img_w = std::max(8, config.width);
-    const int img_h = std::max(8, config.height);
+    const int img_w = std::clamp(config.width, 8, 4096);
+    const int img_h = std::clamp(config.height, 8, 4096);
     cv::Mat img(img_h, img_w, CV_8UC3, kBackgroundBgr);
     const bool conf_valid =
         std::isfinite(config.fov_deg) && config.fov_deg > 5.0f &&
@@ -97,6 +99,10 @@ cv::Mat renderTemporalMap3D(const core::TemporalOccupancySnapshot& snapshot,
         !std::isfinite(snapshot.resolution) || snapshot.resolution <= 0.0f ||
         snapshot.classes.size() != required || !std::isfinite(snapshot.origin_x) ||
         !std::isfinite(snapshot.origin_y) || !std::isfinite(snapshot.origin_z)) {
+        return img;
+    }
+    if (!std::isfinite(packet.ego_x) || !std::isfinite(packet.ego_y) ||
+        !std::isfinite(packet.ego_z) || !std::isfinite(packet.ego_yaw)) {
         return img;
     }
     const auto& colors = temporalMapSemanticColors();
@@ -134,11 +140,24 @@ cv::Mat renderTemporalMap3D(const core::TemporalOccupancySnapshot& snapshot,
     const Vec3f light = normalize(Vec3f{-0.35f, -0.2f, 0.9f});
     const float inv_res = 1.0f / snapshot.resolution;
     const float step = std::max(0.8f * snapshot.resolution, 1e-4f);
-    const int max_steps =
-        std::max(1, static_cast<int>(std::ceil(config.max_distance / step)));
+    const float max_distance =
+        std::clamp(config.max_distance, 0.0f, 10000.0f);
+    const double max_steps_d =
+        std::ceil(static_cast<double>(max_distance) / static_cast<double>(step));
+    const int max_steps = static_cast<int>(
+        std::min(200000.0, std::max(1.0, max_steps_d)));
     const int w = snapshot.width;
     const int h = snapshot.height;
     const int d = snapshot.depth;
+    const double box_x0 = snapshot.origin_x;
+    const double box_y0 = snapshot.origin_y;
+    const double box_z0 = snapshot.origin_z;
+    const double box_x1 = box_x0 + static_cast<double>(w) * snapshot.resolution;
+    const double box_y1 = box_y0 + static_cast<double>(h) * snapshot.resolution;
+    const double box_z1 = box_z0 + static_cast<double>(d) * snapshot.resolution;
+    const double wo_x = world_origin.x;
+    const double wo_y = world_origin.y;
+    const double wo_z = world_origin.z;
 
     auto cellAt = [&](int x, int y, int z) -> uint8_t {
         return classes[(static_cast<size_t>(x) * static_cast<size_t>(h) +
@@ -160,17 +179,37 @@ cv::Mat renderTemporalMap3D(const core::TemporalOccupancySnapshot& snapshot,
                 forward.x + sx_ndc * right.x + sy_ndc * up.x,
                 forward.y + sx_ndc * right.y + sy_ndc * up.y,
                 forward.z + sx_ndc * right.z + sy_ndc * up.z}));
-            for (int s = 1; s <= max_steps; ++s) {
-                const float t = static_cast<float>(s) * step;
-                const Vec3f p{world_origin.x + t * ray.x,
-                              world_origin.y + t * ray.y,
-                              world_origin.z + t * ray.z};
-                const int ix = static_cast<int>(
-                    std::floor((p.x - snapshot.origin_x) * inv_res));
-                const int iy = static_cast<int>(
-                    std::floor((p.y - snapshot.origin_y) * inv_res));
-                const int iz = static_cast<int>(
-                    std::floor((p.z - snapshot.origin_z) * inv_res));
+            double t_enter = 0.0;
+            double t_exit = static_cast<double>(max_distance);
+            bool miss = false;
+            auto slab = [&](double o, double dir, double lo, double hi) {
+                if (std::fabs(dir) < 1e-9) {
+                    if (o < lo || o > hi) miss = true;
+                    return;
+                }
+                double t1 = (lo - o) / dir;
+                double t2 = (hi - o) / dir;
+                if (t1 > t2) std::swap(t1, t2);
+                if (t1 > t_enter) t_enter = t1;
+                if (t2 < t_exit) t_exit = t2;
+                if (t_enter > t_exit) miss = true;
+            };
+            slab(wo_x, ray.x, box_x0, box_x1);
+            slab(wo_y, ray.y, box_y0, box_y1);
+            slab(wo_z, ray.z, box_z0, box_z1);
+            if (miss) continue;
+            const int start_step = static_cast<int>(
+                std::max(1.0, std::floor(t_enter / static_cast<double>(step))));
+            for (int s = start_step; s <= max_steps; ++s) {
+                const double t = static_cast<double>(s) * static_cast<double>(step);
+                if (t > t_exit) break;
+                const float tf = static_cast<float>(t);
+                const float px = world_origin.x + tf * ray.x;
+                const float py = world_origin.y + tf * ray.y;
+                const float pz = world_origin.z + tf * ray.z;
+                const int ix = static_cast<int>(std::floor((px - snapshot.origin_x) * inv_res));
+                const int iy = static_cast<int>(std::floor((py - snapshot.origin_y) * inv_res));
+                const int iz = static_cast<int>(std::floor((pz - snapshot.origin_z) * inv_res));
                 if (ix < 0 || ix >= w || iy < 0 || iy >= h || iz < 0 || iz >= d) {
                     continue;
                 }

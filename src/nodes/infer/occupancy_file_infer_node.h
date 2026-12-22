@@ -40,6 +40,7 @@ private:
     float grid_origin_z_ = core::OccupancyPacket::kOriginZ;
     std::string model_path_;
     bool params_valid_ = false;
+    bool loaded_ = false;
 };
 
 }  // namespace nodes

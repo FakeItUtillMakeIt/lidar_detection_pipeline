@@ -150,6 +150,41 @@ TEST(TemporalOccupancyMapTest, RejectsInvalidPacketGrid) {
     EXPECT_EQ(map.update(*nan_grid, makePose(0, 0, 0)), nullptr);
 }
 
+TEST(TemporalOccupancyMapTest, RejectsMixedPacketGridMetadata) {
+    TemporalMapConfig cfg = makeConfig();
+    cfg.resolution = 0.4f;
+    cfg.map_width = 16;
+    cfg.map_height = 16;
+    cfg.map_depth = 16;
+    cfg.recenter_threshold_cells = 1000;
+    cfg.z_recenter_threshold_cells = 1000;
+    TemporalOccupancyMap map(cfg);
+    auto occ0 = makeNativeOccupancy(0, 0);
+    occ0->classes[occ0->cellIndex(102, 100, 2)] = 3;
+    ASSERT_NE(map.update(*occ0, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_z = makeNativeOccupancy(1, 0);
+    bad_z->origin_z = 0.0f;
+    bad_z->classes[bad_z->cellIndex(102, 100, 2)] = 1;
+    EXPECT_EQ(map.update(*bad_z, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_x = makeNativeOccupancy(2, 0);
+    bad_x->origin_x += 0.4f;
+    bad_x->classes[bad_x->cellIndex(102, 100, 2)] = 1;
+    EXPECT_EQ(map.update(*bad_x, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_voxel = makeNativeOccupancy(3, 0);
+    bad_voxel->voxel_size = 0.2f;
+    bad_voxel->classes[bad_voxel->cellIndex(102, 100, 2)] = 1;
+    EXPECT_EQ(map.update(*bad_voxel, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    auto bad_dims = makeEmptyOccupancy(4, 0);
+    setClass(*bad_dims, 25, 128, 15, 1);
+    EXPECT_EQ(map.update(*bad_dims, makePose(0.0f, 0.0f, 0.0f)), nullptr);
+
+    EXPECT_EQ(map.classAtWorld(0.014207f, 0.2f, -1.84019f), 3);
+}
+
 // World point for OccupancyPacket voxel (25,128,15): (5.1, 0.1, 1.1).
 constexpr float kObjX = 5.1f;
 constexpr float kObjY = 0.1f;

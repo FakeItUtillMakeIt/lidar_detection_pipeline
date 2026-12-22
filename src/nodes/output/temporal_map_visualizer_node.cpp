@@ -85,14 +85,16 @@ void TemporalMapVisualizerNode::setVideoFps(double fps) {
 void TemporalMapVisualizerNode::setRender3DConfig(const Render3DConfig& config) {
     const Render3DConfig defaults;
     Render3DConfig sanitized = config;
-    sanitized.width = std::max(8, sanitized.width);
-    sanitized.height = std::max(8, sanitized.height);
+    sanitized.width = std::clamp(sanitized.width, 8, 4096);
+    sanitized.height = std::clamp(sanitized.height, 8, 4096);
     if (!std::isfinite(sanitized.fov_deg) || sanitized.fov_deg <= 5.0f ||
         sanitized.fov_deg >= 120.0f) {
         sanitized.fov_deg = defaults.fov_deg;
     }
     if (!std::isfinite(sanitized.max_distance) || sanitized.max_distance <= 0.0f) {
         sanitized.max_distance = defaults.max_distance;
+    } else if (sanitized.max_distance > 10000.0f) {
+        sanitized.max_distance = 10000.0f;
     }
     auto finiteVec = [](const std::array<float, 3>& v) {
         return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);

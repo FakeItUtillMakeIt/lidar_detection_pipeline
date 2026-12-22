@@ -61,7 +61,13 @@ private:
     float origin_x_ = 0.0f;
     float origin_y_ = 0.0f;
     float origin_z_ = 0.0f;
-    float packet_z_min_ = core::OccupancyPacket::kOriginZ;
+    int packet_width_ = core::OccupancyPacket::kWidth;
+    int packet_height_ = core::OccupancyPacket::kHeight;
+    int packet_depth_ = core::OccupancyPacket::kDepth;
+    float packet_voxel_size_ = core::OccupancyPacket::kVoxelSize;
+    float packet_origin_x_ = core::OccupancyPacket::kOriginX;
+    float packet_origin_y_ = core::OccupancyPacket::kOriginY;
+    float packet_origin_z_ = core::OccupancyPacket::kOriginZ;
     std::vector<uint8_t> classes_;
     std::vector<float> confidence_;
     std::vector<uint64_t> last_update_ns_;

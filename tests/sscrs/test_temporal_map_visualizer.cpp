@@ -2,6 +2,7 @@
 
 #include <opencv2/opencv.hpp>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -366,6 +367,97 @@ TEST(TemporalMapVisualizerNodeTest, 3DRendersEmptySceneWithoutHits) {
     node->stop();
 
     cv::Mat img = cv::imread(tmp.path() + "/temporal_map_3d_000007.png", cv::IMREAD_COLOR);
+    ASSERT_FALSE(img.empty());
+    const cv::Vec3b bg = img.at<cv::Vec3b>(50, 10);
+    EXPECT_EQ(bg[0], 16);
+    EXPECT_EQ(bg[1], 12);
+    EXPECT_EQ(bg[2], 12);
+}
+
+TEST(TemporalMapVisualizerNodeTest, 3DRendererPerformanceAt960x540) {
+    auto snap = std::make_shared<TemporalOccupancySnapshot>();
+    snap->width = 400;
+    snap->height = 400;
+    snap->depth = 16;
+    snap->resolution = 0.4f;
+    snap->origin_x = -80.0f;
+    snap->origin_y = -80.0f;
+    snap->origin_z = -2.84f;
+    const size_t total = 400u * 400u * 16u;
+    snap->classes.assign(total, 0);
+    snap->rgb.assign(total * 3u, 0);
+    snap->color_valid.assign(total, 0);
+    // Ground plane + side walls to exercise rays across the map.
+    for (int x = 0; x < 400; ++x) {
+        for (int y = 0; y < 400; ++y) {
+            const int gz = 3;
+            const size_t gi = snap->index(x, y, gz);
+            snap->classes[gi] = 11;
+            snap->color_valid[gi] = 1;
+            snap->rgb[gi * 3u + 0u] = 110;
+            snap->rgb[gi * 3u + 1u] = 110;
+            snap->rgb[gi * 3u + 2u] = 110;
+            if (y < 60 || y > 339) {
+                for (int z = 4; z < 16; ++z) {
+                    const size_t wi = snap->index(x, y, z);
+                    snap->classes[wi] = 15;
+                    snap->color_valid[wi] = 1;
+                    snap->rgb[wi * 3u + 0u] = 120;
+                    snap->rgb[wi * 3u + 1u] = 100;
+                    snap->rgb[wi * 3u + 2u] = 90;
+                }
+            }
+        }
+    }
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.width = 960;
+    cfg.height = 540;
+    cfg.fov_deg = 58.0f;
+    cfg.max_distance = 80.0f;
+    auto packet = std::make_shared<TemporalOccupancyPacket>();
+    packet->frame_id = 1;
+    packet->ego_x = -78.0f;
+    packet->ego_y = -78.0f;
+    packet->ego_z = 0.0f;
+    cv::Mat warmup = renderTemporalMap3D(*snap, *packet, cfg);
+    ASSERT_FALSE(warmup.empty());
+    const auto start = std::chrono::steady_clock::now();
+    cv::Mat img = renderTemporalMap3D(*snap, *packet, cfg);
+    const double ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    ASSERT_FALSE(img.empty());
+    ASSERT_EQ(img.cols, 960);
+    ASSERT_EQ(img.rows, 540);
+    EXPECT_LT(ms, 250.0) << "3D render took " << ms << " ms";
+}
+
+TEST(TemporalMapVisualizerNodeTest, 3DSanitizesExtremeConfigAndNonFinitePose) {
+    Render3DConfig cfg;
+    cfg.enabled = true;
+    cfg.width = 100000;
+    cfg.height = 100000;
+    cfg.max_distance = 1e30f;
+    auto node = std::make_shared<TemporalMapVisualizerNode>();
+    node->setRender3DConfig(cfg);
+    const Render3DConfig& out_cfg = node->getRender3DConfig();
+    EXPECT_LE(out_cfg.width, 4096);
+    EXPECT_LE(out_cfg.height, 4096);
+    EXPECT_LE(out_cfg.max_distance, 10000.0f);
+
+    auto snap = makeSnapshot();
+    snap->classes[snap->index(7, 2, 1)] = 1;
+    auto packet = makePacket(1, snap, 0.0f, 0.0f, 0.0f);
+    packet->ego_y = std::numeric_limits<float>::quiet_NaN();
+    Render3DConfig small;
+    small.enabled = true;
+    small.width = 80;
+    small.height = 60;
+    small.fov_deg = 60.0f;
+    small.max_distance = 20.0f;
+    small.view_pos = {0.0f, -1.5f, 2.0f};
+    small.view_target = {3.5f, -1.5f, -0.5f};
+    cv::Mat img = renderTemporalMap3D(*snap, *packet, small);
     ASSERT_FALSE(img.empty());
     const cv::Vec3b bg = img.at<cv::Vec3b>(50, 10);
     EXPECT_EQ(bg[0], 16);

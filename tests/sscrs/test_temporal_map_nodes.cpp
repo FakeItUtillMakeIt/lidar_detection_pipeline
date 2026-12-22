@@ -233,6 +233,56 @@ TEST(OccupancyFileInferNodeTest, RejectsMalformedGridJson) {
     auto node = std::make_shared<OccupancyFileInferNode>();
     node->setParams({{"input_dir", tmp.path()}});
     EXPECT_FALSE(node->loadModel(""));
+    EXPECT_FALSE(node->start());
+}
+
+TEST(OccupancyFileInferNodeTest, RejectsInvalidGridNumericMetadata) {
+    const char* kBadGrids[] = {
+        R"({"width":4,"height":3,"depth":2,"voxel_size":0.5,"origin_x":0,"origin_y":0,"origin_z":1e39})",
+        R"({"width":4,"height":3,"depth":2,"voxel_size":0,"origin_x":0,"origin_y":0,"origin_z":0})",
+        R"({"width":4,"height":3,"depth":2,"voxel_size":1e39,"origin_x":0,"origin_y":0,"origin_z":0})",
+        R"({"width":100000,"height":100000,"depth":100000,"voxel_size":0.5,"origin_x":0,"origin_y":0,"origin_z":0})",
+        R"({not valid json)",
+    };
+    for (const char* grid : kBadGrids) {
+        OccFileTempDir tmp;
+        ASSERT_TRUE(tmp.valid());
+        {
+            std::ofstream f(tmp.path() + "/grid.json");
+            f << grid;
+        }
+        auto node = std::make_shared<OccupancyFileInferNode>();
+        node->setParams({{"input_dir", tmp.path()}});
+        EXPECT_FALSE(node->loadModel("")) << grid;
+        EXPECT_FALSE(node->start()) << grid;
+    }
+}
+
+TEST(OccupancyFileInferNodeTest, RejectsOversizedOccupancyFile) {
+    OccFileTempDir tmp;
+    ASSERT_TRUE(tmp.valid());
+    {
+        std::ofstream f(tmp.path() + "/grid.json");
+        f << R"({"width":4,"height":3,"depth":2,"voxel_size":0.5,)"
+             R"("origin_x":-1.0,"origin_y":2.0,"origin_z":0.25})";
+    }
+    std::vector<uint8_t> data(25, 0);
+    {
+        std::ofstream f(tmp.path() + "/000003.bin", std::ios::binary);
+        f.write(reinterpret_cast<const char*>(data.data()),
+                static_cast<std::streamsize>(data.size()));
+    }
+    auto node = std::make_shared<OccupancyFileInferNode>();
+    node->setParams({{"input_dir", tmp.path()}});
+    ASSERT_TRUE(node->loadModel(""));
+    auto capture = std::make_shared<CaptureNode<OccupancyPacket>>();
+    node->addDownstream(capture);
+    ASSERT_TRUE(node->start());
+    auto cloud = std::make_shared<PointCloudPacket>();
+    cloud->frame_id = 3;
+    node->pushData(cloud);
+    node->stop();
+    EXPECT_TRUE(capture->packets.empty());
 }
 
 TEST(TemporalOccupancyMapNodeTest, ProcessesOccupancyThenPose) {

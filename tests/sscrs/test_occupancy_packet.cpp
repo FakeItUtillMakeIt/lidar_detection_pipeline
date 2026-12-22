@@ -90,6 +90,20 @@ TEST(OccupancyPacket, ClonePreservesRuntimeGridMetadata) {
     EXPECT_EQ(cloned->classes[cloned->cellIndex(3, 2, 1)], 7);
 }
 
+TEST(OccupancyPacket, CellCountAndGridValidRejectOverflowOrHugeGrids) {
+    OccupancyPacket p;
+    p.width = 1 << 30;
+    p.height = 1 << 30;
+    p.depth = 16;
+    EXPECT_EQ(p.cellCount(), 0u);
+    EXPECT_FALSE(p.gridValid());
+
+    p.width = 100000;
+    p.height = 100000;
+    p.depth = 100000;
+    EXPECT_FALSE(p.gridValid());
+}
+
 TEST(OccupancyPacket, CloneIsDeepCopy) {
     OccupancyPacket packet;
     packet.frame_id = 42;
