@@ -1,0 +1,64 @@
+{
+  "pipeline": {
+    "id": "vision_planning"
+  },
+  "nodes": [
+    {
+      "id": "source",
+      "type": "flashocc_camera_source",
+      "params": {
+        "camera_manifest": "./out/vision/scene-0103/cameras.json"
+      }
+    },
+    {
+      "id": "infer",
+      "type": "flashocc_trt_infer",
+      "params": {
+        "model_path": "./out/flashocc/engines/occupancy.plan",
+        "camera_engine": "./out/flashocc/engines/camera.plan",
+        "input_type": "camera"
+      }
+    },
+    {
+      "id": "costmap",
+      "type": "occupancy_costmap",
+      "params": {
+        "resolution": 0.4,
+        "inflation_radius": 0.8,
+        "influence_dist": 2.0,
+        "min_obstacle_z": -1.8,
+        "max_obstacle_z": 1.0
+      }
+    },
+    {
+      "id": "planner",
+      "type": "astar_planner",
+      "params": {
+        "use_relative_frame": true,
+        "costmap_only": true,
+        "goal_x": 24.0,
+        "goal_y": 0.0,
+        "enable_boundary": true,
+        "boundary_left": 4.5,
+        "boundary_right": -4.5,
+        "enable_control": false,
+        "costmap_cost_weight": 2.0,
+        "obstacle_inflation": 0.5
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "source",
+      "to": "infer"
+    },
+    {
+      "from": "infer",
+      "to": "costmap"
+    },
+    {
+      "from": "costmap",
+      "to": "planner"
+    }
+  ]
+}

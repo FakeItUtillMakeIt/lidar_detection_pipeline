@@ -24,6 +24,7 @@ namespace ocsort {
         bool use_byte;
         std::vector<KalmanBoxTracker> trackers;
         int frame_count;
+        int next_id = 0;
     };
 
 }// namespace ocsort

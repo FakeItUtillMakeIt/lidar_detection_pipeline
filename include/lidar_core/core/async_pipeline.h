@@ -54,8 +54,8 @@ private:
     std::atomic<bool> running_{false};
 
     // 队列
-    using CloudQueue = ThreadSafeQueue<std::shared_ptr<core::PointCloudPacket>>;
-    CloudQueue input_queue_;
+    using PacketQueue = ThreadSafeQueue<std::shared_ptr<core::BasePacket>>;
+    PacketQueue input_queue_;
 
     // 统计
     std::atomic<uint64_t> processed_frames_{0};

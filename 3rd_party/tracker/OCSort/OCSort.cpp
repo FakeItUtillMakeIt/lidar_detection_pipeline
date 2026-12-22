@@ -29,7 +29,6 @@ namespace ocsort {
         asso_func = ASSO_FUNCS[asso_func_];
         inertia = inertia_;
         use_byte = use_byte_;
-        KalmanBoxTracker::count = 0;
     }
     std::ostream& precision(std::ostream& os) {
         os << std::fixed << std::setprecision(2);
@@ -208,7 +207,7 @@ namespace ocsort {
         for (int i : unmatched_dets) {
             Eigen::RowVectorXf tmp_bbox = dets_first.block(i, 0, 1, 5);
             int cls_ = int(dets_first(i, 5));
-            KalmanBoxTracker trk = KalmanBoxTracker(tmp_bbox, cls_, delta_t);
+            KalmanBoxTracker trk = KalmanBoxTracker(tmp_bbox, cls_, delta_t, next_id++);
             trackers.push_back(std::move(trk));
         }
         int tmp_i = trackers.size();

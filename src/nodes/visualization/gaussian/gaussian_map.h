@@ -15,6 +15,9 @@ struct MapOptions {
     int max_points = 800000;
 };
 
+// Metric anchors from occupied cells bordering free space toward the rig.
+std::vector<core::PointXYZI> occupancyAnchors(const core::OccupancyPacket& grid, float height);
+
 // The camera observations are borrowed only during this call.
 Points colorCloud(const std::vector<core::PointXYZI>& cloud,
                   const std::vector<core::CameraColorObservation>& cameras, float radius);

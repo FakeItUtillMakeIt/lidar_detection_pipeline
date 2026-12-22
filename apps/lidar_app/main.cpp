@@ -48,7 +48,7 @@ static int runSync(const nlohmann::json& config) {
 
     LOG_INFO_FMT("[Main] Pipeline ready (sync mode). Processing...");
 
-    auto source_node = std::dynamic_pointer_cast<lidar_core::nodes::ISourceNode>(
+    auto source_node = std::dynamic_pointer_cast<lidar_core::nodes::IPacketSource>(
         pipeline->getNode("source"));
     auto infer_node = std::dynamic_pointer_cast<lidar_core::nodes::IInferNode>(
         pipeline->getNode("infer"));
@@ -68,8 +68,8 @@ static int runSync(const nlohmann::json& config) {
     int idle_count = 0;
 
     while (g_running && pipeline->isRunning()) {
-        auto cloud_packet = std::make_shared<lidar_core::core::PointCloudPacket>();
-        if (!source_node->readNext(cloud_packet)) {
+        auto packet = source_node->readPacket();
+        if (!packet) {
             if (source_node->atEnd() && !pipeline->keepOpen()) break;
             if (idle_count < kIdleLimit) ++idle_count;
             if (idle_count >= kIdleLimit && !pipeline->keepOpen()) {
@@ -81,9 +81,9 @@ static int runSync(const nlohmann::json& config) {
         }
         idle_count = 0;  // 有数据则重置空闲计数
         try {
-            infer_node->pushData(cloud_packet);
+            infer_node->pushData(packet);
         } catch (const std::exception& e) {
-            LOG_ERROR_FMT("[Main] Frame {} failed: {}", cloud_packet->frame_id, e.what());
+            LOG_ERROR_FMT("[Main] Frame {} failed: {}", packet->frame_id, e.what());
             pipeline->stop();
             return 1;
         }

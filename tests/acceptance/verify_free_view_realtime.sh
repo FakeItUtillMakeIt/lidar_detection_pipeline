@@ -14,14 +14,43 @@ parser.add_argument('work', type=Path)
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--online', type=int, choices=[294, 518], help='TensorRT input height')
 mode.add_argument('--planning', action='store_true', help='native FlashOCC, tracks, A* and online depth')
+mode.add_argument('--vision', action='store_true', help='six cameras only, no LiDAR or tracks')
+mode.add_argument('--fusion', choices=['raw', 'sscrs'], help='FlashOCC with LiDAR evidence and optional SSC-RS')
 mode.add_argument('--raw', action='store_true', help='skip depth caches and annotations')
 args = parser.parse_args()
 name = 'planning' if args.planning else ('online' if args.online else 'realtime')
 group = 'integrated' if args.planning else 'visualization'
-config = json.loads(Path(f'../config/{group}/pipeline_gaussian_{name}.json').read_text())
+path = Path(f'../config/{group}/pipeline_gaussian_{name}.json')
+if args.fusion:
+    suffix = 'sscrs_' if args.fusion == 'sscrs' else ''
+    path = Path(f'../config/integrated/pipeline_fusion_{suffix}gaussian_planning.json')
+    (args.work / 'fusion').touch()
+if args.vision:
+    path = Path('../config/integrated/pipeline_vision_gaussian_planning.json')
+    # Isolated working directory with no point clouds, annotations or cached predictions.
+    for asset in ['flashocc/engines/camera.plan', 'flashocc/engines/occupancy.plan',
+                  'free_view/engines/depth_v2_small_294.plan', 'vision/scene-0103/cameras.json',
+                  'vision/scene-0103/images', 'vision/scene-0103/poses.csv']:
+        source = Path('out') / asset
+        dest = args.work / source
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.symlink_to(source.resolve(strict=True))
+config = json.loads(path.read_text())
 nodes = {n['type']: n['params'] for n in config['nodes']}
 mapping = nodes['gaussian_map']
-if args.online or args.planning:
+if args.vision or args.fusion:
+    kinds = {n['id']: n['type'] for n in config['nodes']}
+    edges = [(kinds[e['from']], kinds[e['to']]) for e in config['edges']]
+    expected = 'occupancy_fusion' if args.fusion else 'flashocc_trt_infer'
+    if (('occupancy_instance_extractor', 'occupancy_instance_tracker') not in edges or
+            (expected, 'occupancy_instance_extractor') not in edges or
+            ('pose_estimator', 'occupancy_instance_tracker') not in edges or
+            [b for a,b in edges if a == 'occupancy_instance_tracker'] != ['free_view_visualizer'] or
+            [a for a,b in edges if b == 'astar_planner'] != ['occupancy_costmap'] or
+            not nodes['astar_planner'].get('costmap_only') or mapping.get('use_tracks') or
+            mapping.get('tracks_file') or 'track_replay' in nodes or 'detection_infer' in nodes):
+        raise SystemExit('Instance tracks should only feed the free-view overlay')
+if args.online or args.planning or args.vision or args.fusion:
     if mapping.get('depth_dir') or mapping.get('surface_dir'):
         raise SystemExit('Online configuration must not use cached depth')
     if args.online == 294:
@@ -37,7 +66,20 @@ else:
 nodes['free_view_visualizer'].update(view3d_device='cuda', video_path_3d=str(args.work/'replay.mp4'))
 (args.work/'config.json').write_text(json.dumps(config))
 PY
-timeout 60 ./lidar_app --config "$work/config.json" > "$work/log" 2>&1 ||
+if [[ -d "$work/out/vision" ]]; then
+    app="$PWD/lidar_app"
+    headless="$PWD/../config/planning/pipeline_vision_planning.json"
+    cd "$work"
+    timeout 60 "$app" --config "$headless" > "$work/headless.log" 2>&1 ||
+        { tail -30 "$work/headless.log"; exit 1; }
+    [[ $(grep -c 'Generated trajectory: .*costmap_used=true' "$work/headless.log") -eq 40 ]]
+    command=("$app" --async)
+elif [[ -f "$work/fusion" ]]; then
+    command=(./lidar_app --async)
+else
+    command=(./lidar_app)
+fi
+timeout 60 "${command[@]}" --config "$work/config.json" > "$work/log" 2>&1 ||
     { tail -30 "$work/log"; exit 1; }
 python3 - "$work" <<'PY'
 import json
@@ -59,7 +101,7 @@ if 'depth_engine' in mapping:
     estimated = re.findall(r'\[DepthTRT\] frame=(\d+) fitted=6 ', log)
     consumed = re.findall(r'\[GaussianMap\] frame=(\d+) cameras=6 raw=\d+ depth=[1-9]\d* ', log)
     if estimated != list(map(str, range(40))) or estimated != consumed:
-        raise SystemExit('Depth or map frames missing, out of order, or using LiDAR fallback')
+        raise SystemExit('Depth or map frames missing, out of order, or using geometry fallback')
     for metric in ('depth_ms', 'build_ms'):
         times = sorted(map(float, re.findall(rf'\b{metric}=([\d.]+)', log)))
         if len(times) != 40:
@@ -72,11 +114,42 @@ if any(n['type'] == 'astar_planner' for n in params):
     for idx, label in [(1, 'inference_ms'), (2, 'total_ms')]:
         times = sorted(float(row[idx]) for row in occ)
         print(f'FlashOCC {label} mean={sum(times)/len(times):.2f} p95={times[37]:.2f}')
+    vision = (work/'headless.log').exists()
+    if vision:
+        anchors = re.findall(r'\[GaussianMap\] frame=(\d+) occupancy_anchors=[1-9]\d*', log)
+        if anchors != list(map(str, range(40))) or '[CameraSource] frames=40 views=6' not in log:
+            raise SystemExit('Missing camera frames or predicted occupancy geometry')
+        print('Vision headless and Gaussian planning ran without LiDAR or annotation inputs')
+    fusion = next((n['params'] for n in params if n['type'] == 'occupancy_fusion'), None)
+    if fusion is not None:
+        rows = re.findall(r'\[Fusion\] frame=(\d+) hits=(\d+) added=(\d+) cleared=(\d+) '
+                          r'ssc_labels=(\d+) ssc_added=(\d+) fusion_ms=([\d.]+)', log)
+        if [int(row[0]) for row in rows] != list(range(40)):
+            raise SystemExit('Expected one fusion result per frame')
+        means = [sum(map(float, values))/40 for values in list(zip(*rows))[1:]]
+        if min(means[:3]) <= 0 or any((v > 0) != fusion['require_sscrs'] for v in means[3:5]):
+            raise SystemExit(f'Unexpected fusion evidence {means}')
+        print('Mean hits=%.1f added=%.1f cleared=%.1f ssc_labels=%.1f ssc_added=%.1f fusion_ms=%.2f' % tuple(means))
     overlays = re.findall(r'\[Perception\] frame=(\d+) occ=true path_points=(\d+) moving=(\d+)', log)
     plans = re.findall(r'Generated trajectory: points=(\d+), feasible=(\w+), .*costmap_used=true', log)
+    if vision or fusion is not None:
+        extracted = re.findall(r'\[Instances\] frame=(\d+) boxes=(\d+) extract_ms=([\d.]+)', log)
+        tracked = re.findall(r'\[InstanceTracks\] frame=(\d+) tracked=(\d+) speeds=(\d+) track_ms=([\d.]+)', log)
+        displayed = re.findall(r'\[Perception\] frame=(\d+) .* instances=(\d+) speeds=(\d+)', log)
+        if ([x[0] for x in extracted] != list(map(str, range(40))) or
+                [(x[0],x[1]) for x in tracked] != [(x[0],x[1]) for x in extracted] or
+                [x[:3] for x in tracked] != displayed or int(tracked[0][2]) != 0 or
+                not any(int(x[2]) > 0 for x in tracked) or
+                re.search(r'\[GaussianMap\] frame=.* boxes=[1-9]',log) or
+                'track_replay' in log or 'DetectionInferNode' in log):
+            raise SystemExit('Missing or mismatched display-only occupancy tracks')
+        elapsed = sum(float(a[2])+float(b[3]) for a,b in zip(extracted,tracked))/40
+        print(f'Instance tracking: {sum(int(x[1]) for x in tracked)} observations, '
+              f'{sum(int(x[2]) for x in tracked)} with speed, extraction + tracking mean={elapsed:.2f} ms')
+    moving = any(int(count) for _, _, count in overlays)
     if ([f for f, _, _ in overlays] != list(map(str, range(40))) or len(plans) != 40
-            or not any(int(count) for _, _, count in overlays)):
-        raise SystemExit('Missing or misaligned occupancy, plans or moving tracks')
+            or not moving):
+        raise SystemExit('Missing or misaligned occupancy, plans or unexpected track state')
     for (frame, shown, _), (points, valid) in zip(overlays, plans):
         if int(shown) != (int(points) if valid == 'true' else 0):
             raise SystemExit(f'Trajectory mismatch on frame {frame}')

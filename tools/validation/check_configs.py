@@ -6,13 +6,14 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-FILES = {"model_path", "weights_path", "pose_file", "camera_manifest", "camera_engine", "depth_engine",
+FILES = {"timestamp_manifest", "model_path", "weights_path", "pose_file", "camera_manifest", "camera_engine", "depth_engine",
          "calib_velo_to_cam", "calib_cam_to_cam", "tracks_file"}
 DIRECTORIES = {"input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
 REQUIRED = {
     "detection_infer": ("model_path",),
     "occupancy_infer": ("model_path", "weights_path"),
-    "flashocc_trt_infer": ("model_path", "camera_engine", "camera_manifest"),
+    "flashocc_camera_source": ("camera_manifest",),
+    "flashocc_trt_infer": ("model_path", "camera_engine"),
     "occupancy_file_infer": ("input_dir",),
     "track_replay": ("tracks_file",),
     "gaussian_map": ("camera_manifest",),
@@ -32,6 +33,12 @@ def validate(config, work_dir):
         if not isinstance(params, dict):
             raise ValueError(f"{name}.params must be an object")
         required = set(REQUIRED.get(kind, ()))
+        if kind == "flashocc_trt_infer":
+            mode = params.get("input_type", "cloud")
+            if mode == "cloud":
+                required.add("camera_manifest")
+            elif mode != "camera" or params.get("camera_manifest"):
+                raise ValueError(f"invalid camera input mode for {name}")
         if kind == "bin_source" and params.get("input_type", "bin") == "bin":
             required.add("input_path")
         if params.get("pose_source") == "external":
@@ -59,8 +66,20 @@ def validate(config, work_dir):
                 valid = path.is_dir()
             if not valid:
                 raise ValueError(f"{name}.{key} missing or invalid at {path.resolve()}")
-    if nodes.get("source") != "bin_source" or "infer" not in nodes:
+    if nodes.get("source") not in {"bin_source", "flashocc_camera_source"} or "infer" not in nodes:
         raise ValueError("lidar_app requires source and infer entry nodes")
+    camera_source = nodes["source"] == "flashocc_camera_source"
+    entry = next(n for n in config["nodes"] if n["id"] == "infer")
+    camera_input = (nodes["infer"] == "flashocc_trt_infer" and
+                    entry.get("params", {}).get("input_type") == "camera")
+    if camera_source != camera_input:
+        raise ValueError("FlashOCC camera input and source must match")
+    if camera_source:
+        manifest = next(n["params"]["camera_manifest"] for n in config["nodes"] if n["id"] == "source")
+        for n in config["nodes"]:
+            if n["type"] == "gaussian_map" and (n["params"].get("geometry_source") != "occupancy"
+                    or n["params"]["camera_manifest"] != manifest):
+                raise ValueError("vision map requires occupancy geometry and the source camera manifest")
     downstream = {name: [] for name in nodes}
     for edge in config["edges"]:
         start, end = edge["from"], edge["to"]
@@ -69,6 +88,26 @@ def validate(config, work_dir):
         downstream[start].append(end)
     if "infer" not in downstream["source"]:
         raise ValueError("missing source -> infer edge")
+    params = {n["id"]: n.get("params", {}) for n in config["nodes"]}
+    for name, kind in nodes.items():
+        if kind != "occupancy_fusion":
+            continue
+        inputs = [src for src, targets in downstream.items() for dst in targets if dst == name]
+        expected = ["cloud_fanout", "flashocc_trt_infer"]
+        if params[name].get("require_sscrs"):
+            expected.append("occupancy_infer")
+        if sorted(nodes[src] for src in inputs) != sorted(expected) or "infer" not in inputs:
+            raise ValueError(f"{name} requires the configured occupancy branches and direct cloud")
+        fanout = downstream["infer"]
+        for src in inputs:
+            if src == "infer":
+                continue
+            if src not in fanout or fanout.index(src) >= fanout.index(name):
+                raise ValueError(f"{name} cloud edge must follow all inference branches")
+            if nodes[src] == "flashocc_trt_infer" and (
+                    params[src].get("max_camera_skew_ms", 0) <= 0 or
+                    params[src]["camera_manifest"] != params["infer"].get("timestamp_manifest")):
+                raise ValueError(f"{name} requires LiDAR-time camera alignment and matching manifests")
     reached = set()
     pending = ["source"]
     while pending:

@@ -4,6 +4,7 @@
 #include "lidar_core/interfaces/i_infer_node.h"
 
 #include <string>
+#include <map>
 
 namespace lidar_core {
 namespace nodes {
@@ -15,6 +16,7 @@ public:
     ~CloudFanoutNode() override;
 
     // IInferNode 接口
+    void setParams(const nlohmann::json& params) override;
     bool loadModel(const std::string& model_path) override;
     void setModelParams(const std::string& model_path,
                         float score_thresh = 0.1f,
@@ -25,6 +27,8 @@ public:
     bool start() override;
     void stop() override;
     void pushData(std::shared_ptr<core::BasePacket> packet) override;
+private:
+    std::map<uint64_t, uint64_t> times_;
 };
 
 }  // namespace nodes

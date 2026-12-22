@@ -35,6 +35,7 @@ cd build
 | `pipeline_gaussian_replay.json` | 六相机纹理、可选深度补点、nuScenes 标注轨迹、2 倍超采样 | `tracks.mp4` 和 `frame20.ply` |
 | `pipeline_gaussian_realtime.json` | 深度缓存或 LiDAR 插值、10 Hz 建图、30 Hz 独立渲染 | `realtime.mp4` |
 | `pipeline_gaussian_online.json` | 六路在线 TensorRT 深度估计、10 Hz 建图、30 Hz 独立渲染 | `online.mp4` |
+| `pipeline_vision_gaussian_planning.json` | 六相机驱动，FlashOCC 占用代价地图、A*、占用表面辅助深度与高斯建图 | `../vision/planning.mp4` |
 | `pipeline_gaussian_planning.json` | 在线深度、在线 FlashOCC 占用、共享目标轨迹、逐帧 A* 规划与三维叠加 | `planning.mp4` |
 
 ```bash
@@ -73,6 +74,28 @@ cd build
 - 在线模式与 `depth_dir`、`surface_dir` 互斥。引擎缺失、接口不匹配或清单相机数量不符会导致启动失败。单帧相机不足六路或尺寸不一致时，对可用图像采用 LiDAR 插值。单路拟合失败时该路跳过补点并使用 LiDAR 插值。没有可用图像时跳过该帧。
 - 输入线程完成深度估计后将该帧交给建图任务，双缓冲允许下一帧解码和推理与当前建图重叠。最多一帧处于建图阶段，地图按帧号顺序发布。渲染线程独立插值。在线配置的 `view3d_delay_ms` 为 250，给相邻快照的推理和建图留出时间。这个显示缓冲独立于推理耗时。`--async` 额外开启点云文件预读。
 - 日志中 `[DepthTRT]` 的 `fitted` 是成功拟合的相机数，`inference_ms` 包含 GPU 预处理、推理和传输，`depth_ms` 还包括雷达校准和补点。`[GaussianMap]` 的 `build_ms` 从开始加载相机图像计到地图生成，含在线深度和等待上帧的时间。`integration_ms` 仅计建图任务。两者都不含显示缓冲和视频编码。
+
+## 纯视觉规划与高斯显示
+
+按 [README](../../README.md#纯视觉占用与规划) 准备纯视觉场景。相机帧携带图像路径、标定和时间戳，直接进入 FlashOCC。两个纯视觉配置都仅使用同帧占用代价地图触发 A*，不读取目标标注。高斯显示配置从当前帧的语义占用提取紫色跟踪框。
+
+`geometry_source=occupancy` 时，建图节点提取朝向车体的可见占用表面，按参考点高度细化近处路面，用中距离表面点拟合单目深度。若拟合得到负斜率，会尝试只估计尺度，日志中的 `scale_only` 记录使用此方法的相机数。支持点不足时，显示分支使用预测表面插值。占用网格分辨率为 0.4 米，车体边缘、遮挡区和运动目标可能出现拉伸或残影。
+
+独立渲染仍按 10 Hz 建图、30 Hz 显示调度。跨帧融合使用数据集外部位姿。传感器数据来自文件，运行时不读取激光点云。
+
+## 激光与视觉融合规划
+
+[融合配置与复现步骤](../../README.md#激光与视觉融合占用)提供基础融合和加入 SSC-RS 的两种模式。两者都以融合网格驱动代价地图和画面叠加。点云另一路直接送入高斯建图，用于几何重建和单目深度校准。外部位姿按帧号读取，缺失时停止回放。画面保留最近 3 帧几何。在线跟踪框只用于显示，未参与历史点云清理，运动目标可能出现残影。
+
+启用 `depth_in_map_worker` 后，建图线程负责图像解码、深度估计和建图，允许下一帧占用推理与当前建图重叠。最多只有一帧正在建图，渲染线程继续独立插值。10 Hz 和 30 Hz 为回放调度目标，开启 SSC-RS 后 GPU 负载增加，应结合结束日志中的实测频率和漏帧数判断。
+
+## 在线目标框与轨迹
+
+纯视觉和两套融合高斯配置通过 `occupancy_instance_extractor` 提取具有物体语义的占用体素。每个鸟瞰网格列至少需要两个同类体素。按类别、四邻接和高度重叠聚类，用最小面积矩形和高度范围拟合三维框，过滤自车、过小、过大和过稀的候选。朝向表示几何主轴，无法判断车头方向。框的分数表示轮廓填充率。FlashOCC 中的其他物体和大型车辆共用映射类别，可能造成误检。
+
+`occupancy_instance_tracker` 以同帧外部位姿补偿自车运动，分别跟踪车辆、行人和两轮目标，按采集时间用最近最多 4 次连续观测估算平面速度。首次观测只显示类别和 ID。速度单位为 m/s，轨迹线最多展示最近 8 帧、5 米的历史位置。位移至少 0.45 米且速度至少 0.5 m/s 才绘制轨迹线，以减少静止目标的抖动。目标丢失、帧号不连续或位姿重置会中断历史。小框和相互遮挡的标签可能被隐藏。
+
+跟踪结果直接进入 `map_vis`，按帧号和时间戳与高斯画面匹配。画面不读取标注，跟踪框不参与地图积分或规划。日志中的 `[Instances]` 记录候选数和提取耗时，`[InstanceTracks]` 记录带 ID 的目标数、可估速目标数和跟踪耗时，`[Perception]` 记录同帧叠加数据。数量包含视角之外的目标。三套配置的验收命令分别为 `bash tests/acceptance/verify_free_view_realtime.sh --vision`、`--fusion raw` 和 `--fusion sscrs`。
 
 ## 占用与规划路径叠加
 
@@ -180,6 +203,8 @@ bash tests/acceptance/verify_free_view_realtime.sh --online 518
 bash tests/acceptance/verify_free_view_realtime.sh --online 294
 # 逐帧比对原生 OCC、A* 输出与显示节点接收的路径点数，包含无解帧
 bash tests/acceptance/verify_free_view_realtime.sh --planning
+# 纯视觉占用规划和高斯显示，隔离点云与标注轨迹
+bash tests/acceptance/verify_free_view_realtime.sh --vision
 ```
 
 无 CUDA 设备时，CPU 与 GPU 的对照用例会跳过。控制器单测可在无显示器环境运行。窗口显示仍需在支持 OpenCV HighGUI 的桌面上确认。

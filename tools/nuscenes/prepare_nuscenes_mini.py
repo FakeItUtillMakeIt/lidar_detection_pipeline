@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Prepare raw nuScenes mini data for the C++ multi-camera color pipeline.
 
-This is a development/offline conversion tool (not used at runtime).
+With --camera-only, the left front exposure sets the clock and the vehicle
+reference frame. No pointcloud directory or LiDAR calibration is needed.
+The default mode retains the LiDAR-aligned layout.
 It converts each scene into:
   <out>/<scene>/pointcloud/%06d.bin   float32 N x 4 (x, y, z, intensity)
   <out>/<scene>/images/<CAM>/%06d.<ext> symlink to original image
@@ -132,9 +134,9 @@ def process_scene(
     sample_datas_by_sample,
     calibrated_sensors,
     ego_poses,
+    camera_only=False,
 ):
     samples_by_token = {s["token"]: s for s in samples}
-    sd_by_token = {sd["token"]: sd for sd in (v for d in sample_datas_by_sample.values() for v in d.values())}
     cs_by_token = {cs["token"]: cs for cs in calibrated_sensors}
     ep_by_token = {ep["token"]: ep for ep in ego_poses}
 
@@ -143,7 +145,8 @@ def process_scene(
     scene_out = out_root / scene_name
     if scene_out.exists():
         shutil.rmtree(scene_out)
-    (scene_out / "pointcloud").mkdir(parents=True, exist_ok=True)
+    if not camera_only:
+        (scene_out / "pointcloud").mkdir(parents=True, exist_ok=True)
     for cam in CAMERA_ORDER:
         (scene_out / "images" / cam).mkdir(parents=True, exist_ok=True)
 
@@ -155,39 +158,55 @@ def process_scene(
     for frame_idx, sample_token in enumerate(sample_tokens):
         sample = samples_by_token[sample_token]
         data = sample_datas_by_sample.get(sample_token, {})
-        if LIDAR_SENSOR not in data:
-            raise RuntimeError(f"scene {scene_name} frame {frame_idx} missing {LIDAR_SENSOR}")
-        lidar_sd = data[LIDAR_SENSOR]
-        lidar_cs = cs_by_token[lidar_sd["calibrated_sensor_token"]]
-        R_el = quat_to_rot(lidar_cs["rotation"])
-        t_el = np.asarray(lidar_cs["translation"], dtype=np.float64)
+        # FlashOCC uses the left front exposure as its reference time.
+        key_sd = data.get("CAM_FRONT_LEFT")
+        key_from_global = None
+        if key_sd:
+            key_pose = ep_by_token[key_sd["ego_pose_token"]]
+            global_from_key = make_transform(key_pose["rotation"], key_pose["translation"])
+            key_from_global = invert_rigid(global_from_key)
+        if camera_only:
+            if not key_sd or any(cam not in data for cam in CAMERA_ORDER):
+                raise RuntimeError(f"incomplete camera rig on frame {frame_idx}")
+            # Virtual vehicle centre in ego axes. No LiDAR calibration or files.
+            translation = np.array([1.0, 0.0, 1.84])
+            global_from_ego = global_from_key
+            timestamp = int(key_sd["timestamp"])
+        else:
+            if LIDAR_SENSOR not in data:
+                raise RuntimeError(f"scene {scene_name} frame {frame_idx} missing {LIDAR_SENSOR}")
+            lidar_sd = data[LIDAR_SENSOR]
+            lidar_cs = cs_by_token[lidar_sd["calibrated_sensor_token"]]
+            R_el = quat_to_rot(lidar_cs["rotation"])
+            translation = np.asarray(lidar_cs["translation"], dtype=np.float64)
 
-        raw_lidar_path = root / lidar_sd["filename"]
-        if not raw_lidar_path.is_file():
-            raise FileNotFoundError(f"missing LiDAR file: {raw_lidar_path}")
-        raw = np.fromfile(str(raw_lidar_path), dtype=np.float32)
-        if raw.size % 5 != 0:
-            raise RuntimeError(
-                f"unexpected LiDAR point record size in {raw_lidar_path}: {raw.size}"
+            raw_lidar_path = root / lidar_sd["filename"]
+            if not raw_lidar_path.is_file():
+                raise FileNotFoundError(f"missing LiDAR file: {raw_lidar_path}")
+            raw = np.fromfile(str(raw_lidar_path), dtype=np.float32)
+            if raw.size % 5 != 0:
+                raise RuntimeError(
+                    f"unexpected LiDAR point record size in {raw_lidar_path}: {raw.size}"
+                )
+            pts = raw.reshape(-1, 5)
+            xyz = pts[:, :3].astype(np.float64)
+            proc_xyz = (R_el @ xyz.T).T.astype(np.float32)
+            out_pts = np.empty((pts.shape[0], 4), dtype=np.float32)
+            out_pts[:, :3] = proc_xyz
+            out_pts[:, 3] = pts[:, 3]
+            pc_name = f"{frame_idx:06d}.bin"
+            out_pts.tofile(str(scene_out / "pointcloud" / pc_name))
+            total_points += pts.shape[0]
+
+            lidar_ep = ep_by_token[lidar_sd["ego_pose_token"]]
+            global_from_ego = make_transform(
+                lidar_ep["rotation"], lidar_ep["translation"]
             )
-        pts = raw.reshape(-1, 5)
-        xyz = pts[:, :3].astype(np.float64)
-        proc_xyz = (R_el @ xyz.T).T.astype(np.float32)
-        out_pts = np.empty((pts.shape[0], 4), dtype=np.float32)
-        out_pts[:, :3] = proc_xyz
-        out_pts[:, 3] = pts[:, 3]
-        pc_name = f"{frame_idx:06d}.bin"
-        out_pts.tofile(str(scene_out / "pointcloud" / pc_name))
-        total_points += pts.shape[0]
+            timestamp = int(sample.get("timestamp", 0))
 
-        lidar_ep = ep_by_token[lidar_sd["ego_pose_token"]]
-        T_global_ego_lidar = make_transform(
-            lidar_ep["rotation"], lidar_ep["translation"]
-        )
-        # p_ego = R_el * p_raw + t_el = p_proc + t_el
         T_ego_proc = np.eye(4, dtype=np.float64)
-        T_ego_proc[:3, 3] = t_el
-        T_global_proc = T_global_ego_lidar @ T_ego_proc
+        T_ego_proc[:3, 3] = translation
+        T_global_proc = global_from_ego @ T_ego_proc
         if T_global_proc0_inv is None:
             T_global_proc0_inv = invert_rigid(T_global_proc)
         T_world_proc = T_global_proc0_inv @ T_global_proc
@@ -196,14 +215,6 @@ def process_scene(
             [frame_idx] + [float(v) for v in pose_3x4.reshape(-1)]
         )
 
-        # FlashOCC R50 uses the ego pose at its first camera exposure, not
-        # the LiDAR timestamp. Keep the existing LiDAR projection for rendering.
-        key_sd = data.get("CAM_FRONT_LEFT")
-        key_from_global = None
-        if key_sd:
-            key_pose = ep_by_token[key_sd["ego_pose_token"]]
-            key_from_global = invert_rigid(make_transform(
-                key_pose["rotation"], key_pose["translation"]))
         cameras = []
         for cam in CAMERA_ORDER:
             if cam not in data:
@@ -234,10 +245,17 @@ def process_scene(
             cameras.append(
                 {
                     "name": cam,
+                    "timestamp": int(cam_sd["timestamp"]),
                     "image": str(rel_img),
                     "projection": [float(v) for v in P.reshape(-1)],
                 }
             )
+            if not camera_only:
+                # Compensate ego motion between each exposure and the LiDAR sweep.
+                lidar_ego_from_cam = invert_rigid(global_from_ego) @ T_global_ego_cam @ T_ego_cam
+                rays = lidar_ego_from_cam[:3].copy()
+                rays[:, :3] = rays[:, :3] @ np.linalg.inv(intrinsic)
+                cameras[-1]["pixel_depth_to_lidar_ego"] = rays.flatten().tolist()
             if key_from_global is not None:
                 key_from_cam = key_from_global @ T_global_ego_cam @ T_ego_cam
                 # Multiply [u*depth, v*depth, depth, 1] by this 3x4 matrix.
@@ -246,14 +264,18 @@ def process_scene(
                 cameras[-1]["pixel_depth_to_key_ego"] = rays.flatten().tolist()
         if not cameras:
             raise RuntimeError(f"scene {scene_name} frame {frame_idx} has no cameras")
+        translation_key = "reference_translation" if camera_only else "lidar_translation"
         frames.append(
             {
                 "frame_id": frame_idx,
-                "timestamp": int(sample.get("timestamp", 0)),
-                "lidar_translation": t_el.tolist(),
+                "timestamp": timestamp,
+                translation_key: translation.tolist(),
                 "cameras": cameras,
             }
         )
+
+        if not camera_only:
+            frames[-1]["lidar_timestamp"] = int(lidar_sd["timestamp"])
 
     with open(scene_out / "poses.csv", "w", encoding="utf-8") as f:
         f.write("# frame_id m00 m01 m02 m03 m10 m11 m12 m13 m20 m21 m22 m23\n")
@@ -293,7 +315,7 @@ def main():
     )
     parser.add_argument(
         "--output-dir",
-        default=str(Path.home() / "dataset/nuscenes/prepared"),
+        default=None,
         help="Prepared output root directory",
     )
     parser.add_argument(
@@ -307,10 +329,13 @@ def main():
         action="store_true",
         help="List scenes and exit",
     )
+    parser.add_argument("--camera-only", action="store_true",
+                        help="Prepare six-camera keyframes without LiDAR files or calibration")
     args = parser.parse_args()
 
     root = Path(args.nuscenes_root).resolve()
-    out_root = Path(args.output_dir).resolve()
+    default_out = Path("build/out/vision") if args.camera_only else Path.home() / "dataset/nuscenes/prepared"
+    out_root = Path(args.output_dir or default_out).resolve()
     meta_dir = find_meta_dir(root)
     scenes = load_table(meta_dir, "scene")
     samples = load_table(meta_dir, "sample")
@@ -351,6 +376,7 @@ def main():
                 sample_datas_by_sample,
                 calibrated_sensors,
                 ego_poses,
+                camera_only=args.camera_only,
             )
         )
     with open(out_root / "scenes.json", "w", encoding="utf-8") as f:

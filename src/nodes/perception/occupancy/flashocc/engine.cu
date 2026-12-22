@@ -81,7 +81,7 @@ __global__ void pool(const float* depth, const float* features, const float* ray
     atomicAdd(bev+(y*kSide+x)*kChannels+threadIdx.x, feature*probability);
 }
 
-__global__ void classify(const float* logits, uint8_t* out) {
+__global__ void classify(const float* logits, uint8_t* out, uint8_t* confidence) {
     int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= kVoxels) return;
     const float* scores = logits + i*kClasses;
@@ -94,6 +94,11 @@ __global__ void classify(const float* logits, uint8_t* out) {
         if (scores[c] > scores[best]) best = c;
     }
     out[i] = labels[best];
+    if (confidence) {
+        float sum = 0;
+        for (int c = 0; c < kClasses; ++c) sum += expf(scores[c] - scores[best]);
+        confidence[i] = static_cast<uint8_t>(255.f / sum + 0.5f);
+    }
 }
 
 struct Network {
@@ -124,7 +129,7 @@ struct Engine::State {
     cuda::DeviceBuffer<float> depth{kViews*kDepths*kFeaturePixels};
     cuda::DeviceBuffer<float> features{kViews*kFeaturePixels*kChannels};
     cuda::DeviceBuffer<float> bev{kSide*kSide*kChannels}, logits{kVoxels*kClasses};
-    cuda::DeviceBuffer<uint8_t> classes{kVoxels};
+    cuda::DeviceBuffer<uint8_t> classes{kVoxels}, confidence{kVoxels};
     cudaStream_t stream = nullptr;
 
     State(const std::string& front, const std::string& head): camera(front, 3), occupancy(head, 2) {
@@ -153,10 +158,12 @@ Engine::Engine(const std::string& front, const std::string& head):
 }
 Engine::~Engine() = default;
 
-void Engine::infer(const Images& images, const Rays& rays, std::vector<uint8_t>& classes) {
+void Engine::infer(const Images& images, const Rays& rays, std::vector<uint8_t>& classes,
+                   std::vector<uint8_t>* confidence) {
     auto& s = *state_;
     auto stream = s.stream;
     classes.resize(kVoxels);
+    if (confidence) confidence->resize(kVoxels);
     for (int i = 0; i < kViews; ++i) {
         check(cudaMemcpyAsync(s.raw.data()+i*kWidth*kHeight, images[i], kWidth*kHeight*3,
                               cudaMemcpyHostToDevice, stream));
@@ -171,8 +178,11 @@ void Engine::infer(const Images& images, const Rays& rays, std::vector<uint8_t>&
         s.depth.data(), s.features.data(), s.rays.data(), s.bev.data());
     check(cudaGetLastError());
     s.occupancy.enqueue(stream);
-    classify<<<(kVoxels+255)/256,256,0,stream>>>(s.logits.data(), s.classes.data());
+    classify<<<(kVoxels+255)/256,256,0,stream>>>(s.logits.data(), s.classes.data(),
+                                                confidence ? s.confidence.data() : nullptr);
     check(cudaGetLastError());
+    if (confidence)
+        check(cudaMemcpyAsync(confidence->data(), s.confidence.data(), kVoxels, cudaMemcpyDeviceToHost, stream));
     check(cudaMemcpyAsync(classes.data(), s.classes.data(), kVoxels, cudaMemcpyDeviceToHost, stream));
     check(cudaStreamSynchronize(stream));
     if (std::find(classes.begin(), classes.end(), uint8_t(255)) != classes.end())

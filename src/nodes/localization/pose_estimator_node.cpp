@@ -284,6 +284,21 @@ void PoseEstimatorNode::stop() {
 }
 
 void PoseEstimatorNode::pushData(std::shared_ptr<core::BasePacket> packet) {
+    // An occupancy frame supplies timing, never an ICP observation.
+    if (config_.mode == PoseEstimatorMode::External &&
+        std::dynamic_pointer_cast<core::OccupancyPacket>(packet)) {
+        const auto it = external_poses_.find(packet->frame_id);
+        if (it == external_poses_.end())
+            throw std::runtime_error("Missing external pose for frame " + std::to_string(packet->frame_id));
+        auto pose = std::make_shared<core::EgoPosePacket>();
+        pose->frame_id = packet->frame_id;
+        pose->timestamp_ns = packet->timestamp_ns;
+        pose->source = core::PoseSource::External;
+        pose->valid = true;
+        pose->transform = it->second;
+        broadcast(pose);
+        return;
+    }
     auto cloud = std::dynamic_pointer_cast<core::PointCloudPacket>(packet);
     if (!cloud) {
         LOG_ERROR_FMT("[PoseEstimatorNode] Invalid packet type");

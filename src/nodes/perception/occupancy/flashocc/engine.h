@@ -19,7 +19,8 @@ class Engine {
 public:
     Engine(const std::string& camera, const std::string& occupancy);
     ~Engine();
-    void infer(const Images& images, const Rays& rays, std::vector<uint8_t>& classes);
+    void infer(const Images& images, const Rays& rays, std::vector<uint8_t>& classes,
+               std::vector<uint8_t>* confidence = nullptr);
 
 private:
     struct State;

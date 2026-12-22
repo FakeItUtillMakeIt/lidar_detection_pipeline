@@ -15,14 +15,13 @@ namespace ocsort {
     public:
         /*method*/
         KalmanBoxTracker() {};
-        KalmanBoxTracker(Eigen::VectorXf bbox_, int cls_, int delta_t_ = 3);
+        KalmanBoxTracker(Eigen::VectorXf bbox_, int cls_, int delta_t_, int id_);
         void update(Eigen::Matrix<float, 5, 1>* bbox_, int cls_);
         Eigen::RowVectorXf predict();  
         Eigen::VectorXf get_state();
 
     public:
         /*variable*/
-        static int count;
         Eigen::VectorXf bbox;// [5,1]
         std::unique_ptr<KalmanFilterNew> kf;
         int time_since_update;

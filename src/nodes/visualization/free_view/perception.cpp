@@ -24,6 +24,10 @@ void classify(Perception& out,const core::OccupancyPacket& grid) {
         for (int z=0;z<grid.depth;++z) {
             const float height=grid.origin_z+(z+.5f)*grid.voxel_size;
             if (height < -2.8f || height>1.f) continue;
+            if (height>=-1.8f && grid.obstacleEvidence(grid.cellIndex(x,y,z))) {
+                label=Perception::Obstacle;
+                break;
+            }
             const auto cls=column[z];
             if (!cls || cls>19) continue;
             if (cls==9 || cls==10) label=Perception::Road;
@@ -66,6 +70,8 @@ bool PerceptionHistory::push(const std::shared_ptr<core::BasePacket>& packet) {
         pending_[packet->frame_id].plan=plan;
     else if (auto occ=std::dynamic_pointer_cast<core::OccupancyPacket>(packet))
         pending_[packet->frame_id].occupancy=occ;
+    else if (auto tracks=std::dynamic_pointer_cast<core::DetectionPacket>(packet))
+        pending_[packet->frame_id].tracks=tracks;
     else return false;
     while (pending_.size()>8) pending_.erase(pending_.begin());
     return true;
@@ -75,8 +81,11 @@ std::shared_ptr<const Perception> PerceptionHistory::sample(const GaussianPacket
     auto out=std::make_shared<Perception>();
     out->world_from_lidar=cv::Matx44f(frame.world_from_lidar.data());
     if (frame.surfaces) out->plane=frame.surfaces->plane;
+    std::shared_ptr<const core::DetectionPacket> instances;
     auto it=pending_.find(frame.frame_id);
     if (it!=pending_.end()) {
+        if (it->second.tracks && it->second.tracks->timestamp_ns==frame.timestamp_ns)
+            instances=it->second.tracks;
         if (it->second.occupancy) classify(*out,*it->second.occupancy);
         if (it->second.plan) addPlan(*out,*it->second.plan);
     }
@@ -84,7 +93,8 @@ std::shared_ptr<const Perception> PerceptionHistory::sample(const GaussianPacket
     if (frame.reset_map || frame.frame_id!=previous_+1) trails_.clear();
     previous_=frame.frame_id;
     decltype(trails_) next;
-    for (const auto& box:frame.tracks) {
+    // Display-only instance tracks never enter Gaussian integration or planning.
+    for (const auto& box:instances ? instances->detections : frame.tracks) {
         if (box.track_id<0 || !(box.w>0 && box.l>0 && box.h>0)) continue;
         const V center=world(out->world_from_lidar,{box.x,box.y,box.z});
         auto& track=next[box.track_id];
@@ -93,15 +103,26 @@ std::shared_ptr<const Perception> PerceptionHistory::sample(const GaussianPacket
         if (track.size()>8) track.erase(track.begin());
         // Measure displacement in world coordinates, excluding ego motion.
         const V delta=center-track.front();
-        if (std::hypot(delta[0],delta[1])<.45f) continue;
+        const bool moving=std::hypot(delta[0],delta[1])>=.45f;
+        if (!instances && !moving) continue;
         Motion object{box.track_id,{},track};
+        if (instances) {
+            object.category=box.class_id;
+            // Avoid drawing long trails from sub-voxel jitter on parked objects.
+            object.show_trail=moving && box.track_age>1 && box.speed>=.5f;
+            if (box.track_age>1) {
+                object.speed=box.speed;
+                ++out->speeds;
+            }
+            if (object.show_trail) ++out->trails;
+        }
         const float c=std::cos(box.rt),s=std::sin(box.rt);
         for (int k=0;k<8;++k) {
             const float dx=(k&1 ? .5f : -.5f)*box.w,dy=(k&2 ? .5f : -.5f)*box.l;
             object.corners[k]=world(out->world_from_lidar,
                 {box.x+c*dx-s*dy,box.y+s*dx+c*dy,box.z+(k&4 ? .5f : -.5f)*box.h});
         }
-        out->moving.push_back(std::move(object));
+        (instances ? out->instances : out->moving).push_back(std::move(object));
     }
     trails_=std::move(next);
     return out;
@@ -225,7 +246,7 @@ void drawMotion(const Motion& obj,const View& lens,cv::Mat& img,std::vector<cv::
     // Keep each trail near its actor, even when the oldest positions are off screen.
     const V offset=(obj.corners[0]-obj.corners[4])*.46f;
     float span=0;
-    for (size_t i=obj.history.size()-1;i>0;--i) {
+    for (size_t i=obj.history.size()-1;obj.show_trail && i>0;--i) {
         const V from=obj.history[i],to=obj.history[i-1];
         const float length=cv::norm(to-from);
         if (length<.01f) continue;
@@ -242,7 +263,12 @@ void drawMotion(const Motion& obj,const View& lens,cv::Mat& img,std::vector<cv::
         for (int bit:{1,2,4})
             if (!(k&bit)) cv::line(img,corners[k],corners[k|bit],motion,1,cv::LINE_AA);
     if (rect.height<32 || rect.width<18) return;
-    const auto tag="#"+std::to_string(obj.id);
+    std::string tag="#"+std::to_string(obj.id);
+    if (obj.category>=0 && obj.category<3) {
+        constexpr const char* labels[]={"Vehicle","Person","Bike"};
+        tag=std::string(labels[obj.category])+" "+tag;
+        if (obj.speed>=0) tag+=cv::format(" %.1f m/s",obj.speed);
+    }
     const int width=cv::getTextSize(tag,cv::FONT_HERSHEY_SIMPLEX,.4,1,nullptr).width+8;
     const cv::Rect panel(center.x-width/2,rect.y-19,width,17);
     if (panel.y<50 || (panel & screen)!=panel) return;
@@ -261,6 +287,7 @@ void paintPerception(const Perception& data,Layers layers,const MeshView& camera
         tint(data,lens,depth,image);
         std::vector<cv::Rect> tags;
         for (auto& actor:data.moving) drawMotion(actor,lens,image,tags);
+        for (auto& actor:data.instances) drawMotion(actor,lens,image,tags);
     }
     drawRoute(data,lens,image);
 }

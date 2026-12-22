@@ -31,7 +31,9 @@ python3 tools/validation/check_configs.py --assets --work-dir build-perception c
 | 查看检测框和轨迹图 | `full` | [SSC-RS 与 A*](config/planning/pipeline_sscrs_astar.json) | 自带点云 |
 | 接收实时点云 | `full` | [默认 UDP 管线](config/integrated/pipeline.json) | UDP 2368 端口的原始 XYZI 点云包 |
 | 体验自由视角 | `offline-view` 或 `full` | [高斯地图](config/visualization/pipeline_gaussian_view.json) | nuScenes 点云、六路图像、标定和位姿 |
-| 在线深度与规划叠加 | `full` | [高斯地图与 A*](config/integrated/pipeline_gaussian_planning.json) | nuScenes 场景、深度引擎、FlashOCC 双引擎和标注轨迹 |
+| 纯视觉占用与规划 | `full` | [仅规划](config/planning/pipeline_vision_planning.json) · [规划与高斯显示](config/integrated/pipeline_vision_gaussian_planning.json) | 六相机图像和标定、FlashOCC 双引擎。显示另需位姿和深度引擎 |
+| 激光与视觉融合占用 | `full` | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) · [加入 SSC-RS](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | nuScenes 六相机、点云、位姿、FlashOCC 双引擎和深度引擎，后者另需 SSC-RS |
+| 激光辅助建图与规划叠加 | `full` | [高斯地图与 A*](config/integrated/pipeline_gaussian_planning.json) | nuScenes 场景、深度引擎、FlashOCC 双引擎和标注轨迹 |
 
 下文的命令均从仓库根目录开始执行。`lidar_app` 按**进程工作目录**解析配置内的相对路径。命令中的 `(cd build && …)` 只在括号内切换目录，执行完会自动回到仓库根目录。
 
@@ -53,7 +55,7 @@ python3 tools/validation/check_configs.py --assets --work-dir build-perception c
 | `cmake/`、`3rd_party/` | 依赖查找与第三方库 |
 | `docs/` | 算法对比、可视化指南和历史设计记录 |
 
-核心库只负责调度和工厂。节点库在加载时注册类型，并根据接口或具体节点解析参数。新增节点时在所属目录的 CMake 目标中列出源码。旧的公共头文件路径提供转发，外部实现的 `ISourceNode` 需要实现 `readNext`。旧版 `--config ../config/pipeline_*.json` 命令仍可用，直接读取 JSON 的程序请使用分类后的路径。
+核心库只负责调度和工厂。节点库在加载时注册类型，并根据接口或具体节点解析参数。新增节点时在所属目录的 CMake 目标中列出源码。旧的公共头文件路径提供转发，新数据源实现 `IPacketSource::readPacket`，原有点云源继续实现 `ISourceNode::readNext`。旧版 `--config ../config/pipeline_*.json` 命令仍可用，直接读取 JSON 的程序请使用分类后的路径。
 
 ## 文档
 
@@ -128,10 +130,14 @@ Detection[]
 | `file_output` | 输出检测结果的 .txt 文件 | `output_dir`, `output_type` |
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
-| `flashocc_trt_infer` | 六相机 FlashOCC R50 在线预测原生 3D 语义占用 | `camera_engine`、`model_path`、`camera_manifest`、可选 `dump_dir` |
+| `flashocc_camera_source` | 按帧号和曝光时间回放六相机关键帧及标定 | `camera_manifest` |
+| `flashocc_trt_infer` | 六相机 FlashOCC R50 在线预测原生 3D 语义占用 | `camera_engine`、`model_path`、`input_type`（`camera` 或默认 `cloud`，后者需 `camera_manifest`）、可选 `dump_dir`、`max_camera_skew_ms` |
 | `occupancy_file_infer` | 离线回放预生成占用栅格（支持 `grid.json` 原生网格元数据） | `input_dir`, `file_pattern`（默认 `%06llu.bin`）, `grid_file`（默认 `grid.json`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
-| `cloud_fanout` | 按连线顺序分发同帧点云 | 无 |
+| `cloud_fanout` | 按连线顺序分发同帧点云 | 可选 `timestamp_manifest` |
+| `occupancy_fusion` | 融合点云、激光时刻的 FlashOCC 和可选 SSC-RS | `require_sscrs`、`sensor_height_m`、`ground_clearance_m`、`min_free_rays`、`vision_threshold` |
+| `occupancy_instance_extractor` | 从语义占用的连通区域拟合三维框 | `range_m`、`max_instances` |
+| `occupancy_instance_tracker` | 结合外部位姿，分三类运行 OC-SORT 并估算速度 | `iou_threshold` |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
 | `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
 | `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `color_surface_only`, `reject_sky_colors`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth`, `camera_manifest` |
@@ -143,7 +149,7 @@ Detection[]
 | `potential_field_planner` | 人工势场规划 | `attractive_gain`、`repulsive_gain`、`obstacle_influence_dist` |
 | `pid_controller` | 根据规划轨迹计算控制量 | `controller_type`、`kp_speed`、`kp_heading`、`dt` |
 | `trajectory_visualizer` | 输出规划轨迹图 | `output_dir` |
-| `gaussian_map` | 融合点云、位姿、相机纹理与深度补点 | `camera_manifest`、`depth_engine`、`depth_dir`、`surface_dir`、`map_hz` |
+| `gaussian_map` | 融合点云或占用表面、位姿、相机纹理与深度补点 | `geometry_source`（`lidar` 或 `occupancy`）、`camera_manifest`、`depth_engine`、`depth_dir`、`surface_dir`、`map_hz`、`depth_in_map_worker` |
 | `free_view_visualizer` | 独立渲染与交互，叠加占用和路径 | `view3d_renderer`、`view3d_render_hz`、`view3d_perception`、`video_path_3d` |
 
 ## 编译与验证
@@ -201,6 +207,63 @@ python3 tools/replay/send_bin_raw_udp.py data/ --loop --fps 10
 ```
 
 `raw_udp` 读取项目自定义的 XYZI 包。接收 Velodyne 数据包时选择 [Velodyne 配置](config/detection/pipeline_velodyne.json)。
+
+### 纯视觉占用与规划
+
+使用 `full` 构建和 [FlashOCC 双引擎](#flashocc-原生占用与三维可视化)。只需准备 nuScenes mini 六路相机图像、标定和位姿元数据。纯视觉模式跳过点云转换和标注轨迹导出。相机清单以左前相机曝光时间为准，按相机各自的位姿补偿曝光时差。回放用的虚拟参考点在车体坐标系中为 `(1.0, 0, 1.84)` 米。
+
+```bash
+python3 tools/nuscenes/prepare_nuscenes_mini.py --camera-only --scene scene-0103
+(cd build && ./lidar_app --config ../config/planning/pipeline_vision_planning.json)
+```
+
+[仅规划配置](config/planning/pipeline_vision_planning.json)由相机帧直接触发 FlashOCC。A* 设置 `costmap_only=true`，逐帧根据占用代价地图规划，在日志中输出路径点数和可行性。运行时无需 `poses.csv`、深度引擎、激光点云或目标框。此示例没有在线目标跟踪，未接入控制器。
+
+[高斯显示配置](config/integrated/pipeline_vision_gaussian_planning.json)另外使用 294 档[在线深度引擎](docs/visualization/free_view.md#在线深度估计)，根据 FlashOCC 预测表面估计单目深度的米制尺度。建图使用相机曝光时刻的外部位姿 `poses.csv`，尚未实现视觉里程计。可视化深度误差不会写入 A* 代价地图。
+
+```bash
+(cd build && ./lidar_app --async --config ../config/integrated/pipeline_vision_gaussian_planning.json)
+bash tests/acceptance/verify_free_view_realtime.sh --vision
+```
+
+录制结果写入 `build/out/vision/planning.mp4`。加 `--interactive` 可在桌面查看。验收脚本在不含激光点云和轨迹文件的临时目录内运行两份配置，核对六路深度、占用、规划和渲染结果。
+
+### 占用目标框与跟踪
+
+纯视觉、基础融合和 SSC-RS 融合的高斯显示配置均已启用在线目标框。紫色框显示车辆、行人和两轮目标，标签包含类别、ID 和估计速度。跟踪分支只将结果送入显示节点，保留原有 PointPillars 检测、占用代价地图、A* 规划和高斯建图的输入。原先使用 `track_replay` 的演示配置继续回放标注。
+
+```text
+语义占用 → occupancy_instance_extractor → occupancy_instance_tracker → map_vis
+外部位姿 ──────────────────────────────────────────↑
+```
+
+聚类范围默认为 40 米，最多保留最近的 96 个目标。相邻车辆可能合并，远处稀疏目标可能漏检。速度由同一目标的世界坐标位移和采集时间估算。详见[显示规则与限制](docs/visualization/free_view.md#在线目标框与轨迹)。
+
+### 激光与视觉融合占用
+
+[基础融合](config/integrated/pipeline_fusion_gaussian_planning.json)将激光实测障碍和射线经过的空间用于修正 FlashOCC。[SSC-RS 融合](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json)额外使用同一帧点云做三维语义补全。两者都从融合结果生成代价地图，用 A* 规划前方 24 米的路径，并把同帧占用和路径叠加到高斯画面。两份配置均关闭标注框回放和车辆控制。建图使用外部位姿，显示用的单目深度不会写入规划。
+
+准备 `full` 构建、[FlashOCC 双引擎](#flashocc-原生占用与三维可视化)和 [294 档深度引擎](docs/visualization/free_view.md#在线深度估计)。SSC-RS 版还需要 `model/sscrs/` 下的 `dense_head.engine` 和 `sscrs_weights.bin`。请用下面的命令重新生成带逐相机时间戳和激光时刻标定的独立场景目录。
+
+```bash
+python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0103 --output-dir build/out/fusion
+(cd build && ./lidar_app --async --config ../config/integrated/pipeline_fusion_gaussian_planning.json)
+(cd build && ./lidar_app --async --config ../config/integrated/pipeline_fusion_sscrs_gaussian_planning.json)
+```
+
+输出依次为 `build/out/fusion/planning.mp4` 和 `build/out/fusion/sscrs_planning.mp4`。运行以下命令验收 40 帧占用、规划、路径叠加和 10 Hz 建图、30 Hz 渲染的回放目标。
+
+```bash
+bash tests/acceptance/verify_free_view_realtime.sh --fusion raw
+bash tests/acceptance/verify_free_view_realtime.sh --fusion sscrs
+```
+
+**融合规则**
+
+- 每路相机按自身位姿投影至激光采集时刻的车体坐标系。相机与激光的最大允许时间差为 60 ms。车体运动补偿无法消除运动目标自身的位移。点云按帧号从清单获取时间，必须来自同一场景。将 `infer → fusion` 连线放在各占用推理分支之后，点云到达时检查帧号和时间戳，缺少结果或时间不一致时停止处理。
+- 在 FlashOCC 的 0.4 米网格中，沿径向估计地面并剔除自车回波。高出局部地面 0.25 米、同体素或上下相邻体素至少两次回波支持的障碍优先。独立的 `evidence` 字段让没有语义类别的命中也能进入代价地图。至少 4 条射线穿过且没有实测障碍时，才允许清除最高类别 softmax 分数低于 0.65 的静态障碍。射线不会清除车辆和行人类。每帧重新计算，不沿用上一帧的障碍。
+- SSC-RS 只覆盖前方 51.2 米、左右各 25.6 米。在重叠区按物理坐标取 8 个 0.2 米子体素，至少 5 个预测同一障碍类别才采纳。可为实测障碍赋类，也可在实测邻域内视觉置信度低且无射线穿过的位置补全。SSC-RS 预训练数据为 SemanticKITTI，迁移到 nuScenes 32 线点云的精度尚未标定。
+- 日志 `[Fusion]` 中 `hits` 是实测障碍体素数，`added` 和 `cleared` 是相对视觉新增和清除的体素数，`ssc_labels` 和 `ssc_added` 分别表示 SSC-RS 为实测障碍赋类和额外补全的数量。`fusion_ms` 只统计融合计算。体素数量变化和规划成功帧数不能衡量占用精度。
 
 ### 自由视角与规划叠加
 
@@ -451,7 +514,7 @@ python3 tools/nuscenes/prepare_nuscenes_mini.py \
 
 #### FlashOCC 原生占用与三维可视化
 
-使用 `full` 预设构建。`flashocc_trt_infer` 按点云包的帧号读取 nuScenes 六路关键帧图像和标定，用 TensorRT 在线推理。点云包提供帧号和时间戳，点坐标不参与 FlashOCC 网络计算。当前输入是数据集回放，尚未接入实车相机流。
+使用 `full` 预设构建。[纯视觉配置](#纯视觉占用与规划)使用相机帧直接触发推理，使用 `--camera-only` 命令准备数据后可直接跳到下方引擎构建步骤。在激光辅助示例中，`flashocc_trt_infer` 按点云包的帧号读取 nuScenes 六路关键帧图像和标定，用 TensorRT 在线推理。点云包提供帧号和时间戳，点坐标不参与 FlashOCC 网络计算。当前输入是数据集回放，尚未接入实车相机流。
 
 先准备 nuScenes mini。旧清单缺少反投影矩阵，需重新生成。脚本只选择关键帧，避免同一采样的其他曝光覆盖目标图像。以下命令会重建 `build/out/flashocc/scene-0103/`，同时给规划示例生成同一批关键帧的标注轨迹。
 

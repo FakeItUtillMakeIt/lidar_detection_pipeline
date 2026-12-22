@@ -177,6 +177,39 @@ TEST(FreeView, OnlineDepthAlignsMetricZAndKeepsCameraOrder) {
     EXPECT_TRUE(alignDepth({camera},{},predictions,.08f,1.84f).supplement.empty());
 }
 
+TEST(FreeView, OccupancyAnchorsRejectOccludedAndInteriorCells) {
+    core::OccupancyPacket grid;
+    grid.width=8; grid.height=3; grid.depth=3;
+    grid.origin_x=grid.origin_y=grid.origin_z=-1.5f;
+    grid.voxel_size=1;
+    grid.classes.resize(grid.cellCount());
+    EXPECT_TRUE(occupancyAnchors(grid,1.84f).empty());
+    for (int i:{3,4,6}) grid.classes[grid.cellIndex(i,1,1)]=1;
+    const auto anchors=occupancyAnchors(grid,1.84f);
+    ASSERT_EQ(anchors.size(),1u);
+    EXPECT_FLOAT_EQ(anchors.front().x,2);
+    grid.classes.pop_back();
+    EXPECT_THROW(occupancyAnchors(grid,1.84f),std::invalid_argument);
+}
+
+TEST(FreeView, OnlyVisionAllowsSupportedScaleOnlyFit) {
+    cv::Mat3b rgb(120,160,cv::Vec3b(232,65,19));
+    auto camera=pinhole(rgb);
+    camera.projection={80,-100,0,0, 60,0,-700,0, 1,0,0,0};
+    cv::Mat1f disparity(rgb.size());
+    for (int y=0;y<rgb.rows;++y)
+        for (int x=0;x<rgb.cols;++x) disparity(y,x)=1.f+.001f*x;
+    std::vector<core::PointXYZI> anchors;
+    for (int v=5;v<120;v+=10) for (int u=5;u<160;u+=10) {
+        const float z=10.f+.01f*u;
+        anchors.push_back({z,(80-u)*z/100,(60-v)*z/700,0});
+    }
+    EXPECT_EQ(alignDepth({camera},anchors,disparity,.08f,1.84f).fitted,0);
+    const auto result=alignDepth({camera},anchors,disparity,.08f,1.84f,true);
+    EXPECT_EQ(result.fitted,1);
+    EXPECT_EQ(result.scale_only,1);
+}
+
 TEST(FreeView, RejectsMixedDepthSources) {
     for (const char* key:{"depth_dir","surface_dir"})
         EXPECT_THROW(core::NodeFactory::instance().create("gaussian_map",
@@ -357,6 +390,35 @@ TEST(FreeView, PlanAndOccupancyMatchMapFrameAndTransform) {
     EXPECT_TRUE(blocked->labels.empty());
     ++frame.frame_id;
     EXPECT_EQ(history.sample(frame)->state,PlanState::Missing);
+}
+
+TEST(FreeView, InstanceOverlayUsesOnlyMatchingSamplesAndRetainsStationaryBoxes) {
+    PerceptionHistory history;
+    GaussianPacket frame;
+    auto send=[&](int id,float x,uint64_t time) {
+        frame.frame_id=id;
+        frame.timestamp_ns=(id+1)*500000000ULL;
+        auto tracks=std::make_shared<core::DetectionPacket>();
+        tracks->frame_id=id;
+        tracks->timestamp_ns=time;
+        auto& d=tracks->detections.emplace_back();
+        d.x=x; d.w=4; d.l=2; d.h=1.6f; d.class_id=0;
+        d.track_id=7; d.track_age=id+1; d.speed=2;
+        EXPECT_TRUE(history.push(tracks));
+        return history.sample(frame);
+    };
+    const auto first=send(0,10,500000000);
+    ASSERT_EQ(first->instances.size(),1u);
+    EXPECT_FALSE(first->instances.front().show_trail);
+    EXPECT_LT(first->instances.front().speed,0);
+    const auto second=send(1,11,1000000000);
+    ASSERT_EQ(second->instances.size(),1u);
+    EXPECT_TRUE(second->instances.front().show_trail);
+    EXPECT_FLOAT_EQ(second->instances.front().speed,2);
+    EXPECT_EQ(second->instances.front().history.size(),2u);
+    EXPECT_TRUE(send(2,12,1000000000)->instances.empty());
+    EXPECT_EQ(send(3,13,2000000000)->trails,0u);
+    EXPECT_TRUE(frame.tracks.empty());
 }
 
 TEST(FreeView, MovingBoxesCompensateEgoMotionAndReset) {

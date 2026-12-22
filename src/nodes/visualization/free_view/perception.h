@@ -14,6 +14,9 @@ struct Motion {
     int id;
     std::array<cv::Vec3f,8> corners;
     std::vector<cv::Vec3f> history;
+    int category=-1;
+    float speed=-1;
+    bool show_trail=true;
 };
 
 // All geometry belongs to one sample, including during camera interpolation.
@@ -26,6 +29,8 @@ struct Perception {
     PlanState state=PlanState::Missing;
     std::vector<cv::Vec3f> path;
     std::vector<Motion> moving;
+    std::vector<Motion> instances;
+    size_t trails=0, speeds=0;
     float length=0;
     float ground(float x,float y) const { return plane[0]*x+plane[1]*y+plane[2]; }
 };
@@ -39,6 +44,7 @@ public:
 private:
     struct Inputs {
         std::shared_ptr<const core::PlanningPacket> plan;
+        std::shared_ptr<const core::DetectionPacket> tracks;
         std::shared_ptr<const core::OccupancyPacket> occupancy;
     };
     std::map<uint64_t,Inputs> pending_;

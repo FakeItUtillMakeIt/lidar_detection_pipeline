@@ -6,6 +6,67 @@
 
 namespace lidar_core::nodes::view {
 
+std::vector<core::PointXYZI> occupancyAnchors(const core::OccupancyPacket& grid, float height) {
+    if (!grid.gridValid() || grid.classes.size() != grid.cellCount())
+        throw std::invalid_argument("invalid occupancy geometry");
+    std::vector<core::PointXYZI> points;
+    const float step = grid.voxel_size;
+    auto groundClass = [](uint8_t cls) {
+        return cls==9 || cls==10 || cls==11 || cls==12 || cls==17;
+    };
+    // Sample the line of sight from the rig through the voxel grid. Hidden
+    // surfaces give incorrect depth correspondences at the same image pixel.
+    const float ox = -grid.origin_x / step, oy = -grid.origin_y / step, oz = -grid.origin_z / step;
+    if (!(ox>=0 && ox<grid.width && oy>=0 && oy<grid.height && oz>=0 && oz<grid.depth))
+        throw std::invalid_argument("occupancy grid must contain the camera rig");
+    auto visible = [&](int i, int j, int k) {
+        const float dx = i+.5f-ox, dy = j+.5f-oy, dz = k+.5f-oz;
+        const float n = std::max({std::abs(dx), std::abs(dy), std::abs(dz)});
+        for (float t = n-1; t > 0; t -= 1.f) {
+            const float ratio = t/n;
+            const int a = int(ox+dx*ratio), b = int(oy+dy*ratio), c = int(oz+dz*ratio);
+            if (a<0 || a>=grid.width || b<0 || b>=grid.height || c<0 || c>=grid.depth) break;
+            const auto cls = grid.classes[grid.cellIndex(a,b,c)];
+            if (cls && !groundClass(cls)) return false;
+        }
+        return true;
+    };
+    for (int i = 0; i < grid.width; ++i) {
+        const float x = grid.origin_x + (i + .5f)*step;
+        const int nx = i + (x > 0 ? -1 : 1);
+        for (int j = 0; j < grid.height; ++j) {
+            const float y = grid.origin_y + (j + .5f)*step;
+            const int ny = j + (y > 0 ? -1 : 1);
+            for (int k = 0; k < grid.depth; ++k) {
+                const auto cls = grid.classes[grid.cellIndex(i,j,k)];
+                if (!cls) continue;
+                const float z = grid.origin_z + (k + .5f)*step;
+                const int nz = k + (z > 0 ? -1 : 1);
+                if (groundClass(cls)) {
+                    // Ground occupies several vertical bins. Refine nearby road
+                    // heights using the calibrated rig height on level pavement.
+                    if (k+1 >= grid.depth || grid.classes[grid.cellIndex(i,j,k+1)] ||
+                        !visible(i,j,k)) continue;
+                    if (cls == 9 && std::abs(z+height) < 1.5f*step && x*x+y*y < 15*15) {
+                        // Near road cells subtend many pixels. Sample their footprint
+                        // to constrain scale even in mostly occluded side views.
+                        for (int u=-1; u<=1; ++u) for (int v=-1; v<=1; ++v)
+                            points.push_back({x+u*step/3, y+v*step/3, -height, 0});
+                    } else {
+                        points.push_back({x,y,z,0});
+                    }
+                    continue;
+                }
+                if (((nx >= 0 && nx < grid.width && !grid.classes[grid.cellIndex(nx,j,k)]) ||
+                    (ny >= 0 && ny < grid.height && !grid.classes[grid.cellIndex(i,ny,k)]) ||
+                    (nz >= 0 && nz < grid.depth && !grid.classes[grid.cellIndex(i,j,nz)])) && visible(i,j,k))
+                    points.push_back({x,y,z,0});
+            }
+        }
+    }
+    return points;
+}
+
 Points colorCloud(const std::vector<core::PointXYZI>& cloud,
                   const std::vector<core::CameraColorObservation>& cameras, float radius) {
     Points output;

@@ -63,7 +63,7 @@ double AsyncPipeline::getFPS() const {
 }
 
 void AsyncPipeline::readerLoop() {
-    auto source_node = std::dynamic_pointer_cast<nodes::ISourceNode>(
+    auto source_node = std::dynamic_pointer_cast<nodes::IPacketSource>(
         pipeline_->getNode("source"));
 
     if (!source_node) {
@@ -77,8 +77,8 @@ void AsyncPipeline::readerLoop() {
     // An empty UDP poll is transient. File readers can report EOF immediately.
     auto last_frame = std::chrono::steady_clock::now();
     while (running_ && !failed_) {
-        auto cloud = std::make_shared<PointCloudPacket>();
-        if (!source_node->readNext(cloud)) {
+        auto packet = source_node->readPacket();
+        if (!packet) {
             if (source_node->atEnd()) break;
             if (std::chrono::steady_clock::now() - last_frame >= std::chrono::seconds(5)) {
                 LOG_INFO_FMT("[AsyncPipeline {}] No input for 5 seconds", id_);
@@ -89,7 +89,7 @@ void AsyncPipeline::readerLoop() {
         }
 
         // 非阻塞推入队列
-        while (running_ && !failed_ && !input_queue_.try_push(cloud)) {
+        while (running_ && !failed_ && !input_queue_.try_push(packet)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         last_frame = std::chrono::steady_clock::now();
@@ -113,14 +113,14 @@ void AsyncPipeline::inferLoop() {
     LOG_INFO_FMT("[AsyncPipeline {}] Infer thread started", id_);
 
     while (running_) {
-        auto cloud = input_queue_.pop();
-        if (!cloud) break;  // 队列关闭
+        auto packet = input_queue_.pop();
+        if (!packet) break;  // 队列关闭
 
         // 执行推理（会自动 broadcast 到下游节点）
         try {
-            infer_node->pushData(*cloud);
+            infer_node->pushData(*packet);
         } catch (const std::exception& e) {
-            LOG_ERROR_FMT("[AsyncPipeline {}] Frame {} failed: {}", id_, (*cloud)->frame_id, e.what());
+            LOG_ERROR_FMT("[AsyncPipeline {}] Frame {} failed: {}", id_, (*packet)->frame_id, e.what());
             failed_ = true;
             break;
         }

@@ -75,6 +75,8 @@ TEST(OccupancyCostmapTest, PreservesNativeGridOriginAndStrides) {
     grid->voxel_size=.4f;
     grid->classes.assign(grid->cellCount(),0);
     grid->classes[grid->cellIndex(6,3,4)]=1;
+    grid->evidence.assign(grid->cellCount(),0);
+    grid->evidence[grid->cellIndex(9,7,4)]=OccupancyPacket::LidarHit;
     grid->classes[grid->cellIndex(1,2,0)]=1; // below the projection band
     auto node=std::make_shared<OccupancyCostmapNode>();
     CostmapConfig config;
@@ -92,6 +94,8 @@ TEST(OccupancyCostmapTest, PreservesNativeGridOriginAndStrides) {
     EXPECT_FLOAT_EQ(result->origin_x,-2.1f);
     EXPECT_FLOAT_EQ(result->origin_z_3d,-2.8f);
     EXPECT_FLOAT_EQ(result->cost3DAt(6,3,4),1.f);
+    EXPECT_FLOAT_EQ(result->cost3DAt(9,7,4),1.f);
+    EXPECT_FLOAT_EQ(cell2D(*result,9,7),1.f);
     EXPECT_FLOAT_EQ(result->cost2DAt(.5f,-.2f),1.f);
     EXPECT_FLOAT_EQ(cell2D(*result,1,2),0.f);
     grid->voxel_size=0;

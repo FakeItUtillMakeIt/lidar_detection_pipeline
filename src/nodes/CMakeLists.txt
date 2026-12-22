@@ -36,6 +36,7 @@ if(WITH_TRACK)
     target_include_directories(lidar_nodes PRIVATE ${ocsort})
     target_compile_definitions(lidar_nodes PRIVATE WITH_TRACK)
     target_sources(lidar_nodes PRIVATE
+        perception/tracking/occupancy_instance_tracker.cpp
         perception/tracking/ocsort_adapter.cpp perception/tracking/tracker_node.cpp
         ${ocsort}/OCSort.cpp ${ocsort}/KalmanBoxTracker.cpp ${ocsort}/KalmanFilter.cpp
         ${ocsort}/Association.cpp ${ocsort}/Utilities.cpp ${ocsort}/lapjv.cpp)

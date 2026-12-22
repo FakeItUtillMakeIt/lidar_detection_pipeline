@@ -7,13 +7,23 @@
 namespace lidar_core {
 namespace nodes {
 
-// 数据源节点接口
-class ISourceNode : public core::Node {
+// A null packet indicates a transient empty poll or EOF, distinguished by atEnd().
+class IPacketSource : public core::Node {
 public:
     using core::Node::Node;
-
-    virtual bool readNext(std::shared_ptr<core::PointCloudPacket> packet) = 0;
+    virtual std::shared_ptr<core::BasePacket> readPacket() = 0;
     virtual bool atEnd() const { return false; }
+};
+
+// Adapter for the existing point cloud sources.
+class ISourceNode : public IPacketSource {
+public:
+    using IPacketSource::IPacketSource;
+    std::shared_ptr<core::BasePacket> readPacket() override {
+        auto packet = std::make_shared<core::PointCloudPacket>();
+        return readNext(packet) ? packet : nullptr;
+    }
+    virtual bool readNext(std::shared_ptr<core::PointCloudPacket> packet) = 0;
 
     // 设置输入路径
     virtual void setInputPath(const std::string& path) = 0;

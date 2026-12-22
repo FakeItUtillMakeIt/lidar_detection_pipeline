@@ -70,6 +70,17 @@ public:
 // SSC-RS 语义占用栅格数据包 (x, y, z C-order)
 class OccupancyPacket : public BasePacket {
 public:
+    enum class Producer { Unspecified, FlashOcc, FlashOccLidarTime, SscRs, Fusion };
+    Producer producer = Producer::Unspecified;
+    std::vector<uint8_t> confidence;  // Optional top-class softmax, scaled to 0..255.
+    // Obstacle evidence independent of semantic class (0 may have a measured hit).
+    enum Evidence : uint8_t { LidarHit = 1, SscCompletion = 2 };
+    std::vector<uint8_t> evidence;
+
+    bool obstacleEvidence(size_t index) const {
+        return index < evidence.size() && (evidence[index] & (LidarHit | SscCompletion));
+    }
+
     static constexpr int kWidth = 256;       // x 方向体素数量
     static constexpr int kHeight = 256;      // y 方向体素数量
     static constexpr int kDepth = 32;        // z 方向体素数量

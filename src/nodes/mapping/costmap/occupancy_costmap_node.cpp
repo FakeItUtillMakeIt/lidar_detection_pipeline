@@ -105,7 +105,8 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     }
 
     const size_t expected_size = occupancy->cellCount();
-    if (!occupancy->gridValid() || occupancy->classes.size() != expected_size) {
+    if (!occupancy->gridValid() || occupancy->classes.size() != expected_size ||
+        (!occupancy->evidence.empty() && occupancy->evidence.size() != expected_size)) {
         LOG_ERROR_FMT("[OccupancyCostmapNode] Invalid occupancy dimensions or payload");
         return;
     }
@@ -156,13 +157,14 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
             for (int iz = 0; iz < depth_3d; ++iz) {
                 const size_t idx = occupancy->cellIndex(ix, iy, iz);
                 const uint8_t cls = occupancy->classes[idx];
-                const float class_cost =
+                const bool has_evidence = occupancy->obstacleEvidence(idx);
+                const float class_cost = has_evidence ? config_.lethal_cost :
                     (static_cast<size_t>(cls) < config_.class_costs.size())
                         ? config_.class_costs[cls]
                         : 0.0f;
                 out->cost_3d[idx] = class_cost;
 
-                if (cls == 0 || class_cost <= 0.0f) {
+                if ((!has_evidence && cls == 0) || class_cost <= 0.0f) {
                     continue;
                 }
                 const float zc = occupancy->origin_z +
@@ -202,33 +204,30 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
 
     const int radius_cells =
         static_cast<int>(std::ceil(out->influence_dist / out->resolution));
-    for (const auto& lethal : lethal_cells) {
-        const int lx = lethal.first;
-        const int ly = lethal.second;
-        for (int dx = -radius_cells; dx <= radius_cells; ++dx) {
-            for (int dy = -radius_cells; dy <= radius_cells; ++dy) {
-                const int nx = lx + dx;
-                const int ny = ly + dy;
-                if (nx < 0 || nx >= out->width || ny < 0 || ny >= out->height) {
-                    continue;
-                }
-                const float dist =
-                    std::sqrt(static_cast<float>(dx * dx + dy * dy)) *
-                    out->resolution;
-                const size_t nidx = static_cast<size_t>(nx) *
-                                        static_cast<size_t>(out->height) +
-                                    static_cast<size_t>(ny);
-                if (dist <= out->inflation_radius + 1e-6f) {
-                    out->cost_2d[nidx] = std::max(out->cost_2d[nidx], out->lethal_cost);
-                } else if (out->influence_dist > out->inflation_radius &&
-                           dist <= out->influence_dist) {
-                    const float soft =
-                        (out->lethal_threshold * 0.99f) *
-                        (out->influence_dist - dist) /
-                        (out->influence_dist - out->inflation_radius);
-                    out->cost_2d[nidx] = std::max(out->cost_2d[nidx], soft);
-                }
+    // Every seed uses the same radial falloff. Compute distances once per frame.
+    struct Offset { int dx, dy; float cost; };
+    std::vector<Offset> offsets;
+    const int rx = std::min(radius_cells, out->width - 1);
+    const int ry = std::min(radius_cells, out->height - 1);
+    for (int dx = -rx; dx <= rx; ++dx) {
+        for (int dy = -ry; dy <= ry; ++dy) {
+            const float dist = std::sqrt(float(dx)*dx + float(dy)*dy) * out->resolution;
+            if (dist <= out->inflation_radius + 1e-6f) {
+                offsets.push_back({dx, dy, out->lethal_cost});
+            } else if (out->influence_dist > out->inflation_radius && dist <= out->influence_dist) {
+                const float soft = (out->lethal_threshold * .99f) *
+                    (out->influence_dist - dist) / (out->influence_dist - out->inflation_radius);
+                offsets.push_back({dx, dy, soft});
             }
+        }
+    }
+    for (const auto& [lx, ly] : lethal_cells) {
+        for (const auto& offset : offsets) {
+            const int nx = lx + offset.dx;
+            const int ny = ly + offset.dy;
+            if (nx < 0 || nx >= out->width || ny < 0 || ny >= out->height) continue;
+            auto& cost = out->cost_2d[static_cast<size_t>(nx) * out->height + ny];
+            cost = std::max(cost, offset.cost);
         }
     }
 

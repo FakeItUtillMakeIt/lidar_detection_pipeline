@@ -1,8 +1,7 @@
 ﻿#include <utility>
 #include "KalmanBoxTracker.hpp"
 namespace ocsort {
-    int KalmanBoxTracker::count = 0;
-    KalmanBoxTracker::KalmanBoxTracker(Eigen::VectorXf bbox_, int cls_, int delta_t_) {
+    KalmanBoxTracker::KalmanBoxTracker(Eigen::VectorXf bbox_, int cls_, int delta_t_, int id_) {
         bbox = std::move(bbox_);
         delta_t = delta_t_;
         kf = std::make_unique<KalmanFilterNew>(7, 4);
@@ -23,8 +22,7 @@ namespace ocsort {
         kf->Q.block(4, 4, 3, 3) *= 0.01;
         kf->x.head<4>() = convert_bbox_to_z(bbox);
         time_since_update = 0;
-        id = KalmanBoxTracker::count;
-        KalmanBoxTracker::count += 1;
+        id = id_;
         history.clear();
         hits = 0;      
         hit_streak = 0; 

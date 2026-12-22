@@ -82,11 +82,18 @@ public:
                    p.value("object_frames",3),p.value("max_points",800000)},
           map_(options_), tracked_(p.value("use_tracks",false)),
           supplement_(p.value("depth_dir","")) {
+        const auto source=p.value("geometry_source","lidar");
+        if (source!="occupancy" && source!="lidar")
+            throw std::invalid_argument("geometry_source must be lidar or occupancy");
+        from_occupancy_=source=="occupancy";
         const double hz=p.value("map_hz",0.);
         if (hz!=0 && !(hz>=1 && hz<=120)) throw std::invalid_argument("invalid map_hz");
         if (hz) period_=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1/hz));
         surface_dir_=p.value("surface_dir","");
         engine_path_=p.value("depth_engine","");
+        worker_depth_=p.value("depth_in_map_worker",false);
+        if (worker_depth_ && engine_path_.empty())
+            throw std::invalid_argument("depth_in_map_worker requires depth_engine");
         if (!engine_path_.empty() && (!supplement_.empty() || !surface_dir_.empty()))
             throw std::invalid_argument("depth_engine conflicts with cached depth_dir/surface_dir");
         textured_=p.value("textured_surfaces",false);
@@ -169,9 +176,18 @@ public:
         if (!data || !running_) return;
         const auto id=data->frame_id;
         if (last_ && id<=*last_) return;
-        if (auto cloud=std::dynamic_pointer_cast<core::PointCloudPacket>(data))
+        if (auto grid=std::dynamic_pointer_cast<core::OccupancyPacket>(data)) {
+            if (!from_occupancy_) throw std::invalid_argument("unexpected occupancy geometry");
+            auto anchors=std::make_shared<core::PointCloudPacket>();
+            anchors->frame_id=id;
+            anchors->timestamp_ns=grid->timestamp_ns;
+            anchors->points=occupancyAnchors(*grid,sensor_height_);
+            LOG_INFO_FMT("[GaussianMap] frame={} occupancy_anchors={}",id,anchors->points.size());
+            pending_[id].cloud=std::move(anchors);
+        } else if (auto cloud=std::dynamic_pointer_cast<core::PointCloudPacket>(data)) {
+            if (from_occupancy_) throw std::invalid_argument("unexpected LiDAR geometry");
             pending_[id].cloud=cloud;
-        else if (auto pose=std::dynamic_pointer_cast<core::EgoPosePacket>(data))
+        } else if (auto pose=std::dynamic_pointer_cast<core::EgoPosePacket>(data))
             pending_[id].pose=pose;
         else if (auto tracks=std::dynamic_pointer_cast<core::DetectionPacket>(data))
             pending_[id].tracks=tracks;
@@ -204,7 +220,7 @@ public:
         }
         const auto started=Clock::now();
         std::vector<core::CameraColorObservation> cameras;
-        if (!cameras_->loadFrame(id,cameras,buffers_[slot_])) {
+        if (!worker_depth_ && !cameras_->loadFrame(id,cameras,buffers_[slot_])) {
             LOG_WARN_FMT("[GaussianMap] No cameras for frame {}",id);
             return;
         }
@@ -215,7 +231,9 @@ public:
             return;
         }
 #ifdef WITH_DEPTH_TRT
-        auto result=estimate(cameras,*frame.cloud);
+        // For expensive perception branches, overlap this frame's decode and
+        // depth pass with the next frame's occupancy inference.
+        auto result=worker_depth_ ? DepthFrame{} : estimate(cameras,*frame.cloud);
         // At most one map in flight. Two RGB buffer sets allow frame N+1 to
         // decode and infer while frame N still uses the previous images.
         finishMap();
@@ -223,6 +241,11 @@ public:
         mapping_=std::async(std::launch::async,
             [this,frame,sample,started,cameras=std::move(cameras),result=std::move(result)]() mutable {
                 try {
+                    if (worker_depth_) {
+                        if (!cameras_->loadFrame(frame.cloud->frame_id,cameras,buffers_[0]))
+                            throw std::runtime_error("missing camera images");
+                        result=estimate(cameras,*frame.cloud);
+                    }
                     auto out=build(frame,cameras,std::move(result),sample,started);
                     if (out) broadcast(out);
                 } catch (const std::exception& e) {
@@ -244,7 +267,7 @@ private:
         DepthTrt::Images images;
         if (cameras.size()!=images.size() || !std::all_of(cameras.begin(),cameras.end(),
             [=](const auto& c){return c.rgb && c.width==w && c.height==h;})) {
-            LOG_WARN_FMT("[DepthTRT] Incomplete batch frame={}, using LiDAR",cloud.frame_id);
+            LOG_WARN_FMT("[DepthTRT] Incomplete batch frame={}, using projected geometry",cloud.frame_id);
             return {};
         }
         for (size_t i=0;i<images.size();++i) images[i]=cameras[i].rgb;
@@ -253,14 +276,14 @@ private:
             auto* raw=depth_->predict(images,w,h);
             const auto predicted=Clock::now();
             const cv::Mat1f predictions(6*depth_->height(),depth_->width(),raw);
-            auto result=alignDepth(cameras,cloud.points,predictions,options_.radius,sensor_height_);
-            LOG_INFO_FMT("[DepthTRT] frame={} fitted={} inference_ms={:.2f} depth_ms={:.2f}",
+            auto result=alignDepth(cameras,cloud.points,predictions,options_.radius,sensor_height_,from_occupancy_);
+            LOG_INFO_FMT("[DepthTRT] frame={} fitted={} inference_ms={:.2f} depth_ms={:.2f} scale_only={}",
                          cloud.frame_id,result.fitted,
                          std::chrono::duration<double,std::milli>(predicted-start).count(),
-                         std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+                         std::chrono::duration<double,std::milli>(Clock::now()-start).count(),result.scale_only);
             return result;
         } catch (const std::exception& e) {
-            LOG_ERROR_FMT("[DepthTRT] Frame {} using LiDAR: {}",cloud.frame_id,e.what());
+            LOG_ERROR_FMT("[DepthTRT] Frame {} using projected geometry: {}",cloud.frame_id,e.what());
             return {};
         }
     }
@@ -339,7 +362,7 @@ private:
     MapOptions options_;
     GaussianMap map_;
     RoadMemory road_;
-    bool tracked_, textured_, length_x_;
+    bool tracked_, textured_, length_x_, from_occupancy_, worker_depth_;
     float sensor_height_;
     std::string surface_dir_;
     std::string supplement_, ply_path_;

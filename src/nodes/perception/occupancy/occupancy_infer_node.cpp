@@ -117,6 +117,7 @@ void OccupancyInferNode::pushData(std::shared_ptr<core::BasePacket> packet) {
 
     LOG_INFO_FMT("[OccupancyInferNode] Inferred frame_id={}, points={}, voxels={}",
                  cloud_packet->frame_id, num_points, out_packet->classes.size());
+    out_packet->producer = core::OccupancyPacket::Producer::SscRs;
     broadcast(out_packet);
 }
 

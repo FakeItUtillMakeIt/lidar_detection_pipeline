@@ -1,4 +1,5 @@
 #include "manifest.h"
+#include "nodes/source/manifest_time.h"
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "lidar_core/interfaces/i_infer_node.h"
 #include "nodes/registry/register_node.h"
@@ -47,7 +48,7 @@ Decoded decode(const Frame& frame) {
 }
 } // namespace
 
-Manifest loadManifest(const std::filesystem::path& path) {
+Manifest loadManifest(const std::filesystem::path& path, int max_camera_skew_ms) {
     std::ifstream input(path);
     if (!input) throw std::runtime_error("cannot open " + path.string());
     auto root = nlohmann::json::parse(input);
@@ -59,7 +60,17 @@ Manifest loadManifest(const std::filesystem::path& path) {
         const auto id = item.at("frame_id").get<uint64_t>();
         if (result.count(id)) throw std::runtime_error("duplicate frame " + std::to_string(id));
         auto& frame = result[id];
-        readVector(item, "lidar_translation", frame.lidar_translation);
+        readVector(item, item.contains("reference_translation") ? "reference_translation" :
+                   "lidar_translation", frame.reference_translation);
+        if (max_camera_skew_ms) {
+            readVector(item, "lidar_translation", frame.reference_translation);
+            frame.timestamp_ns = manifestTimeNs(item.at("lidar_timestamp"));
+        } else if (item.contains("timestamp")) {
+            const auto& us = item.at("timestamp");
+            if (!us.is_number_unsigned() || us.get<uint64_t>() > UINT64_MAX / 1000)
+                throw std::runtime_error("invalid camera timestamp");
+            frame.timestamp_ns = us.get<uint64_t>() * 1000;
+        }
         const auto& views = item.at("cameras");
         if (!views.is_array() || views.size() != kViews)
             throw std::runtime_error("expected six cameras on frame " + std::to_string(id));
@@ -73,7 +84,16 @@ Manifest loadManifest(const std::filesystem::path& path) {
                 throw std::runtime_error("missing camera image " + image.string());
             frame.paths[i] = image.string();
             auto& ray = frame.rays[i];
-            readVector(view, "pixel_depth_to_key_ego", ray);
+            if (max_camera_skew_ms) {
+                const auto t = manifestTimeNs(view.at("timestamp"));
+                const auto skew = std::max(t, frame.timestamp_ns) - std::min(t, frame.timestamp_ns);
+                if (skew > uint64_t(max_camera_skew_ms) * 1000000)
+                    throw std::runtime_error("camera/LiDAR skew exceeds limit for " + name +
+                                             " frame " + std::to_string(id));
+                readVector(view, "pixel_depth_to_lidar_ego", ray);
+            } else {
+                readVector(view, "pixel_depth_to_key_ego", ray);
+            }
             const cv::Matx34f transform(ray.data());
             const double det = cv::determinant(transform.get_minor<3, 3>(0, 0));
             if (!(det > 0) || !std::isfinite(det))
@@ -89,7 +109,13 @@ public:
     FlashOccTrtNode() : IInferNode("FlashOccTrtNode") {}
     void setParams(const nlohmann::json& params) override {
         camera_ = params.at("camera_engine").get<std::string>();
-        manifest_ = params.at("camera_manifest").get<std::string>();
+        manifest_ = params.value("camera_manifest", "");
+        const auto input = params.value("input_type", "cloud");
+        if ((input != "cloud" && input != "camera") || (input == "camera") != manifest_.empty())
+            throw std::invalid_argument("camera input receives calibration from the source, cloud input needs camera_manifest");
+        skew_ms_ = params.value("max_camera_skew_ms", 0);
+        if (skew_ms_ < 0 || (skew_ms_ && manifest_.empty()))
+            throw std::invalid_argument("LiDAR time alignment requires cloud input and positive skew limit");
         dump_ = params.value("dump_dir", "");
     }
     void setModelParams(const std::string& model, float, float) override { model_ = model; }
@@ -98,10 +124,11 @@ public:
     bool loadModel(const std::string& model) override {
         engine_.reset();
         try {
-            frames_ = flashocc::loadManifest(manifest_);
+            if (!manifest_.empty()) frames_ = flashocc::loadManifest(manifest_, skew_ms_);
             engine_ = std::make_unique<flashocc::Engine>(camera_, model);
             if (!dump_.empty()) std::filesystem::create_directories(dump_);
-            LOG_INFO_FMT("[FlashOCC] TensorRT R50 frames={} grid=200x200x16 voxel=0.4", frames_.size());
+            LOG_INFO_FMT("[FlashOCC] TensorRT R50 input={} grid=200x200x16 voxel=0.4",
+                         manifest_.empty() ? "camera" : "cloud");
             return true;
         } catch (const std::exception& e) {
             LOG_ERROR_FMT("[FlashOCC] Initialization failed: {}", e.what());
@@ -117,29 +144,33 @@ public:
     void pushData(std::shared_ptr<core::BasePacket> packet) override {
         using namespace flashocc;
         using Clock = std::chrono::steady_clock;
-        if (!running_ || !std::dynamic_pointer_cast<core::PointCloudPacket>(packet))
-            throw std::runtime_error("FlashOCC expected a point cloud trigger on a running node");
+        if (!running_ || !packet) throw std::runtime_error("FlashOCC expected a frame");
         const auto start = Clock::now();
         const auto id = packet->frame_id;
         auto out = std::make_shared<core::OccupancyPacket>();
         try {
-            const auto it = frames_.find(id);
-            if (it == frames_.end()) throw std::runtime_error("missing camera frame");
-            const auto& frame = it->second;
+            auto camera = std::dynamic_pointer_cast<CameraFramePacket>(packet);
+            if (manifest_.empty() ? !camera : !std::dynamic_pointer_cast<core::PointCloudPacket>(packet))
+                throw std::runtime_error("unexpected FlashOCC input type");
+            const auto& frame = camera ? camera->frame : frames_.at(id);
+            if (skew_ms_ && frame.timestamp_ns != packet->timestamp_ns)
+                throw std::runtime_error("LiDAR timestamp mismatch");
             const auto decoded = decode(frame);
             Images images;
             for (int i = 0; i < kViews; ++i) images[i] = decoded[i].data;
             const auto ready = Clock::now();
-            engine_->infer(images, frame.rays, out->classes);
+            engine_->infer(images, frame.rays, out->classes, skew_ms_ ? &out->confidence : nullptr);
+            using Producer = core::OccupancyPacket::Producer;
+            out->producer = skew_ms_ ? Producer::FlashOccLidarTime : Producer::FlashOcc;
             const auto done = Clock::now();
             out->frame_id = id;
             out->timestamp_ns = packet->timestamp_ns;
             out->width = out->height = kSide;
             out->depth = kLevels;
             out->voxel_size = kResolution;
-            out->origin_x = -40.f - frame.lidar_translation[0];
-            out->origin_y = -40.f - frame.lidar_translation[1];
-            out->origin_z = -1.f - frame.lidar_translation[2];
+            out->origin_x = -40.f - frame.reference_translation[0];
+            out->origin_y = -40.f - frame.reference_translation[1];
+            out->origin_z = -1.f - frame.reference_translation[2];
             if (!dump_.empty()) {
                 char name[32];
                 std::snprintf(name, sizeof(name), "%06llu.bin", static_cast<unsigned long long>(id));
@@ -160,6 +191,7 @@ public:
 
 private:
     std::string camera_, model_, manifest_, dump_;
+    int skew_ms_ = 0;
     flashocc::Manifest frames_;
     std::unique_ptr<flashocc::Engine> engine_;
 };
