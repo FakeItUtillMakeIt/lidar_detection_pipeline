@@ -331,4 +331,25 @@ TEST(Dynamic, OfflineLongitudinalPidLoopStopsBeforeWall) {
     EXPECT_EQ(pid.getLatestCommand().brake, 1);
 }
 #endif
+
+TEST(Dynamic, RoadPriorOnlyRanksFeasibleTrajectoriesAfterRelocalization) {
+    Fixture<PlanningPacket> planner("spacetime_planner");
+    PredictionPacket p;
+    p.ego_speed = 5;
+    p.pose.valid = true;
+    p.pose.road_reference = {{1.f, 0.f}, {18.f, 1.f}, {28.f, 1.f}};
+    auto m = emptyMap();
+    auto unverified = planner.send(m, p);
+    ASSERT_TRUE(unverified->is_feasible);
+    EXPECT_NEAR(unverified->trajectory.back().y, 0.f, .01f);
+    p.pose.relocalized = true;
+    auto guided = planner.send(m, p, 2);
+    ASSERT_TRUE(guided->is_feasible);
+    EXPECT_GT(guided->trajectory.back().y, .5f);
+    p.pose.degraded = true;
+    EXPECT_NEAR(planner.send(m, p, 3)->trajectory.back().y, 0.f, .01f);
+    p.pose.degraded = false;
+    std::fill(m.cost_2d.begin(), m.cost_2d.end(), m.lethal_threshold);
+    EXPECT_FALSE(planner.send(m, p, 4)->is_feasible);
+}
 } // namespace

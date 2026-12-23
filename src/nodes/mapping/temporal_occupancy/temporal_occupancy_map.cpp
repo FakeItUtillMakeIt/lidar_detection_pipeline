@@ -87,6 +87,9 @@ void shiftArrayZ(std::vector<T>& a, int w, int h, int d, int dz) {
 
 TemporalOccupancyMap::TemporalOccupancyMap(const core::TemporalMapConfig& config)
     : config_(config) {
+    if (config_.lidar_geometry && (config_.global_map_path.empty() || !config_.fused_static ||
+                                    config_.enable_color || config_.resolution != .4f))
+        throw std::invalid_argument("LiDAR geometry requires 0.4 m global static mapping");
     if (!std::isfinite(config_.resolution) || config_.resolution <= 0.0f) {
         config_.resolution = 0.2f;
     }
@@ -340,11 +343,12 @@ void TemporalOccupancyMap::applyDecaySweep(
 
 std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::update(
     const core::OccupancyPacket& occupancy, const core::EgoPosePacket& pose,
-    core::TemporalMapStats* stats, const core::CameraColorObservation* camera) {
+    core::TemporalMapStats* stats, const core::CameraColorObservation* camera,
+    const core::PointCloudPacket* cloud) {
     if (camera) {
-        return updateImpl(occupancy, pose, stats, {*camera});
+        return updateImpl(occupancy, pose, stats, {*camera}, cloud);
     }
-    return updateImpl(occupancy, pose, stats, {});
+    return updateImpl(occupancy, pose, stats, {}, cloud);
 }
 
 std::shared_ptr<const core::TemporalOccupancySnapshot>
@@ -358,7 +362,11 @@ TemporalOccupancyMap::updateWithCameras(
 std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::updateImpl(
     const core::OccupancyPacket& occupancy, const core::EgoPosePacket& pose,
     core::TemporalMapStats* stats,
-    const std::vector<core::CameraColorObservation>& cameras) {
+    const std::vector<core::CameraColorObservation>& cameras,
+    const core::PointCloudPacket* cloud) {
+    if (config_.lidar_geometry && (!cloud || cloud->frame_id != occupancy.frame_id ||
+        cloud->timestamp_ns != occupancy.timestamp_ns))
+        throw std::invalid_argument("LiDAR geometry requires the matching source scan");
     const auto start_time = std::chrono::steady_clock::now();
     core::TemporalMapStats local_stats;
     core::TemporalMapStats& out_stats = stats ? *stats : local_stats;
@@ -388,17 +396,31 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
         LOG_WARN_FMT("[TemporalOccupancyMap] Missing or misaligned fusion evidence");
         return nullptr;
     }
+    // Relative odometry starts at a new origin on every reset. It must
+    // never restore tiles from another run without explicit relocalization.
+    const auto session = config_.global_map_path.find("{session}");
+    const bool relative = session != std::string::npos;
+    const auto required = relative ? core::PoseSource::LidarOdometry : core::PoseSource::External;
     if (!config_.global_map_path.empty() &&
         (!config_.fused_static || config_.enable_color || config_.map_frame.empty() ||
-         pose.source != core::PoseSource::External || pose.degraded))
-        throw std::invalid_argument("Global map requires fused static labels and a fixed external pose frame");
+         pose.source != required || pose.degraded))
+        throw std::invalid_argument("Global map requires static labels and matching non-degraded poses");
     if (pose.reset_map) {
         reset();
     }
     const bool first = !initialized_;
     if (first) {
-        if (!config_.global_map_path.empty())
-            store_ = GlobalMapStore::open(config_.global_map_path, config_.map_frame, config_.resolution);
+        if (!config_.global_map_path.empty()) {
+            auto path = config_.global_map_path;
+            auto frame = config_.map_frame;
+            if (relative) {
+                const auto id = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+                path.replace(session, 9, id);
+                frame += "/" + id;
+                LOG_INFO_FMT("[GlobalMap] session_path={}", path);
+            }
+            store_ = GlobalMapStore::open(path, frame, config_.resolution, relative);
+        }
         packet_width_ = occupancy.width;
         packet_height_ = occupancy.height;
         packet_depth_ = occupancy.depth;
@@ -784,6 +806,8 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
         applyDecaySweep(time_ns, *snapshot, out_stats);
     }
 
+    if (store_ && config_.lidar_geometry)
+        store_->integrateGeometry(*snapshot, pose, cloud->points);
     if (store_) store_->record(snapshot, pose);
     const auto end_time = std::chrono::steady_clock::now();
     out_stats.update_ms =

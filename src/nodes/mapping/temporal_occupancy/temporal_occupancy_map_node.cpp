@@ -136,42 +136,32 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
             return;
         }
 
-        if (auto occ = std::dynamic_pointer_cast<core::OccupancyPacket>(packet)) {
-            const uint64_t fid = occ->frame_id;
-            if (has_last_processed_ && fid <= last_processed_frame_) {
-                return;
-            }
-            if (pending_.find(fid) == pending_.end() &&
-                static_cast<int>(pending_.size()) >= config_.max_pending_frames) {
-                const uint64_t dropped = pending_.begin()->first;
-                pending_.erase(pending_.begin());
-                LOG_WARN_FMT("[TemporalOccupancyMapNode] Pending overflow; dropped frame {}",
-                             dropped);
-            }
-            pending_[fid].occupancy = occ;
-        } else if (auto pose = std::dynamic_pointer_cast<core::EgoPosePacket>(packet)) {
-            const uint64_t fid = pose->frame_id;
-            if (has_last_processed_ && fid <= last_processed_frame_) {
-                return;
-            }
-            if (pending_.find(fid) == pending_.end() &&
-                static_cast<int>(pending_.size()) >= config_.max_pending_frames) {
-                const uint64_t dropped = pending_.begin()->first;
-                pending_.erase(pending_.begin());
-                LOG_WARN_FMT("[TemporalOccupancyMapNode] Pending overflow; dropped frame {}",
-                             dropped);
-            }
-            auto& entry = pending_[fid];
-            entry.pose = *pose;
-            entry.has_pose = true;
-        } else {
+        const auto occ = std::dynamic_pointer_cast<core::OccupancyPacket>(packet);
+        const auto pose = std::dynamic_pointer_cast<core::EgoPosePacket>(packet);
+        const auto cloud = std::dynamic_pointer_cast<core::PointCloudPacket>(packet);
+        if (!occ && !pose && !(cloud && config_.lidar_geometry)) {
             LOG_ERROR_FMT("[TemporalOccupancyMapNode] Invalid packet type");
             return;
+        }
+        const auto id = packet->frame_id;
+        if (has_last_processed_ && id <= last_processed_frame_) return;
+        if (!pending_.count(id) && int(pending_.size()) >= config_.max_pending_frames) {
+            LOG_WARN_FMT("[TemporalOccupancyMapNode] Pending overflow; dropped frame {}",
+                         pending_.begin()->first);
+            pending_.erase(pending_.begin());
+        }
+        auto& entry = pending_[id];
+        if (occ) entry.occupancy = occ;
+        if (cloud) entry.cloud = cloud;
+        if (pose) {
+            entry.pose = *pose;
+            entry.has_pose = true;
         }
 
         auto it = pending_.begin();
         while (it != pending_.end()) {
-            if (!it->second.occupancy || !it->second.has_pose) {
+            if (!it->second.occupancy || !it->second.has_pose ||
+                (config_.lidar_geometry && !it->second.cloud)) {
                 ++it;
                 continue;
             }
@@ -225,7 +215,7 @@ std::shared_ptr<core::TemporalOccupancyPacket> TemporalOccupancyMapNode::integra
     }
     auto snapshot = multi_ptr
                         ? map_->updateWithCameras(*occupancy, pose, &stats, *multi_ptr)
-                        : map_->update(*occupancy, pose, &stats, camera_ptr);
+                        : map_->update(*occupancy, pose, &stats, camera_ptr, frame.cloud.get());
     if (!snapshot) {
         LOG_WARN_FMT("[TemporalOccupancyMapNode] Skipping frame {} (invalid input)",
                      fid);
@@ -262,6 +252,7 @@ void configureNode(TemporalOccupancyMapNode& node, const nlohmann::json& params)
     map_cfg.async_updates = params.value("async_updates", false);
     map_cfg.global_map_path = params.value("global_map_path", "");
     map_cfg.map_frame = params.value("map_frame", "");
+    map_cfg.lidar_geometry = params.value("lidar_geometry", false);
     map_cfg.fused_static = params.value("fused_static", false);
     map_cfg.resolution = params.value("resolution", map_cfg.resolution);
     map_cfg.map_width = params.value("map_width", map_cfg.map_width);

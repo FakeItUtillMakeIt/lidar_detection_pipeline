@@ -1,0 +1,191 @@
+#pragma once
+
+#include <algorithm>
+#include <bitset>
+#include <cstring>
+#include <map>
+#include <unordered_map>
+
+#include "3rd_party/log_mgr/log_mgr.h"
+#include "lidar_core/messages/temporal_map_types.hpp"
+#include "sqlite_tiles.h"
+
+namespace lidar_core::nodes::storage {
+// Geometry shares tile boundaries, never semantic labels or confidence.
+// Each 10 cm cell retains the first actual world-space return, not its centre.
+using TileKey = std::array<int, 3>;
+struct Sample {
+    core::PointXYZI point;
+    uint32_t frames;
+};
+static_assert(sizeof(Sample) == 20);
+
+inline TileKey fineCell(const core::PointXYZI& p) {
+    auto index = [](float v) {
+        if (!(std::abs(v) < 1.e8f)) throw std::runtime_error("Invalid geometry coordinate");
+        return int(std::floor(double(v) * 10));
+    };
+    return {index(p.x), index(p.y), index(p.z)};
+}
+
+inline TileKey tileKey(const TileKey& c) {
+    return {tileOf(c[0], 128), tileOf(c[1], 128), tileOf(c[2], 64)};
+}
+
+struct GeometryTile {
+    struct Index {
+        size_t offset;
+        uint64_t scan;
+    };
+    std::vector<Sample> samples;
+    std::unordered_map<unsigned, Index> index;
+    bool dirty = false;
+    // Rebuild the display mask once per coarse cell, not once per return.
+    std::bitset<side * side * levels> marked;
+    std::vector<TileKey> coarse;
+    bool addCoarse(const TileKey& c) {
+        TileKey v{tileOf(c[0], 4), tileOf(c[1], 4), tileOf(c[2], 4)};
+        const unsigned offset =
+            ((unsigned(v[0]) & 31) << 9) | ((unsigned(v[1]) & 31) << 4) | (unsigned(v[2]) & 15);
+        if (marked.test(offset)) return false;
+        marked.set(offset);
+        coarse.push_back(v);
+        return true;
+    }
+
+    static unsigned key(const TileKey& c) {
+        return ((unsigned(c[0]) & 127) << 13) | ((unsigned(c[1]) & 127) << 6) |
+               (unsigned(c[2]) & 63);
+    }
+    void load(sqlite3_stmt* stmt, const TileKey& id) {
+        const int bytes = sqlite3_column_bytes(stmt, 0);
+        if (bytes <= 0 || bytes % sizeof(Sample) || bytes > int((1 << 20) * sizeof(Sample)))
+            throw std::runtime_error("Invalid LiDAR tile size");
+        samples.resize(bytes / sizeof(Sample));
+        std::memcpy(samples.data(), sqlite3_column_blob(stmt, 0), bytes);
+        index.reserve(samples.size());
+        for (size_t i = 0; i < samples.size(); ++i) {
+            auto c = fineCell(samples[i].point);
+            addCoarse(c);
+            if (tileKey(c) != id || !samples[i].frames ||
+                !std::isfinite(samples[i].point.intensity) ||
+                !index.emplace(key(c), Index{i, 0}).second)
+                throw std::runtime_error("Invalid LiDAR tile");
+        }
+    }
+    bool observe(const TileKey& c, const core::PointXYZI& point, uint64_t scan) {
+        auto [it, inserted] = index.emplace(key(c), Index{samples.size(), scan});
+        if (inserted) {
+            samples.push_back({point, 1});
+        } else {
+            if (it->second.scan == scan) return false;
+            it->second.scan = scan;
+            auto& n = samples[it->second.offset].frames;
+            if (n < UINT32_MAX) ++n;
+        }
+        dirty = true;
+        return inserted && addCoarse(c);
+    }
+};
+
+class GeometryLayer {
+    std::map<TileKey, GeometryTile> cache_;
+    std::vector<uint8_t> support_;
+    uint64_t scan_ = 0;
+    Box window_{};
+
+    void mark(const TileKey& c, const Snapshot& s) {
+        const int x = c[0] - window_.x;
+        const int y = c[1] - window_.y;
+        const int z = c[2] - window_.z;
+        if (z < -1 || z > s.depth) return;
+        for (int i = std::max(0, x - 1); i <= std::min(s.width - 1, x + 1); ++i)
+            for (int j = std::max(0, y - 1); j <= std::min(s.height - 1, y + 1); ++j)
+                for (int k = std::max(0, z - 1); k <= std::min(s.depth - 1, z + 1); ++k)
+                    support_[s.index(i, j, k)] = 1;
+    }
+
+    void recenter(sqlite3* db, const Snapshot& s, Box b) {
+        // The previous window was committed by enter(). Fetch the one-cell
+        // halo too, so returns across a tile seam also support this window.
+        window_ = b;
+        support_.assign(s.classes.size(), 0);
+        Statement read(db,
+                       "SELECT x,y,z FROM geometry_tiles WHERE x BETWEEN ? AND ? "
+                       "AND y BETWEEN ? AND ? AND z BETWEEN ? AND ?");
+        read.bind(1, tileOf(b.x - 1, side));
+        read.bind(2, tileOf(b.ex, side));
+        read.bind(3, tileOf(b.y - 1, side));
+        read.bind(4, tileOf(b.ey, side));
+        read.bind(5, tileOf(b.z - 1, levels));
+        read.bind(6, tileOf(b.ez, levels));
+        Statement fetch(db, "SELECT samples FROM geometry_tiles WHERE x=? AND y=? AND z=?");
+        while (read.row()) {
+            TileKey id{sqlite3_column_int(read.get(), 0), sqlite3_column_int(read.get(), 1),
+                       sqlite3_column_int(read.get(), 2)};
+            auto [it, added] = cache_.try_emplace(id);
+            if (added) {
+                for (int i = 0; i < 3; ++i) fetch.bind(i + 1, id[i]);
+                if (!fetch.row()) throw std::runtime_error("Missing geometry tile");
+                it->second.load(fetch.get(), id);
+                fetch.reset();
+            }
+            for (const auto& cell : it->second.coarse) mark(cell, s);
+        }
+    }
+
+public:
+    void integrate(sqlite3* db, Snapshot& s, const core::EgoPosePacket& pose,
+                   const std::vector<core::PointXYZI>& points) {
+        const Box b = bounds(s);
+        if (!scan_ || b.x != window_.x || b.y != window_.y || b.z != window_.z) recenter(db, s, b);
+        ++scan_;
+        Statement read(db, "SELECT samples FROM geometry_tiles WHERE x=? AND y=? AND z=?");
+        size_t accepted = 0;
+        for (const auto& p : points) {
+            const float r2 = p.x * p.x + p.y * p.y;
+            if (!(r2 > 6.25f && r2 + p.z * p.z <= 55.f * 55.f) || !std::isfinite(p.intensity))
+                continue;
+            auto q = p;
+            core::transformPoint(pose.transform, p.x, p.y, p.z, q.x, q.y, q.z);
+            auto c = fineCell(q);
+            auto id = tileKey(c);
+            auto [it, added] = cache_.try_emplace(id);
+            if (added) {
+                for (int i = 0; i < 3; ++i) read.bind(i + 1, id[i]);
+                if (read.row()) it->second.load(read.get(), id);
+                read.reset();
+            }
+            if (it->second.observe(c, q, scan_)) mark(it->second.coarse.back(), s);
+            ++accepted;
+        }
+        s.lidar_support = support_;
+        LOG_INFO_FMT("[Geometry] frame={} returns={} active_tiles={}", pose.frame_id, accepted,
+                     cache_.size());
+    }
+    void write(sqlite3* db) {
+        Statement put(db, "INSERT OR REPLACE INTO geometry_tiles VALUES(?,?,?,?)");
+        for (const auto& [id, tile] : cache_) {
+            if (!tile.dirty) continue;
+            for (int i = 0; i < 3; ++i) put.bind(i + 1, id[i]);
+            check(db,
+                  sqlite3_bind_blob(put.get(), 4, tile.samples.data(),
+                                    int(tile.samples.size() * sizeof(Sample)), SQLITE_TRANSIENT));
+            put.run();
+        }
+    }
+    void committed() {
+        for (auto it = cache_.begin(); it != cache_.end();) {
+            const auto& id = it->first;
+            it->second.dirty = false;
+            if (id[0] < tileOf(window_.x, side) - 1 || id[0] > tileOf(window_.ex, side) + 1 ||
+                id[1] < tileOf(window_.y, side) - 1 || id[1] > tileOf(window_.ey, side) + 1 ||
+                id[2] < tileOf(window_.z, levels) - 2 || id[2] > tileOf(window_.ez, levels) + 2)
+                it = cache_.erase(it);
+            else
+                ++it;
+        }
+    }
+};
+
+}  // namespace lidar_core::nodes::storage

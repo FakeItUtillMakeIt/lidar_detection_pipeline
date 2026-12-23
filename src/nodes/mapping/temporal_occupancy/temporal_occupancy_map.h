@@ -21,7 +21,8 @@ public:
         const core::OccupancyPacket& occupancy,
         const core::EgoPosePacket& pose,
         core::TemporalMapStats* stats = nullptr,
-        const core::CameraColorObservation* camera = nullptr);
+        const core::CameraColorObservation* camera = nullptr,
+        const core::PointCloudPacket* cloud = nullptr);
 
     std::shared_ptr<const core::TemporalOccupancySnapshot> updateWithCameras(
         const core::OccupancyPacket& occupancy,
@@ -43,7 +44,8 @@ private:
         const core::OccupancyPacket& occupancy,
         const core::EgoPosePacket& pose,
         core::TemporalMapStats* stats,
-        const std::vector<core::CameraColorObservation>& cameras);
+        const std::vector<core::CameraColorObservation>& cameras,
+        const core::PointCloudPacket* cloud = nullptr);
 
     size_t cellIndex(int x, int y, int z) const;
     bool worldToCell(float wx, float wy, float wz, int& ix, int& iy, int& iz) const;

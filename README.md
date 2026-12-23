@@ -80,6 +80,7 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | 检测与占用联合规划 | `full` | [轻量版](config/integrated/pipeline_dynamic_detection_fast.json) · [完整版](config/integrated/pipeline_dynamic_detection.json) | 基础融合加 PointPillars，完整版另需 SSC-RS |
 | 随车滚动建图 | `full` | [轻量版](config/mapping/pipeline_local_mapping_fast.json) · [完整版](config/mapping/pipeline_local_mapping.json) | 与对应的检测融合配置共用输入和模型 |
 | 全局增量建图 | `full` | [分块持久化](config/mapping/pipeline_global_mapping.json) | 轻量版输入、固定坐标系外部位姿、SQLite3 开发库 |
+| 激光自主定位建图 | `full` | [局部点云配准](config/mapping/pipeline_lidar_mapping.json) | 六路图像、激光点云、SQLite3 开发库，无需外部位姿 |
 | 激光辅助建图与规划叠加 | `full` | [高斯地图与 A*](config/integrated/pipeline_gaussian_planning.json) | nuScenes 场景、深度引擎、FlashOCC 双引擎和标注轨迹 |
 
 下文的命令均从仓库根目录开始执行。`lidar_app` 按**进程工作目录**解析配置内的相对路径。命令中的 `(cd build && …)` 只在括号内切换目录，执行完会自动回到仓库根目录。
@@ -433,7 +434,7 @@ RTX 5060 上的 400 帧循环回放中，轻量版建图 9.98 Hz、渲染 29.87 
 
 ### 全局增量建图
 
-[全局配置](config/mapping/pipeline_global_mapping.json)在轻量版上增加静态语义地图持久化。车辆驶离时保存地图块，返回或重启时自动恢复。视频继续显示局部窗口和规划结果，全局俯视图由导出工具生成。
+[全局配置](config/mapping/pipeline_global_mapping.json)在轻量版上分开保存 0.1 m 激光实测几何和 0.4 m 静态语义占用。车辆驶离时保存地图块，返回或重启时自动恢复。视频继续显示局部窗口和规划结果，全局俯视图由导出工具生成。
 
 安装 SQLite3 开发库后重新配置和编译 `full`，并[准备 nuScenes 场景](#nuscenes-场景准备)。从仓库根目录执行以下命令。
 
@@ -442,7 +443,43 @@ RTX 5060 上的 400 帧循环回放中，轻量版建图 9.98 Hz、渲染 29.87 
 python3 tools/visualization/export_global_map.py build/out/global_mapping/scene-0103.sqlite3 --output build/out/global_mapping/export
 ```
 
-视频位于 `build/out/global_mapping/global_mapping.mp4`。导出目录包含 `global_map.png`、带语义标签的 `global_map.ply` 和历次行驶轨迹 `trajectory.csv`。更换场景或位姿原点时请同时修改 `map_frame` 和 `global_map_path`。详见[分块存储与验收](docs/algorithms/global_mapping.md)。
+视频位于 `build/out/global_mapping/global_mapping.mp4`。更换场景或位姿原点时请同时修改 `map_frame` 和 `global_map_path`。激光自主定位和外部位姿两种配置均已启用双层建图。
+
+| 查看内容 | 导出文件 |
+|---|---|
+| 实测几何，按激光反射强度显示 | `geometry.ply` |
+| 实测点按同格静态语义着色，未分类点保留灰度 | `semantic_surface.ply` |
+| 有激光邻域支持的语义体素与俯视图 | `lidar_neighborhood.ply`、`global_map.png` |
+| 完整静态语义占用，含预测补全 | `global_map.ply`、`semantic_occupancy.png` |
+| 历次行驶轨迹 | `trajectory.csv` |
+
+查看几何细节优先打开 `semantic_surface.ply`。需要减少单次回波时，在导出命令后加 `--min-observations 2` 并选择另一输出目录。旧数据库没有激光层时仍按原格式导出，重新回放后才有实测点。详见[分块存储与验收](docs/algorithms/global_mapping.md)。
+
+### 激光自主定位建图
+
+[激光定位配置](config/mapping/pipeline_lidar_mapping.json)从原始激光点云估计自车位姿，供语义建图、跟踪、预测和高斯显示使用。相机仍参与占用推理和可视化。此配置以首帧激光坐标为原点，每次启动创建独立数据库，适用于单次行驶回放。
+
+```bash
+(cd build && ./lidar_app --async --config ../config/mapping/pipeline_lidar_mapping.json)
+python3 tests/acceptance/verify_lidar_mapping.py
+```
+
+视频位于 `build/out/localization/lidar_mapping.mp4`。日志中的 `[GlobalMap] session_path` 给出本次数据库路径。验收脚本在回放结束后使用 `poses.csv` 评估漂移。详见[激光里程计与误差评估](docs/algorithms/lidar_localization.md)。
+
+### 回环优化与历史地图回访
+
+录制完一趟激光自主定位轨迹后，可以离线检测回环并重建全局地图。回访配置实时匹配历史点云，使用历史道路给已通过碰撞检查的候选轨迹评分。定位不可靠时自动停用道路参考。
+
+从仓库根目录运行以下命令。需要 NumPy、SciPy 和保留原始点云的场景目录。`--output` 指向新目录，示例选取最近一次 scene-0103 录制。
+
+```bash
+db=$(ls -t build/out/localization/scene-0103-*.sqlite3 | head -1)
+python3 tools/mapping/optimize_map.py "$db" --output build/out/graph
+(cd build && ./lidar_app --async --config out/graph/rebuild.json)
+(cd build && ./lidar_app --async --config out/graph/revisit.json)
+```
+
+默认保留坡度。只有在已知路面近似平坦且已知首帧坐标系中的法向量时，才建议添加 `--plane-normal NX NY NZ`。详见[回环、重定位与误差说明](docs/algorithms/lidar_localization.md#回环与高度约束)。
 
 ### 自由视角与规划叠加
 

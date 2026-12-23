@@ -15,9 +15,12 @@ public:
     using Restore = std::function<void(size_t, uint8_t)>;
 
     static std::unique_ptr<GlobalMapStore> open(const std::string& path,
-                                               const std::string& frame, float resolution);
+                                               const std::string& frame, float resolution,
+                                               bool require_new = false);
     virtual ~GlobalMapStore() = default;
     virtual size_t enter(const Snapshot& window, const Restore& restore) = 0;
+    virtual void integrateGeometry(Snapshot& window, const core::EgoPosePacket& pose,
+                                   const std::vector<core::PointXYZI>& points) = 0;
     virtual void record(std::shared_ptr<const Snapshot> snapshot, const core::EgoPosePacket& pose) = 0;
     virtual void flush() = 0;
 };

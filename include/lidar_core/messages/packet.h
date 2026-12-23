@@ -276,6 +276,12 @@ public:
     }};
     bool degraded = false;
     bool reset_map = false;
+
+    // Optional historical frame, kept separate from the continuous odometry frame.
+    bool relocalized = false;
+    std::array<float, 16> map_from_lidar{};
+    // Forward road samples in this sensor frame, empty without a verified match.
+    std::vector<std::array<float, 2>> road_reference;
 };
 
 // 时序局部占用地图快照 (world 坐标系)
@@ -289,6 +295,8 @@ struct TemporalOccupancySnapshot {
     float origin_z = 0.0f;
     std::vector<uint8_t> classes;      // width*height*depth, 0=empty/1..19
     std::vector<uint8_t> rgb;          // Phase 2 预留: numel*3
+    // Optional 3x3x3 neighbourhood of measured returns, independent of classes.
+    std::vector<uint8_t> lidar_support;
     std::vector<uint8_t> color_valid;  // Phase 2 预留: numel
 
     size_t index(int x, int y, int z) const {

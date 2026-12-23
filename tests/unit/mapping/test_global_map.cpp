@@ -12,6 +12,7 @@ protected:
     TemporalMapConfig config;
     std::filesystem::path dir;
     uint64_t seq=0;
+    PoseSource source=PoseSource::External;
     void SetUp() override {
         char path[]="/tmp/lidar-global-XXXXXX";
         ASSERT_NE(mkdtemp(path),nullptr);
@@ -42,7 +43,7 @@ protected:
         grid.classes={label};
         grid.evidence={flag};
         pose.valid=true;
-        pose.source=PoseSource::External;
+        pose.source=source;
         pose.transform[3]=x;
         pose.transform[7]=y;
         pose.transform[11]=z;
@@ -87,10 +88,81 @@ TEST_F(GlobalMap, ClearsPersistAndOverlapDoesNotRefreshConfidence) {
     EXPECT_EQ(reopened.classAtWorld(.5f,.5f,2.5f),15);
 }
 
+TEST_F(GlobalMap, RelativeOdometryNeedsIsolatedSessions) {
+    source=PoseSource::LidarOdometry;
+    TemporalOccupancyMap fixed(config);
+    EXPECT_THROW(send(fixed,0,0,0,13),std::invalid_argument);
+    config.global_map_path=(dir/"map-{session}.sqlite3").string();
+    {
+        TemporalOccupancyMap first(config);
+        send(first,0,0,0,13);
+    }
+    {
+        TemporalOccupancyMap second(config);
+        send(second,0,0,0);
+        EXPECT_EQ(second.classAtWorld(.5f,.5f,.5f),0);
+    }
+    size_t files=0;
+    for (auto& file:std::filesystem::directory_iterator(dir))
+        if (file.path().extension()==".sqlite3") ++files;
+    EXPECT_EQ(files,2u);
+}
+
+TEST_F(GlobalMap, MeasuredSupportIsIndependentAndRestoresAcrossTileBoundaries) {
+    config.lidar_geometry=true;
+    config.resolution=.4f;
+    config.map_width=config.map_height=32;
+    config.map_depth=16;
+    OccupancyPacket grid;
+    EgoPosePacket pose;
+    PointCloudPacket cloud;
+    grid.producer=OccupancyPacket::Producer::Fusion;
+    grid.width=grid.height=grid.depth=1;
+    grid.voxel_size=.4f;
+    grid.origin_x=grid.origin_y=grid.origin_z=0;
+    grid.classes={13};
+    grid.evidence={0};
+    pose.valid=true;
+    pose.source=PoseSource::External;
+    auto scan=[&](TemporalOccupancyMap& map,float x) {
+        grid.frame_id=pose.frame_id=cloud.frame_id=++seq;
+        grid.timestamp_ns=pose.timestamp_ns=cloud.timestamp_ns=seq*100000000ULL;
+        pose.transform[3]=x;
+        return map.update(grid,pose,nullptr,nullptr,&cloud);
+    };
+    {
+        TemporalOccupancyMap map(config);
+        cloud.points={{-3.05f,.02f,.02f,10},{0,0,0,0},{70,0,0,0}};
+        auto frame=scan(map,3.0f);
+        ASSERT_TRUE(frame);
+        ASSERT_EQ(frame->classes.size(),frame->lidar_support.size());
+        // The return at x=-.05 is in the preceding tile, next to cell x=0.
+        auto at=[&](float x) {
+            return frame->index(int(std::floor((x-frame->origin_x)/.4f)),16,0);
+        };
+        EXPECT_EQ(frame->lidar_support[at(.2f)],1);
+        EXPECT_EQ(frame->classes[at(.2f)],0);
+        EXPECT_EQ(frame->lidar_support[at(3.2f)],0);
+        EXPECT_EQ(frame->classes[at(3.2f)],13);
+        cloud.points.clear();
+        ASSERT_TRUE(scan(map,100));
+        EXPECT_EQ(scan(map,3)->lidar_support,frame->lidar_support);
+        ++cloud.timestamp_ns;
+        EXPECT_THROW(map.update(grid,pose,nullptr,nullptr,&cloud),std::invalid_argument);
+        EXPECT_THROW(map.update(grid,pose),std::invalid_argument);
+    }
+    TemporalOccupancyMap reopened(config);
+    auto restored=scan(reopened,3);
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(std::count(restored->lidar_support.begin(),restored->lidar_support.end(),1),18);
+}
+
 TEST_F(GlobalMap, RejectsForeignFrameAndResolution) {
     TemporalOccupancyMap original(config);
     send(original,0,0,0,13);
     original.flush();
+    EXPECT_THROW(lidar_core::nodes::GlobalMapStore::open(
+        config.global_map_path,config.map_frame,config.resolution,true),std::runtime_error);
     config.map_frame="another-world";
     TemporalOccupancyMap foreign(config);
     EXPECT_THROW(send(foreign,0,0,0),std::runtime_error);

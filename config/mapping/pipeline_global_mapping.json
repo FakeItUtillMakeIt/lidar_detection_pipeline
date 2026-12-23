@@ -159,6 +159,7 @@
       "params": {
         "async_updates": true,
         "fused_static": true,
+        "lidar_geometry": true,
         "resolution": 0.4,
         "map_width": 320,
         "map_height": 320,
@@ -208,6 +209,10 @@
     {
       "from": "source",
       "to": "infer"
+    },
+    {
+      "from": "infer",
+      "to": "rolling"
     },
     {
       "from": "infer",

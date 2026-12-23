@@ -4,6 +4,7 @@ add_library(lidar_nodes SHARED
     source/raw_udp_reader.cpp source/velodyne_reader.cpp
     source/cloud_fanout_node.cpp source/replay/track_replay.cpp
     localization/pose_estimator_node.cpp localization/lidar_odometry.cpp
+    localization/submap_odometry.cpp localization/history_matcher.cpp
     mapping/color/camera_color_projector.cpp mapping/color/multi_camera_color_projector.cpp
     mapping/temporal_occupancy/temporal_occupancy_map.cpp
     mapping/storage/global_map_store.cpp

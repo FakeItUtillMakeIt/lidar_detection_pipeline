@@ -16,6 +16,48 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def read_ply(path, dtype):
+    with path.open("rb") as f:
+        assert f.readline() == b"ply\n" and f.readline() == b"format binary_little_endian 1.0\n"
+        count = int(f.readline().split()[-1])
+        assert any(line == b"end_header\n" for line in f)
+        assert path.stat().st_size - f.tell() == count * np.dtype(dtype).itemsize
+        return np.fromfile(f, dtype)
+
+
+def verify_geometry(tmp):
+    raw = read_ply(tmp/"geometry.ply", "3<f4,3u1,<f4,<u4")
+    surface = read_ply(tmp/"semantic_surface.ply", "3<f4,3u1,u1,<f4,<u4")
+    full = read_ply(tmp/"global_map.ply", "3<f4,3u1,u1")
+    supported = read_ply(tmp/"lidar_neighborhood.ply", full.dtype)
+    np.testing.assert_array_equal(raw["f0"], surface["f0"])
+    np.testing.assert_array_equal(raw["f2"], surface["f3"])
+    np.testing.assert_array_equal(raw["f3"], surface["f4"])
+    # Replaying identical input must not duplicate geometry. Each scan
+    # contributes at most once per fine cell, even at negative coordinates.
+    assert len(raw) and (raw["f3"] >= 2).all() and not (raw["f3"] % 2).any()
+    fine = np.floor(raw["f0"].astype(float)*10).astype(int)
+    assert len(np.unique(fine, axis=0)) == len(fine)
+    coarse = fine // 4
+    semantic = np.floor(full["f0"]/.4).astype(int)
+    lo = np.minimum(coarse.min(0), semantic.min(0)) - 1
+    hi = np.maximum(coarse.max(0), semantic.max(0)) + 1
+    grid = np.zeros(hi-lo+1, np.uint8)
+    grid[tuple((semantic-lo).T)] = full["f2"]
+    np.testing.assert_array_equal(grid[tuple((coarse-lo).T)], surface["f2"])
+    # Independent dense reference for this small scene, including tile seams.
+    grid.fill(0)
+    grid[tuple((coarse-lo).T)] = 1
+    mask = np.zeros(len(full), bool)
+    ijk = semantic-lo
+    for i, j, k in np.ndindex(3, 3, 3):
+        mask |= grid[ijk[:, 0]+i-1, ijk[:, 1]+j-1, ijk[:, 2]+k-1] != 0
+    np.testing.assert_array_equal(supported, full[mask])
+    assert 0 < len(supported) < len(full)
+    assert cv2.imread(str(tmp/"semantic_occupancy.png")).size > 0
+    print(f"Verified {len(raw)} measured points, {len(supported)} supported semantic voxels")
+
+
 def verify(build, tmp):
     config = json.loads((ROOT / "config/mapping/pipeline_global_mapping.json").read_text())
     db = tmp / "test.sqlite3"
@@ -63,6 +105,7 @@ def verify(build, tmp):
                 count -= len(values)
             assert count == 0 and not f.read(1)
     assert cv2.imread(str(tmp / "global_map.png")).size > 0
+    verify_geometry(tmp)
 
 
 if __name__ == "__main__":

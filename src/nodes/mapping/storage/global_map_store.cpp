@@ -11,71 +11,20 @@
 #include <cstring>
 #include <filesystem>
 #include <limits>
+#include "geometry_layer.h"
 #include <vector>
 
 namespace lidar_core::nodes {
 namespace {
-using Snapshot = GlobalMapStore::Snapshot;
-constexpr int side=32, levels=16;
-using Tile = std::array<uint8_t,side*side*levels>;
-
-void check(sqlite3* db, int status) {
-    if (status!=SQLITE_OK)
-        throw std::runtime_error(std::string("Global map: ")+sqlite3_errmsg(db));
-}
-
-class Statement {
-    sqlite3* db_;
-    sqlite3_stmt* stmt_=nullptr;
-public:
-    Statement(sqlite3* db,const char* sql):db_(db) {
-        check(db,sqlite3_prepare_v2(db,sql,-1,&stmt_,nullptr));
-    }
-    Statement(const Statement&)=delete;
-    Statement& operator=(const Statement&)=delete;
-    ~Statement() { sqlite3_finalize(stmt_); }
-    sqlite3_stmt* get() { return stmt_; }
-    void bind(int i,int64_t value) { check(db_,sqlite3_bind_int64(stmt_,i,value)); }
-    void real(int i,double value) { check(db_,sqlite3_bind_double(stmt_,i,value)); }
-    bool row() {
-        const auto rc=sqlite3_step(stmt_);
-        if (rc==SQLITE_ROW) return true;
-        if (rc!=SQLITE_DONE) check(db_,rc);
-        return false;
-    }
-    void reset() { check(db_,sqlite3_reset(stmt_)); }
-    void run() {
-        if (row()) throw std::runtime_error("Unexpected global map result");
-        reset();
-    }
-};
-
-struct Box {
-    int x,y,z,ex,ey,ez;
-    bool contains(int i,int j,int k) const {
-        return i>=x && i<ex && j>=y && j<ey && k>=z && k<ez;
-    }
-};
-
-Box bounds(const Snapshot& s) {
-    auto cell=[&](float v) {
-        const auto index=std::round(double(v)/s.resolution);
-        if (!(std::abs(index)<1.e9)) throw std::runtime_error("Global map origin out of range");
-        return int(index);
-    };
-    int x=cell(s.origin_x),y=cell(s.origin_y),z=cell(s.origin_z);
-    return {x,y,z,x+s.width,y+s.height,z+s.depth};
-}
-
-// Integer division in C++ truncates toward zero. Tile -1 ends at cell -1.
-int tileOf(int v,int n) { return v/n-(v%n<0); }
+using namespace storage;
 
 class SqliteStore final : public GlobalMapStore {
     std::unique_ptr<sqlite3,decltype(&sqlite3_close)> handle_{nullptr,sqlite3_close};
     sqlite3* db_=nullptr;
     std::shared_ptr<const Snapshot> last_;
-    struct Pose { int64_t frame,time; float x,y,z,yaw; };
+    struct Pose { int64_t frame,time; float x,y,z,yaw,pitch,roll; };
     std::vector<Pose> poses_;
+    GeometryLayer geometry_;
     int64_t run_=0;
     void exec(const char* sql) { check(db_,sqlite3_exec(db_,sql,nullptr,nullptr,nullptr)); }
 
@@ -114,7 +63,7 @@ class SqliteStore final : public GlobalMapStore {
     }
 
 public:
-    SqliteStore(const std::string& path,const std::string& frame,float resolution) {
+    SqliteStore(const std::string& path,const std::string& frame,float resolution,bool require_new) {
         if (frame.empty() || !(resolution>0 && std::isfinite(resolution)))
             throw std::invalid_argument("Global mapping requires map_frame and positive resolution");
         auto parent=std::filesystem::path(path).parent_path();
@@ -127,12 +76,19 @@ public:
              "CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY,version INTEGER,frame TEXT,res REAL);"
              "CREATE TABLE IF NOT EXISTS tiles(x INTEGER,y INTEGER,z INTEGER,labels BLOB NOT NULL,"
              "PRIMARY KEY(x,y,z)) WITHOUT ROWID;"
+             "CREATE TABLE IF NOT EXISTS geometry_tiles(x INTEGER,y INTEGER,z INTEGER,samples BLOB NOT NULL,"
+             "PRIMARY KEY(x,y,z)) WITHOUT ROWID;"
+             "CREATE TABLE IF NOT EXISTS attitude(run INTEGER,frame INTEGER,pitch REAL,roll REAL,"
+             "PRIMARY KEY(run,frame)) WITHOUT ROWID;"
              "CREATE TABLE IF NOT EXISTS poses(run INTEGER,frame INTEGER,stamp_ns INTEGER,"
              "x REAL,y REAL,z REAL,yaw REAL,PRIMARY KEY(run,frame)) WITHOUT ROWID;");
         Statement init(db_,"INSERT OR IGNORE INTO metadata VALUES(1,1,?,?)");
         check(db_,sqlite3_bind_text(init.get(),1,frame.c_str(),-1,SQLITE_TRANSIENT));
         init.real(2,resolution);
         init.run();
+        // The metadata insertion and collision check share a write lock.
+        if (require_new && sqlite3_changes(db_) != 1)
+            throw std::runtime_error("LiDAR map session already exists");
         Statement meta(db_,"SELECT version,frame,res FROM metadata WHERE id=1");
         if (!meta.row() || sqlite3_column_int(meta.get(),0)!=1 ||
             sqlite3_column_type(meta.get(),1)!=SQLITE_TEXT ||
@@ -174,11 +130,18 @@ public:
         return loaded;
     }
 
+    void integrateGeometry(Snapshot& window,const core::EgoPosePacket& pose,
+                           const std::vector<core::PointXYZI>& points) override {
+        geometry_.integrate(db_,window,pose,points);
+    }
+
     void record(std::shared_ptr<const Snapshot> s,const core::EgoPosePacket& pose) override {
         last_=std::move(s);
         poses_.push_back({int64_t(pose.frame_id),int64_t(pose.timestamp_ns),
                           pose.transform[3],pose.transform[7],pose.transform[11],
-                          core::yawFromTransform(pose.transform)});
+                          core::yawFromTransform(pose.transform),
+                          std::atan2(-pose.transform[8],std::hypot(pose.transform[9],pose.transform[10])),
+                          std::atan2(pose.transform[9],pose.transform[10])});
         if (poses_.size()>=32) flush();
     }
 
@@ -204,11 +167,16 @@ public:
                 stmt.run();
                 ++changed;
             });
+            geometry_.write(db_);
             Statement insert(db_,"INSERT INTO poses VALUES(?,?,?,?,?,?,?)");
+            Statement angles(db_,"INSERT INTO attitude VALUES(?,?,?,?)");
             for (auto p:poses_) {
                 insert.bind(1,run_); insert.bind(2,p.frame); insert.bind(3,p.time);
                 insert.real(4,p.x); insert.real(5,p.y); insert.real(6,p.z); insert.real(7,p.yaw);
                 insert.run();
+                angles.bind(1,run_); angles.bind(2,p.frame);
+                angles.real(3,p.pitch); angles.real(4,p.roll);
+                angles.run();
             }
             exec("COMMIT");
         } catch (...) {
@@ -217,6 +185,7 @@ public:
         }
         LOG_INFO_FMT("[GlobalMap] run={} frame={} changed_tiles={} poses={}",
                      run_,poses_.back().frame,changed,poses_.size());
+        geometry_.committed();
         poses_.clear();
     }
 };
@@ -226,9 +195,9 @@ namespace lidar_core::nodes {
 #endif
 
 std::unique_ptr<GlobalMapStore> GlobalMapStore::open(const std::string& path,
-                                                    const std::string& frame,float resolution) {
+                                                    const std::string& frame,float resolution,bool require_new) {
 #ifdef LIDAR_SQLITE
-    return std::make_unique<SqliteStore>(path,frame,resolution);
+    return std::make_unique<SqliteStore>(path,frame,resolution,require_new);
 #else
     throw std::runtime_error("Global mapping needs SQLite3 development files at build time");
 #endif

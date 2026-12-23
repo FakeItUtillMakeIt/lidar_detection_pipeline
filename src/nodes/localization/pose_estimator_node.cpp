@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -263,11 +264,17 @@ bool PoseEstimatorNode::start() {
     has_skipped_external_ = false;
     lo_predicted_prev_ = core::identityTransform();
 
-    if (config_.mode != PoseEstimatorMode::LidarOdometry &&
-        !config_.pose_file.empty()) {
-        loadExternalPoseFile();
+    if (config_.mode == PoseEstimatorMode::LidarSubmap) {
+        if (!config_.pose_file.empty())
+            throw std::invalid_argument("lidar_submap cannot use a pose file");
+        if (!config_.history_database.empty())
+            history_ = std::make_unique<HistoryMatcher>(config_.history_database, config_.history_clouds);
+        submap_ = std::make_unique<SubmapOdometry>(config_.odom);
+    } else {
+        if (config_.mode != PoseEstimatorMode::LidarOdometry && !config_.pose_file.empty())
+            loadExternalPoseFile();
+        odom_ = std::make_unique<LidarOdometry>(config_.odom);
     }
-    odom_ = std::make_unique<LidarOdometry>(config_.odom);
     running_ = true;
     LOG_INFO_FMT("[PoseEstimatorNode] Started (mode={}, pose_file='{}', external_poses={})",
                  static_cast<int>(config_.mode), config_.pose_file,
@@ -279,6 +286,8 @@ void PoseEstimatorNode::stop() {
     if (!running_) return;
     running_ = false;
     odom_.reset();
+    submap_.reset();
+    history_.reset();
     external_poses_.clear();
     LOG_INFO_FMT("[PoseEstimatorNode] Stopped");
 }
@@ -303,6 +312,34 @@ void PoseEstimatorNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     auto cloud = std::dynamic_pointer_cast<core::PointCloudPacket>(packet);
     if (!cloud) {
         LOG_ERROR_FMT("[PoseEstimatorNode] Invalid packet type");
+        return;
+    }
+    if (submap_) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto result = submap_->estimate(cloud->points);
+        if (!result.success || result.degraded)
+            throw std::runtime_error("LiDAR submap registration rejected frame " +
+                                     std::to_string(cloud->frame_id));
+        world_prev_ = core::composeTransform(world_prev_, result.transform);
+        auto pose = std::make_shared<core::EgoPosePacket>();
+        pose->frame_id = cloud->frame_id;
+        pose->timestamp_ns = cloud->timestamp_ns;
+        pose->dispatch_time = cloud->dispatch_time;
+        pose->source = core::PoseSource::LidarOdometry;
+        pose->valid = true;
+        pose->transform = world_prev_;
+        if (history_) {
+            history_->match(cloud->points, *pose);
+            const auto& t = pose->map_from_lidar;
+            LOG_INFO_FMT("[History] frame={} matched={} road={} xyz=({:.3f},{:.3f},{:.3f})",
+                         pose->frame_id, int(pose->relocalized), pose->road_reference.size(),
+                         t[3], t[7], t[11]);
+        }
+        LOG_INFO_FMT("[Submap] frame={} matches={} rmse_m={:.4f} odom_ms={:.2f}",
+                     cloud->frame_id, result.correspondences, result.fitness,
+                     std::chrono::duration<double,std::milli>(
+                         std::chrono::steady_clock::now()-start).count());
+        broadcast(pose);
         return;
     }
     if (!odom_) {
@@ -439,6 +476,8 @@ void configureNode(PoseEstimatorNode& node, const nlohmann::json& params) {
     const std::string pose_source = params.value("pose_source", std::string("auto"));
     if (pose_source == "external") {
         pose_cfg.mode = nodes::PoseEstimatorMode::External;
+    } else if (pose_source == "lidar_submap") {
+        pose_cfg.mode = nodes::PoseEstimatorMode::LidarSubmap;
     } else if (pose_source == "lidar_odometry") {
         pose_cfg.mode = nodes::PoseEstimatorMode::LidarOdometry;
     } else {
@@ -449,6 +488,11 @@ void configureNode(PoseEstimatorNode& node, const nlohmann::json& params) {
         pose_cfg.mode = nodes::PoseEstimatorMode::Auto;
     }
     pose_cfg.pose_file = params.value("pose_file", std::string(""));
+    pose_cfg.history_database = params.value("history_database", std::string{});
+    pose_cfg.history_clouds = params.value("history_clouds", std::string{});
+    if (pose_cfg.history_database.empty() != pose_cfg.history_clouds.empty() ||
+        (!pose_cfg.history_database.empty() && pose_cfg.mode != PoseEstimatorMode::LidarSubmap))
+        throw std::invalid_argument("Historical localization requires lidar_submap and paired inputs");
     pose_cfg.pose_format = params.value("pose_format", std::string("auto"));
     pose_cfg.odom.voxel_size = params.value("odom_voxel_size", pose_cfg.odom.voxel_size);
     pose_cfg.odom.max_correspondence = params.value("odom_max_correspondence", pose_cfg.odom.max_correspondence);

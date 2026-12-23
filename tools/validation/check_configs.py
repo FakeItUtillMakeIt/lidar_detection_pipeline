@@ -7,9 +7,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_FILES = {"model_path", "weights_path", "camera_engine", "depth_engine"}
-FILES = MODEL_FILES | {"timestamp_manifest", "pose_file", "camera_manifest",
+FILES = MODEL_FILES | {"history_database", "timestamp_manifest", "pose_file", "camera_manifest",
          "calib_velo_to_cam", "calib_cam_to_cam", "tracks_file"}
-DIRECTORIES = {"input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
+DIRECTORIES = {"history_clouds", "input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
 REQUIRED = {
     "detection_infer": ("model_path",),
     "occupancy_infer": ("model_path", "weights_path"),
@@ -42,6 +42,10 @@ def validate(config, work_dir, models_only=False):
                 raise ValueError(f"invalid camera input mode for {name}")
         if kind == "bin_source" and params.get("input_type", "bin") == "bin":
             required.add("input_path")
+        if "history_database" in params or "history_clouds" in params:
+            if kind != "pose_estimator" or params.get("pose_source") != "lidar_submap":
+                raise ValueError(f"{name} history requires lidar_submap")
+            required.update(("history_database", "history_clouds"))
         if params.get("pose_source") == "external":
             required.add("pose_file")
         for key in required:
@@ -122,20 +126,33 @@ def validate(config, work_dir, models_only=False):
         'spacetime_planner': ['motion_predictor', 'occupancy_costmap'],
     }
     for name, kind in nodes.items():
+        if kind == "pose_estimator" and params[name].get("pose_source") == "lidar_submap":
+            inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]
+            if inputs != ["cloud_fanout"] or params[name].get("pose_file"):
+                raise ValueError(f"{name} requires direct LiDAR scans without external poses")
+        if kind == "temporal_occupancy_map" and params[name].get("lidar_geometry"):
+            if (not params[name].get("global_map_path") or params[name].get("resolution") != .4
+                    or name not in downstream["infer"]):
+                raise ValueError(f"{name} needs a 0.4 m global map and a direct LiDAR input")
         if kind == "temporal_occupancy_map" and "global_map_path" in params[name]:
             cfg = params[name]
             poses = [e["from"] for e in config["edges"] if e["to"] == name
                      and nodes[e["from"]] == "pose_estimator"]
-            if (not all(isinstance(cfg.get(k), str) and cfg[k].strip()
+            sessions = str(cfg.get("global_map_path", "")).count("{session}")
+            source = "lidar_submap" if sessions else "external"
+            if (sessions > 1 or not all(isinstance(cfg.get(k), str) and cfg[k].strip()
                         for k in ("global_map_path", "map_frame"))
                     or not cfg.get("fused_static") or cfg.get("enable_color")
                     or not cfg.get("resolution", 0) > 0 or len(poses) != 1
-                    or params[poses[0]].get("pose_source") != "external"):
+                    or params[poses[0]].get("pose_source") != source):
                 raise ValueError(f"{name} requires global map path, frame, positive resolution, "
-                                 "static fusion without color and external poses")
+                                 f"static fusion without color and {source} poses")
         if kind == "temporal_occupancy_map" and params[name].get("fused_static"):
             inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
-            if inputs != ["occupancy_fusion", "pose_estimator"]:
+            expected = ["occupancy_fusion", "pose_estimator"]
+            if params[name].get("lidar_geometry"):
+                expected.insert(0, "cloud_fanout")
+            if inputs != expected:
                 raise ValueError(f"{name} needs raw fusion evidence and the same frame's pose")
         if kind == "free_view_visualizer" and params[name].get("view3d_local_map"):
             inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]

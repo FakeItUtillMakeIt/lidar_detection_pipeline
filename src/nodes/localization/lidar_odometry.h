@@ -27,6 +27,7 @@ struct LidarOdometryResult {
     bool degraded = false;
     float fitness = 0.0f;
     int correspondences = 0;
+    int structure_matches = 0;  // confirmed returns on non-horizontal planes
 };
 
 // Point-to-point ICP between consecutive LiDAR scans.

@@ -20,6 +20,7 @@ class LocalMap {
     cv::Mat paint(const core::TemporalOccupancyPacket& packet, int size) {
         const auto& grid = *packet.snapshot;
         if (grid.width <= 0 || grid.height <= 0 || grid.depth <= 0 || !(grid.resolution > 0) ||
+            (!grid.lidar_support.empty() && grid.lidar_support.size()!=grid.classes.size()) ||
             grid.classes.size() != size_t(grid.width)*grid.height*grid.depth)
             throw std::invalid_argument("Invalid local map snapshot");
         // World +X points up, +Y left. Keep the aspect ratio in rectangular maps.
@@ -32,6 +33,12 @@ class LocalMap {
                 for (int z=0; z<grid.depth; ++z) {
                     const auto c = grid.classes[base+z];
                     if (!c) continue;
+                    if (!grid.lidar_support.empty()) {
+                        if (!grid.lidar_support[base+z]) continue;
+                        const float dz=grid.origin_z+(z+.5f)*grid.resolution-packet.ego_z;
+                        if ((c>=13 && c!=17) ? (dz < -1.4f || dz > .8f) : dz > -.8f)
+                            continue;
+                    }
                     if (c>=13 && c!=17) {
                         color = c==15 ? cv::Vec3b(87,145,96) : cv::Vec3b(194,187,170);
                         break;

@@ -35,6 +35,7 @@ struct TemporalMapConfig {
     int max_pending_frames = 8;
     bool async_updates = false;
     bool fused_static = false;
+    bool lidar_geometry = false;
     std::string global_map_path;
     std::string map_frame;
 

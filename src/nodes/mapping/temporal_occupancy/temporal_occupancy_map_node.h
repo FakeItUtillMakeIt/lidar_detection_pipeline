@@ -34,6 +34,7 @@ public:
 private:
     struct PendingFrame {
         std::shared_ptr<core::OccupancyPacket> occupancy;
+        std::shared_ptr<const core::PointCloudPacket> cloud;
         bool has_pose = false;
         core::EgoPosePacket pose;
     };

@@ -103,6 +103,23 @@ struct Profile {
     float release; // seconds before resuming acceleration
 };
 
+// Only rank candidates that pass the original swept-volume tests.
+// Never penalize stopping short of the historical look-ahead.
+float roadPenalty(const Prediction& p, const Point& end) {
+    const auto& road = p.pose.road_reference;
+    if (!p.pose.valid || p.pose.degraded || p.pose.reset_map || !p.pose.relocalized || road.size() < 2 ||
+        end.x < road.front()[0] || end.x > road.back()[0])
+        return 0;
+    for (size_t i = 1; i < road.size(); ++i) {
+        const auto& a = road[i - 1];
+        const auto& b = road[i];
+        if (b[0] < end.x || !(b[0] > a[0])) continue;
+        const float y = a[1] + (b[1] - a[1]) * ((end.x - a[0]) / (b[0] - a[0]));
+        if (std::isfinite(y)) return std::min(1.5f, .9f * std::abs(end.y - y));
+    }
+    return 0;
+}
+
 class SpacetimePlanner final : public FramePair<Map, Prediction> {
 public:
     explicit SpacetimePlanner(const nlohmann::json& p)
@@ -178,6 +195,7 @@ private:
         for (float y : {0.f, -1.f, 1.f, -2.f, 2.f, -3.f, 3.f}) {
             for (auto v : profiles) {
                 float score = evaluate(grid, p, y, v, trial);
+                if (std::isfinite(score)) score += roadPenalty(p, trial.back());
                 if (score < best) {
                     best = score;
                     plan->trajectory = trial;
