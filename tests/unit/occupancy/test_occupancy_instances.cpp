@@ -130,3 +130,31 @@ TEST(OccupancyInstances, PoseCompensationTimeClassIsolationAndReset) {
     EXPECT_THROW(node->pushData(boxes),std::runtime_error);
 }
 }
+
+TEST(OccupancyInstances, OptionalGapRecoveryAndTimeout) {
+    auto node=NodeFactory::instance().create("occupancy_instance_tracker",{{"max_missed",1}});
+    auto sink=std::make_shared<Sink>();
+    node->addDownstream(sink);
+    ASSERT_TRUE(node->start());
+    auto send=[&](int id,bool observed) {
+        auto pose=std::make_shared<EgoPosePacket>();
+        auto tracks=std::make_shared<DetectionPacket>();
+        pose->valid=true;
+        pose->frame_id=tracks->frame_id=id;
+        pose->timestamp_ns=tracks->timestamp_ns=(id+1)*500000000ULL;
+        if (observed) tracks->detections.push_back(box(10+id));
+        node->pushData(pose);
+        node->pushData(tracks);
+        return sink->last->detections;
+    };
+    const int first=send(0,true).at(0).track_id;
+    EXPECT_NEAR(send(1,true).at(0).speed,2,.1);
+    EXPECT_TRUE(send(2,false).empty());
+    auto recovered=send(3,true).at(0);
+    EXPECT_EQ(recovered.track_id,first);
+    EXPECT_EQ(recovered.track_age,3);
+    EXPECT_NEAR(recovered.speed,2,.1);
+    send(4,false);
+    send(5,false);
+    EXPECT_NE(send(6,true).at(0).track_id,first);
+}

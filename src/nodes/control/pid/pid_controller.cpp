@@ -74,8 +74,9 @@ void PIDController::pushData(std::shared_ptr<core::BasePacket> packet) {
         return;
     }
 
-    if (plan_packet->trajectory.empty()) {
-        LOG_WARN_FMT("[PIDController] Empty trajectory, sending stop command");
+    if (!plan_packet->is_feasible || plan_packet->trajectory.empty()) {
+        reset();
+        LOG_WARN_FMT("[PIDController] No feasible trajectory, sending stop command");
         latest_command_.throttle = 0.0f;
         latest_command_.brake = 1.0f;
         latest_command_.steering = 0.0f;
@@ -95,6 +96,11 @@ void PIDController::pushData(std::shared_ptr<core::BasePacket> packet) {
         nearest_idx = static_cast<int>(plan_packet->trajectory.size()) - 1;
     }
 
+    if (pid_params_.preview_seconds > 0) {
+        const float target = plan_packet->trajectory[nearest_idx].relative_time + pid_params_.preview_seconds;
+        while (nearest_idx+1 < static_cast<int>(plan_packet->trajectory.size()) &&
+               plan_packet->trajectory[nearest_idx].relative_time < target) ++nearest_idx;
+    }
     const auto& target_point = plan_packet->trajectory[nearest_idx];
     float dt = ego_state_.dt > 0 ? ego_state_.dt : pid_params_.dt;
 

@@ -116,6 +116,8 @@ public:
         skew_ms_ = params.value("max_camera_skew_ms", 0);
         if (skew_ms_ < 0 || (skew_ms_ && manifest_.empty()))
             throw std::invalid_argument("LiDAR time alignment requires cloud input and positive skew limit");
+        prefetch_ = params.value("prefetch_images",false);
+        if (prefetch_ && manifest_.empty()) throw std::invalid_argument("prefetch requires a replay manifest");
         dump_ = params.value("dump_dir", "");
     }
     void setModelParams(const std::string& model, float, float) override { model_ = model; }
@@ -139,7 +141,7 @@ public:
         running_ = bool(engine_);
         return running_;
     }
-    void stop() override { running_ = false; }
+    void stop() override { running_ = false; pending_ = {}; }
 
     void pushData(std::shared_ptr<core::BasePacket> packet) override {
         using namespace flashocc;
@@ -155,7 +157,17 @@ public:
             const auto& frame = camera ? camera->frame : frames_.at(id);
             if (skew_ms_ && frame.timestamp_ns != packet->timestamp_ns)
                 throw std::runtime_error("LiDAR timestamp mismatch");
-            const auto decoded = decode(frame);
+            // One bounded lookahead. Decode only files, never enqueue the TRT
+            // engine off the inference thread. Discard lookahead after a seek.
+            const auto decoded = pending_.valid() && pending_id_==id ? pending_.get() : decode(frame);
+            if (prefetch_) {
+                pending_ = {};
+                auto next=frames_.upper_bound(id);
+                if (next!=frames_.end()) {
+                    pending_id_=next->first;
+                    pending_=std::async(std::launch::async,decode,next->second);
+                }
+            }
             Images images;
             for (int i = 0; i < kViews; ++i) images[i] = decoded[i].data;
             const auto ready = Clock::now();
@@ -192,6 +204,9 @@ public:
 private:
     std::string camera_, model_, manifest_, dump_;
     int skew_ms_ = 0;
+    bool prefetch_ = false;
+    uint64_t pending_id_ = 0;
+    std::future<flashocc::Decoded> pending_;
     flashocc::Manifest frames_;
     std::unique_ptr<flashocc::Engine> engine_;
 };

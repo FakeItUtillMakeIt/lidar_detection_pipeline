@@ -12,39 +12,39 @@
 
 ## 架构
 
-[激光与视觉融合管线](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json)将六路相机的视觉占用、激光点云的语义补全结果和实测障碍信息融合为统一语义占用，再分别用于路径规划和目标跟踪。图中**实线表示当前数据流，虚线表示尚未实现的动态避障分支**。
+[动态规划示例](config/integrated/pipeline_dynamic_planning.json)把六路相机和同一帧点云融合为统一语义占用。跟踪器估计运动状态，确认移动的目标进入预测分支。规划器同时检查静态环境和未来各时段的目标位置。
 
 ```text
 六路相机 ──→ FlashOCC 视觉占用 ──┐
 激光雷达 ──→ SSC-RS 语义补全 ────┼──→ 统一语义占用
 激光雷达 ──→ 实测障碍与空闲空间 ─┘          │
-         ┌──────────────────────────────────┴──────────────┐
-         ↓                                                 ↓
-  当前帧占用栅格                                     动态目标提取
-         │                                                 ↓
-         │                                           3D 目标框拟合
-         │                                                 ↓
-         │                                           OC-SORT 跟踪
-         │                                                 ↓
-         │                                          速度与方向估计 ───────┐
-         ├┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┐                        ┊              │
-         ↓                        ↓                        ↓              │
-   BEV 代价地图             静态占用地图             未来轨迹预测         │
-         │                        ┊                        ┊              │
-         │                        ↓                        ┊              │
-         │                  动态代价地图 ←┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┘              │
-         │                        ┊                                       │
-         │                        ↓                                       │
-         └─────────────────→ A* 路径规划                                  │
-                                  ↓                                       │
-                             高斯可视化 ←─────── 目标框与历史轨迹 ────────┘
+             ┌──────────────────────────────┴───────────┐
+             ↓                                          ↓
+        当前帧占用栅格                              语义目标提取
+             │                                          ↓
+             │                                    3D 目标框拟合
+             │                                          ↓
+             │                                    OC-SORT 跟踪
+             │                                          ↓
+             │                                  速度与运动方向估计
+             │                                          ↓
+        动静态占用分离 ←────── 已确认的移动目标 ──── 运动状态判定
+             ↓                                          ↓
+       静态地图时序融合                           未来 3 秒轨迹预测
+             ↓                                          │
+       BEV 静态代价地图                                 │
+             └────────────────→ 时空代价地图 ←──────────┘
+                                     ↓
+                           路径与速度联合规划
+                                     ↓
+                     高斯可视化（占用、目标、预测、自车路径）
 ```
 
-- **当前规划**使用当前帧的鸟瞰（BEV）代价地图。车辆和行人所在的占用格会影响 A* 路径。跟踪器估计的速度、方向和历史轨迹只供显示。
-- **虚线分支**需要从占用中分离静态环境，并预测动态目标的未来轨迹。两者生成动态代价地图后，规划器才能利用目标的预期位置避障。
-- **高斯可视化**用六路图像、点云、外部位姿和在线深度建图，叠加占用、目标和规划路径。建图目标为 10 Hz，独立渲染目标为 30 Hz。
+- **动态规划**按 0.2 秒间隔预测未来 3 秒，在 15 个时间区间内检查车辆轮廓、转弯半径和加速度约束。无可行候选时输出空轨迹。当前用于离线回放，未连接车辆执行器。
+- **原有配置**中的 A* 仍按当前帧规划，在线聚类轨迹只用于显示。首页视频使用另一份标注回放配置。各模式的输入见[管线对照表](#视觉与融合规划)。
+- **高斯可视化**以 10 Hz 建图、30 Hz 独立渲染为目标。动态示例用黄色线表示历史轨迹，用橙色虚线和半透明区域表示预测，用蓝色表示自车路径。高斯补点不参与规划。
 
-[查看各配置的输入与输出](#视觉与融合规划) · [查看纯 LiDAR 管线](#纯-lidar-检测与规划) · [运行融合示例](#激光与视觉融合占用)
+[查看各配置的输入与输出](#视觉与融合规划) · [查看纯 LiDAR 管线](#纯-lidar-检测与规划) · [运行动态规划](#动态规划与预测回放)
 
 ## 快速开始
 
@@ -73,6 +73,7 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | 体验自由视角 | `offline-view` 或 `full` | [高斯地图](config/visualization/pipeline_gaussian_view.json) | nuScenes 点云、六路图像、标定和位姿 |
 | 纯视觉占用与规划 | `full` | [仅规划](config/planning/pipeline_vision_planning.json) · [规划与高斯显示](config/integrated/pipeline_vision_gaussian_planning.json) | 六相机图像和标定、FlashOCC 双引擎。显示另需位姿和深度引擎 |
 | 激光与视觉融合占用 | `full` | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) · [加入 SSC-RS](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | nuScenes 六相机、点云、位姿、FlashOCC 双引擎和深度引擎，后者另需 SSC-RS |
+| 动态避障与速度规划 | `full` | [动态规划](config/integrated/pipeline_dynamic_planning.json) | 与 SSC-RS 融合共用场景、位姿和模型 |
 | 激光辅助建图与规划叠加 | `full` | [高斯地图与 A*](config/integrated/pipeline_gaussian_planning.json) | nuScenes 场景、深度引擎、FlashOCC 双引擎和标注轨迹 |
 
 下文的命令均从仓库根目录开始执行。`lidar_app` 按**进程工作目录**解析配置内的相对路径。命令中的 `(cd build && …)` 只在括号内切换目录，执行完会自动回到仓库根目录。
@@ -110,14 +111,15 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 
 ### 视觉与融合规划
 
-以下示例从 nuScenes 文件回放传感器数据，运行时用 TensorRT 从六路图像计算 FlashOCC 占用。各配置的区别在于点云是否参与占用融合、目标轨迹的来源，以及 A* 使用哪些输入。
+以下示例从 nuScenes 文件回放传感器数据，运行时用 TensorRT 从六路图像计算 FlashOCC 占用。各配置的区别在于点云是否参与占用融合、目标轨迹的来源，以及规划器使用哪些输入。
 
-| 配置 | 占用来源 | A* 输入 | 建图几何参考 | 目标轨迹 |
+| 配置 | 占用来源 | 规划输入 | 建图几何参考 | 目标轨迹 |
 |---|---|---|---|---|
 | [纯视觉仅规划](config/planning/pipeline_vision_planning.json) | FlashOCC | 代价地图 | 关闭建图 | 无 |
 | [纯视觉与显示](config/integrated/pipeline_vision_gaussian_planning.json) | FlashOCC | 代价地图 | 占用表面 | 占用聚类与跟踪 |
 | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) | FlashOCC + 点云命中与空闲射线 | 代价地图 | 点云 | 占用聚类与跟踪 |
 | [SSC-RS 融合](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | 基础融合 + 激光语义补全 | 代价地图 | 点云 | 占用聚类与跟踪 |
+| [动态规划](config/integrated/pipeline_dynamic_planning.json) | SSC-RS 融合 | 静态代价地图和分时段预测占用 | 点云和在线跟踪框 | 在线跟踪与运动预测 |
 | [首页视频](config/integrated/pipeline_gaussian_planning.json) | FlashOCC | 代价地图和标注目标 | 点云 | `track_replay` 回放标注 |
 
 <details>
@@ -153,13 +155,15 @@ flowchart TB
 
 [纯视觉模式](#纯视觉占用与规划)由 `flashocc_camera_source` 直接触发 FlashOCC，跳过点云分发和融合。[融合模式](#激光与视觉融合占用)以激光采集时刻为基准，先取得同帧模型预测，再由点云触发 `occupancy_fusion`，在 FlashOCC 的 0.4 米网格中合并证据。两种模式都用 [`OccupancyPacket`](include/lidar_core/messages/packet.h) 向下游传递占用。
 
-在纯视觉、基础融合和 SSC-RS 融合的高斯显示配置中，A* **只读取占用代价地图**。这三份配置都关闭了控制输出，跟踪和建图共用 `pose_estimator` 按帧号从 `poses.csv` 读取的外部位姿。
+在三份使用在线跟踪的 A* 高斯显示配置中，A* **只读取占用代价地图**。这三份配置都关闭了控制输出，跟踪和建图共用 `pose_estimator` 按帧号从 `poses.csv` 读取的外部位姿。
 
 - **规划分支**使用 `occupancy_costmap` 将三维占用投影到鸟瞰代价地图。A* 收到 `CostmapPacket` 就开始规划（`costmap_only=true`），目标点在车前 24 米。规划器通过 `PlanningPacket` 输出路径及其可行性。车辆和行人通过占用影响路径。
 - **在线跟踪分支**先用 `occupancy_instance_extractor` 从语义占用拟合三维框，再由 `occupancy_instance_tracker` 结合外部位姿补偿自车运动。跟踪结果只送到 `free_view_visualizer`，不参与规划或高斯建图。详见[占用目标框与跟踪](#占用目标框与跟踪)。
 - **建图分支**通过 `gaussian_map` 融合外部位姿、六路图像和几何参考。Depth Anything V2 在线估计的深度仅用于补充场景表面。渲染器将场景快照与同帧占用、目标和路径叠加，深度补点不写回代价地图。
 
 首页视频使用独立的[标注回放配置](#自由视角与规划叠加)。点云触发视觉推理并提供建图几何，`tracks.json` 中的标注目标同时送给 A* 和高斯地图。该配置未启用 `occupancy_fusion` 或在线跟踪。
+
+动态规划配置将跟踪结果同时送入运动预测、高斯建图和渲染。预测结果用于分离静态占用、构建时空代价地图和显示预测轨迹。详见[动态规划与回放评估](docs/algorithms/dynamic_planning.md)。
 
 ### 纯 LiDAR 检测与规划
 
@@ -191,7 +195,7 @@ flowchart TB
 ### 调度与渲染频率
 
 - 默认由主线程读取并处理每帧数据。[`--async`](src/core/async_pipeline.cpp) 将读取和推理分到两个线程，`--queue` 设置有界队列容量，默认 3 帧。[`Node::broadcast`](src/core/node.cpp) 仍按连线顺序依次调用下游节点，因此图中的多个模型按顺序执行。
-- 上述高斯规划配置以 **10 Hz 建图、30 Hz 独立渲染** 为目标。两份融合配置还启用 `depth_in_map_worker`，把深度估计放入建图任务。渲染线程使用 250 ms 显示缓冲，在相邻快照间插值自车位姿。插值不会增加感知或规划的更新次数。详见[调度参数](docs/visualization/free_view.md#10-hz-建图与-30-hz-渲染)和[回放实测](#自由视角与规划)。
+- 上述高斯规划配置以 **10 Hz 建图、30 Hz 独立渲染** 为目标。融合与动态规划配置还启用 `depth_in_map_worker`，把深度估计放入建图任务。渲染线程使用 250 ms 显示缓冲，在相邻快照间插值自车位姿。插值不会增加感知或规划的更新次数。详见[调度参数](docs/visualization/free_view.md#10-hz-建图与-30-hz-渲染)和[回放实测](#自由视角与规划)。
 
 ### PointPillars 检测数据流
 
@@ -241,13 +245,16 @@ Detection[]
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
 | `flashocc_camera_source` | 按帧号和曝光时间回放六相机关键帧及标定 | `camera_manifest` |
-| `flashocc_trt_infer` | 六相机 FlashOCC R50 在线预测原生 3D 语义占用 | `camera_engine`、`model_path`、`input_type`（`camera` 或默认 `cloud`，后者需 `camera_manifest`）、可选 `dump_dir`、`max_camera_skew_ms` |
+| `flashocc_trt_infer` | 六相机 FlashOCC R50 在线预测原生 3D 语义占用 | `camera_engine`、`model_path`、`input_type`（`camera` 或默认 `cloud`，后者需 `camera_manifest`）、可选 `dump_dir`、`max_camera_skew_ms`、`prefetch_images` |
 | `occupancy_file_infer` | 离线回放预生成占用栅格（支持 `grid.json` 原生网格元数据） | `input_dir`, `file_pattern`（默认 `%06llu.bin`）, `grid_file`（默认 `grid.json`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `cloud_fanout` | 按连线顺序分发同帧点云 | 可选 `timestamp_manifest` |
 | `occupancy_fusion` | 融合点云、激光时刻的 FlashOCC 和可选 SSC-RS | `require_sscrs`、`sensor_height_m`、`ground_clearance_m`、`min_free_rays`、`vision_threshold` |
 | `occupancy_instance_extractor` | 从语义占用的连通区域拟合三维框 | `range_m`、`max_instances` |
-| `occupancy_instance_tracker` | 结合外部位姿，分三类运行 OC-SORT 并估算速度 | `iou_threshold` |
+| `occupancy_instance_tracker` | 结合外部位姿，分三类运行 OC-SORT 并估算速度 | `iou_threshold`、`max_missed` |
+| `motion_predictor` | 结合位姿和目标速度预测未来位置 | `steps`、`dt`、`coast_seconds`、可选 `evaluation_file` |
+| `static_occupancy` | 分离已确认的移动目标，保留短期静态观测 | `history_seconds` |
+| `spacetime_planner` | 按时间区间检查预测占用，联合选择路径与速度 | `vehicle_length`、`vehicle_width`、`min_turn_radius`、`half_corridor`、`cruise_speed`、`max_accel`、`max_decel`、`max_lateral_accel` |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
 | `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
 | `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `color_surface_only`, `reject_sky_colors`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth`, `camera_manifest` |
@@ -257,7 +264,7 @@ Detection[]
 | `track_replay` | 按帧回放目标框和轨迹 ID | `tracks_file` |
 | `astar_planner` | A* 路径规划 | `goal_x`、`goal_y`、`costmap_only`、`costmap_cost_weight` |
 | `potential_field_planner` | 人工势场规划 | `attractive_gain`、`repulsive_gain`、`obstacle_influence_dist` |
-| `pid_controller` | 根据规划轨迹计算控制量 | `controller_type`、`kp_speed`、`kp_heading`、`dt` |
+| `pid_controller` | 根据规划轨迹计算控制量 | `controller_type`、`kp_speed`、`kp_heading`、`dt`、`preview_seconds` |
 | `trajectory_visualizer` | 输出规划轨迹图 | `output_dir` |
 | `gaussian_map` | 融合点云或占用表面、位姿、相机纹理与深度补点 | `geometry_source`（`lidar` 或 `occupancy`）、`camera_manifest`、`depth_engine`、`depth_dir`、`surface_dir`、`map_hz`、`depth_in_map_worker` |
 | `free_view_visualizer` | 独立渲染与交互，叠加占用、目标轨迹和路径 | `view3d_renderer`、`view3d_render_hz`、`view3d_perception`、`video_path_3d` |
@@ -369,6 +376,18 @@ bash tests/acceptance/verify_free_view_realtime.sh --fusion sscrs
 - 在 FlashOCC 的 0.4 米网格中，沿径向估计地面并剔除自车回波。高出局部地面 0.25 米、同体素或上下相邻体素至少两次回波支持的障碍优先。独立的 `evidence` 字段让没有语义类别的命中也能进入代价地图。至少 4 条射线穿过且没有实测障碍时，才允许清除最高类别 softmax 分数低于 0.65 的静态障碍。射线不会清除车辆和行人类。每帧重新计算，不沿用上一帧的障碍。
 - SSC-RS 只覆盖前方 51.2 米、左右各 25.6 米。在重叠区按物理坐标取 8 个 0.2 米子体素，至少 5 个预测同一障碍类别才采纳。可为实测障碍赋类，也可在实测邻域内视觉置信度低且无射线穿过的位置补全。SSC-RS 预训练数据为 SemanticKITTI，迁移到 nuScenes 32 线点云的精度尚未标定。
 - 日志 `[Fusion]` 中 `hits` 是实测障碍体素数，`added` 和 `cleared` 是相对视觉新增和清除的体素数，`ssc_labels` 和 `ssc_added` 分别表示 SSC-RS 为实测障碍赋类和额外补全的数量。`fusion_ms` 只统计融合计算。体素数量变化和规划成功帧数不能衡量占用精度。
+
+### 动态规划与预测回放
+
+使用 `full` 构建和[激光与视觉融合占用](#激光与视觉融合占用)中 SSC-RS 版的模型及场景。使用同一份 `build/out/fusion/scene-0103` 数据，无需标注文件。
+
+```bash
+python3 tools/validation/check_configs.py --assets config/integrated/pipeline_dynamic_planning.json
+(cd build && ./lidar_app --async --config ../config/integrated/pipeline_dynamic_planning.json)
+bash tests/acceptance/verify_free_view_realtime.sh --dynamic
+```
+
+视频写入 `build/out/fusion/dynamic_planning.mp4`。加 `--interactive` 可交互查看。左上角显示规划距离和起止速度。验收会核对 40 帧的占用、预测、路径与显示匹配情况，并检查实测频率和漏帧数。多场景复现命令、精度指标和限制见[回放评估](docs/algorithms/dynamic_planning.md)。
 
 ### 自由视角与规划叠加
 
@@ -784,6 +803,8 @@ python3 tools/to_ply/sscrs_to_ply.py \
 生成的点云或体素图可用 MeshLab、CloudCompare 或 Open3D 打开。
 
 ## 性能
+
+[动态规划的三场景评估](docs/algorithms/dynamic_planning.md#回放结果与局限)列出了各模式的目标框召回率、未来轨迹误差、规划结果和实测频率。下文为调整 A* 网格与碰撞检查前的历史基准。
 
 ### 自由视角与规划
 

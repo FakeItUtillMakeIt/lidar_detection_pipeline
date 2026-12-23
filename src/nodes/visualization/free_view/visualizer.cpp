@@ -142,14 +142,16 @@ public:
             if (initial_.layers!=Layers::Off) {
                 scene->perception=perception_.sample(*packet);
                 const auto& info=*scene->perception;
-                LOG_INFO_FMT("[Perception] frame={} occ={} path_points={} moving={} instances={} speeds={}",
+                LOG_INFO_FMT("[Perception] frame={} occ={} path_points={} moving={} instances={} speeds={} forecasts={}",
                              packet->frame_id,!info.labels.empty(),info.path.size(),
-                             info.moving.size()+info.trails,info.instances.size(),info.speeds);
+                             info.moving.size()+info.trails,info.instances.size(),info.speeds,
+                             info.predictions ? info.predictions->moving.size() : 0);
             }
         } else {
             // Disabling the layers in a planning config keeps the same edges.
             if (std::dynamic_pointer_cast<core::OccupancyPacket>(data) ||
                 std::dynamic_pointer_cast<core::DetectionPacket>(data) ||
+                std::dynamic_pointer_cast<core::PredictionPacket>(data) ||
                 std::dynamic_pointer_cast<core::PlanningPacket>(data)) return;
             LOG_ERROR_FMT("[FreeView] Expected a temporal or Gaussian map");
             return;

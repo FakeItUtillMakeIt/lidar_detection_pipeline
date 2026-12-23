@@ -97,6 +97,10 @@ cd build
 
 跟踪结果直接进入 `map_vis`，按帧号和时间戳与高斯画面匹配。画面不读取标注，跟踪框不参与地图积分或规划。日志中的 `[Instances]` 记录候选数和提取耗时，`[InstanceTracks]` 记录带 ID 的目标数、可估速目标数和跟踪耗时，`[Perception]` 记录同帧叠加数据。数量包含视角之外的目标。三套配置的验收命令分别为 `bash tests/acceptance/verify_free_view_realtime.sh --vision`、`--fusion raw` 和 `--fusion sscrs`。
 
+## 动态规划显示
+
+[动态规划示例](../../README.md#动态规划与预测回放)单独启用卡尔曼滤波、短时目标恢复和在线预测。高斯地图按跟踪 ID 维护框内点的局部历史。显示节点按帧号和采集时间匹配预测包，收到新帧时丢弃过期预测。黄色线连接历史位置，橙色虚线表示未来中心轨迹，半透明橙色框表示每隔 1 秒的预测范围。左上角速度为规划轨迹的首尾速度，单位为 m/s。按 `P` 可只看蓝色路径。
+
 ## 占用与规划路径叠加
 
 [规划配置](../../config/integrated/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备 294 档深度引擎，再按 [README](../../README.md#flashocc-原生占用与三维可视化) 生成 `build/out/flashocc/` 下的场景、`tracks.json` 和 FlashOCC 双引擎。六路图像、点云、位姿和目标标注从文件回放。占用预测、六路深度估计、代价地图和 A* 规划在运行时计算。`[FlashOCC]` 日志中的 `inference_ms` 包含传输、图像预处理、两个引擎、鸟瞰投影和类别映射，`total_ms` 还包括六路图像读取与解码。该示例未连接控制器。

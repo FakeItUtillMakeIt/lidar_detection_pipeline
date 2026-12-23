@@ -1,0 +1,119 @@
+#include "frame_pair.h"
+#include <algorithm>
+
+namespace lidar_core::nodes::dynamic {
+namespace {
+using Grid = core::OccupancyPacket;
+struct Landmark {
+    float x, y, z;
+    uint8_t label;
+    uint64_t time;
+};
+
+class StaticOccupancy final : public FramePair<Grid, core::PredictionPacket> {
+public:
+    explicit StaticOccupancy(const nlohmann::json& p)
+        : FramePair("StaticOccupancy"), ttl_(p.value("history_seconds", .75f)) {
+        if (!(ttl_ >= 0 && ttl_ <= 3)) throw std::invalid_argument("invalid static retention");
+    }
+
+private:
+    void reset() override {
+        history_.clear();
+        previous_ = {};
+    }
+
+    void process(const Grid& grid, const core::PredictionPacket& prediction) override {
+        const auto& pose = prediction.pose;
+        if (pose.frame_id != grid.frame_id || pose.timestamp_ns != grid.timestamp_ns || !pose.valid ||
+            !core::isFiniteTransform(pose.transform) || !grid.gridValid() ||
+            grid.classes.size() != grid.cellCount() || grid.voxel_size < .05f ||
+            (!grid.evidence.empty() && grid.evidence.size() != grid.cellCount()))
+            throw std::invalid_argument("invalid static occupancy input");
+        if (!continuous(pose, previous_)) reset();
+        auto out = std::make_shared<Grid>(grid);
+        int removed = 0;
+        for (const auto& f : prediction.moving) {
+            // Only transfer observed, confirmed, class-matched voxels to the
+            // dynamic layer. Keep new, ambiguous and unlabelled hits blocking.
+            if (f.coasting || f.confidence < .35f || f.samples.empty()) continue;
+            const auto& b = f.samples.front();
+            if (!(f.category >= 0 && f.category <= 2 && f.w > 0 && f.w <= 30 && f.l > 0 && f.l <= 15 &&
+                  f.height > 0 && f.height <= 10 &&
+                  std::isfinite(b.x + b.y + b.yaw + f.center_z + f.confidence)))
+                throw std::invalid_argument("invalid measured object");
+            const float c = std::cos(b.yaw), s = std::sin(b.yaw), r = .5f * std::hypot(f.w, f.l);
+            const float step = grid.voxel_size;
+            const int x0 = std::max(0, int((b.x - r - grid.origin_x) / step));
+            const int y0 = std::max(0, int((b.y - r - grid.origin_y) / step));
+            for (int i = x0; i < grid.width; ++i) {
+                const float dx = grid.origin_x + (i + .5f) * step - b.x;
+                if (dx > r) break;
+                for (int j = y0; j < grid.height; ++j) {
+                    const float dy = grid.origin_y + (j + .5f) * step - b.y;
+                    if (dy > r) break;
+                    if (std::abs(c * dx + s * dy) > .5f * f.w || std::abs(c * dy - s * dx) > .5f * f.l)
+                        continue;
+                    for (int z = 0; z < grid.depth; ++z) {
+                        if (std::abs(grid.origin_z + (z + .5f) * step - f.center_z) > .5f * f.height)
+                            continue;
+                        auto k = grid.cellIndex(i, j, z);
+                        constexpr int category[] = {-1, 0, 2, 2, 0, 0, 1, 2, 2};
+                        auto cls = out->classes[k];
+                        if (cls > 8 || category[cls] != f.category) continue;
+                        out->classes[k] = 0;
+                        if (!out->evidence.empty()) out->evidence[k] = 0;
+                        ++removed;
+                    }
+                }
+            }
+        }
+
+        // Retain only structural classes, in world coordinates. Never refresh
+        // an old sample's TTL by reprojecting it into the next frame.
+        next_.clear();
+        const float step = grid.voxel_size;
+        if (ttl_ > 0)
+            for (int x = 0; x < grid.width; ++x)
+                for (int y = 0; y < grid.height; ++y) {
+                    const size_t base = grid.cellIndex(x, y, 0);
+                    const float px = grid.origin_x + (x + .5f) * step,
+                                py = grid.origin_y + (y + .5f) * step;
+                    for (int z = 0; z < grid.depth; ++z) {
+                        const auto cls = grid.classes[base + z];
+                        if (cls < 13 || cls > 19 || cls == 17) continue;
+                        Landmark p{0, 0, 0, cls, pose.timestamp_ns};
+                        core::transformPoint(pose.transform, px, py, grid.origin_z + (z + .5f) * step, p.x,
+                                             p.y, p.z);
+                        next_.push_back(p);
+                    }
+                }
+        const auto local = inverse(pose.transform);
+        int retained = 0;
+        for (const auto& p : history_) {
+            if ((pose.timestamp_ns - p.time) * 1e-9 > ttl_) continue;
+            float x, y, z;
+            core::transformPoint(local, p.x, p.y, p.z, x, y, z);
+            int i = std::floor((x - grid.origin_x) / step), j = std::floor((y - grid.origin_y) / step);
+            int h = std::floor((z - grid.origin_z) / step);
+            if (i < 0 || j < 0 || h < 0 || i >= grid.width || j >= grid.height || h >= grid.depth) continue;
+            auto k = grid.cellIndex(i, j, h);
+            if (grid.classes[k] || out->classes[k] || (!grid.evidence.empty() && grid.evidence[k]))
+                continue;
+            out->classes[k] = p.label;
+            next_.push_back(p);
+            ++retained;
+        }
+        previous_ = pose;
+        history_.swap(next_);
+        LOG_INFO_FMT("[StaticOccupancy] frame={} dynamic_voxels={} retained={}", pose.frame_id, removed,
+                     retained);
+        broadcast(out);
+    }
+    float ttl_;
+    core::EgoPosePacket previous_;
+    std::vector<Landmark> history_, next_;
+};
+view::Register<StaticOccupancy> static_grid("static_occupancy");
+} // namespace
+} // namespace lidar_core::nodes::dynamic

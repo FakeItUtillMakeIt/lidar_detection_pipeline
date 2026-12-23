@@ -353,3 +353,79 @@ TEST(PlannerCostmapTest, PotentialFieldCostmapOnlyTrigger) {
 
     planner->stop();
 }
+
+// Regression from staggered barriers: FlashOCC 0.4 m cells, A* 0.5 m nodes.
+// Query the original costmap along every segment, including after smoothing.
+TEST(PlannerCostmapTest, StaggeredBarriersAndMetricTime) {
+    auto planner = std::make_shared<AStarPlanner>();
+    auto config = makePlannerConfig();
+    config.costmap_only = true;
+    config.goal_x = 24;
+    config.enable_boundary = true;
+    config.boundary_left = 4.5f;
+    config.boundary_right = -4.5f;
+    planner->setPlannerConfig(config);
+    ASSERT_TRUE(planner->start());
+    auto map = std::make_shared<OccupancyCostmapNode>();
+    CostmapConfig cc{};
+    cc.resolution = .4f;
+    cc.inflation_radius = .8f;
+    cc.influence_dist = 2;
+    map->setCostmapConfig(cc);
+    auto sink = std::make_shared<CaptureNode<CostmapPacket>>();
+    map->addDownstream(sink);
+    ASSERT_TRUE(map->start());
+    auto grid = std::make_shared<OccupancyPacket>();
+    grid->width = grid->height = 200;
+    grid->depth = 16;
+    grid->origin_x = grid->origin_y = -40;
+    grid->origin_z = -1;
+    grid->voxel_size = .4f;
+    grid->classes.resize(grid->cellCount());
+    for (int offset : {8, 14, 20}) {
+        grid->evidence.assign(grid->cellCount(), 0);
+        for (int x = 115; x < 119; ++x) {
+            for (int y = 88; y < 99; ++y)
+                grid->evidence[grid->cellIndex(x,y,3)] = OccupancyPacket::LidarHit;
+            for (int y = 99; y < 112; ++y)
+                grid->evidence[grid->cellIndex(x+offset,y,3)] = OccupancyPacket::LidarHit;
+        }
+        map->pushData(grid);
+        planner->pushData(sink->last);
+        auto& path = planner->getLatestTrajectory();
+        if (offset == 20) { ASSERT_TRUE(path.is_feasible); }
+        if (!path.is_feasible) {
+            EXPECT_TRUE(path.points.empty());
+            continue;
+        }
+        ASSERT_GT(path.points.size(), 1u);
+        EXPECT_NEAR(path.total_time, path.total_length/config.max_speed, 1e-4);
+        for (size_t i=1; i<path.points.size(); ++i) {
+            const auto& a = path.points[i-1];
+            const auto& b = path.points[i];
+            for (int j=0; j<=50; ++j) {
+                float t = j/50.f;
+                ASSERT_LT(sink->last->cost2DAt(a.x+t*(b.x-a.x),a.y+t*(b.y-a.y)), cc.lethal_threshold);
+            }
+        }
+    }
+}
+
+TEST(PlannerCostmapTest, RejectBlockedStartAndCornerCut) {
+    AStarPlanner planner;
+    auto config = makePlannerConfig();
+    config.costmap_only = true;
+    config.goal_x = 2;
+    planner.setPlannerConfig(config);
+    ASSERT_TRUE(planner.start());
+    auto map = makeCostmapOnlySafeMap();
+    map->origin_x = -.25f;
+    map->origin_y = -10.25f;
+    map->cost_2d[20] = 1;
+    planner.pushData(map);
+    EXPECT_FALSE(planner.isPlanningFeasible());
+    map->cost_2d[20] = 0;
+    for (int index : {19,21,60}) map->cost_2d[index] = 1;
+    planner.pushData(map);
+    EXPECT_FALSE(planner.isPlanningFeasible());
+}

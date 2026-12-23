@@ -29,6 +29,7 @@ struct PIDParams {
     float ki_lateral = 0.0f;      // 横向PID积分增益
     float kd_lateral = 0.05f;     // 横向PID微分增益
 
+    float preview_seconds = 0;    // Timed trajectory lookahead (0 preserves nearest point)
     float max_integral = 1.0f;    // 积分限幅
     float dt = 0.1f;              // 控制周期 (s)
 };

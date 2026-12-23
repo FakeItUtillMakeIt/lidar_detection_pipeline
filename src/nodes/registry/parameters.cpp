@@ -156,6 +156,7 @@ void configureNode(IControlNode& node, const nlohmann::json& params) {
     pid_params.ki_lateral = params.value("ki_lateral", 0.0f);
     pid_params.kd_lateral = params.value("kd_lateral", 0.05f);
     pid_params.max_integral = params.value("max_integral", 1.0f);
+    pid_params.preview_seconds = params.value("preview_seconds", 0.0f);
     pid_params.dt = params.value("dt", 0.1f);
 
     node.setPIDParams(pid_params);

@@ -61,6 +61,8 @@ void addPlan(Perception& out,const core::PlanningPacket& plan) {
         if (!out.path.empty()) out.length+=cv::norm(q-out.path.back());
         out.path.push_back(q);
     }
+    out.start_speed=plan.trajectory.front().speed;
+    out.end_speed=plan.trajectory.back().speed;
     out.state=PlanState::Ready;
 }
 } // namespace
@@ -68,6 +70,8 @@ void addPlan(Perception& out,const core::PlanningPacket& plan) {
 bool PerceptionHistory::push(const std::shared_ptr<core::BasePacket>& packet) {
     if (auto plan=std::dynamic_pointer_cast<core::PlanningPacket>(packet))
         pending_[packet->frame_id].plan=plan;
+    else if (auto predictions=std::dynamic_pointer_cast<core::PredictionPacket>(packet))
+        pending_[packet->frame_id].predictions=predictions;
     else if (auto occ=std::dynamic_pointer_cast<core::OccupancyPacket>(packet))
         pending_[packet->frame_id].occupancy=occ;
     else if (auto tracks=std::dynamic_pointer_cast<core::DetectionPacket>(packet))
@@ -86,6 +90,8 @@ std::shared_ptr<const Perception> PerceptionHistory::sample(const GaussianPacket
     if (it!=pending_.end()) {
         if (it->second.tracks && it->second.tracks->timestamp_ns==frame.timestamp_ns)
             instances=it->second.tracks;
+        if (it->second.predictions && it->second.predictions->timestamp_ns==frame.timestamp_ns)
+            out->predictions=it->second.predictions;
         if (it->second.occupancy) classify(*out,*it->second.occupancy);
         if (it->second.plan) addPlan(*out,*it->second.plan);
     }
@@ -93,7 +99,7 @@ std::shared_ptr<const Perception> PerceptionHistory::sample(const GaussianPacket
     if (frame.reset_map || frame.frame_id!=previous_+1) trails_.clear();
     previous_=frame.frame_id;
     decltype(trails_) next;
-    // Display-only instance tracks never enter Gaussian integration or planning.
+    // Prefer the live observation packet over boxes carried by the map.
     for (const auto& box:instances ? instances->detections : frame.tracks) {
         if (box.track_id<0 || !(box.w>0 && box.l>0 && box.h>0)) continue;
         const V center=world(out->world_from_lidar,{box.x,box.y,box.z});
@@ -232,7 +238,43 @@ void drawRoute(const Perception& data,const View& lens,cv::Mat& image) {
     }
 }
 
-void drawMotion(const Motion& obj,const View& lens,cv::Mat& img,std::vector<cv::Rect>& tags) {
+void drawForecasts(const Perception& data,const View& lens,cv::Mat& image) {
+    if (!data.predictions || data.predictions->moving.empty()) return;
+    const auto& prediction=*data.predictions;
+    const Pixel orange(24,148,255);
+    auto overlay=image.clone();
+    auto project=[&](float x,float y,Point& pt) {
+        return lens.project(world(data.world_from_lidar,{x,y,data.ground(x,y)+.08f}),pt);
+    };
+    for (const auto& actor:prediction.moving) {
+        const int stride=std::max(1,cvRound(1.f/prediction.dt));
+        for (size_t i=stride;i<actor.samples.size();i+=stride) {
+            const auto& b=actor.samples[i];
+            const float c=std::cos(b.yaw),s=std::sin(b.yaw);
+            Point corners[4];
+            bool visible=true;
+            for (int k=0;k<4;++k) {
+                float x=(k==0 || k==3 ? -1.f : 1.f)*(.5f*actor.w+b.margin);
+                float y=(k<2 ? -1.f : 1.f)*(.5f*actor.l+b.margin);
+                visible &= project(b.x+c*x-s*y,b.y+s*x+c*y,corners[k]);
+            }
+            if (visible) cv::fillConvexPoly(overlay,corners,4,orange,cv::LINE_AA);
+        }
+    }
+    cv::addWeighted(overlay,.22,image,.78,0,image);
+    for (const auto& actor:prediction.moving) {
+        for (size_t i=1;i<actor.samples.size();++i) {
+            const auto& a=actor.samples[i-1];
+            const auto& b=actor.samples[i];
+            Point from,to;
+            if (project(a.x,a.y,from) && project(a.x+.65f*(b.x-a.x),a.y+.65f*(b.y-a.y),to))
+                cv::line(image,from,to,orange,2,cv::LINE_AA);
+        }
+    }
+}
+
+void drawMotion(const Motion& obj,const View& lens,cv::Mat& img,std::vector<cv::Rect>& tags,
+                Pixel trail=motion) {
     Point center;
     const cv::Rect screen({},img.size());
     if (obj.history.empty() || cv::norm(obj.history.back()-lens.eye)>38 ||
@@ -253,8 +295,8 @@ void drawMotion(const Motion& obj,const View& lens,cv::Mat& img,std::vector<cv::
         const float visible=std::min(1.f,(5.f-span)/length);
         Point a,b;
         if (lens.project(from+offset,a) && lens.project(from+offset+visible*(to-from),b)) {
-            cv::line(img,a,b,motion,1,cv::LINE_AA);
-            cv::circle(img,a,2,motion,-1,cv::LINE_AA);
+            cv::line(img,a,b,trail,1,cv::LINE_AA);
+            cv::circle(img,a,2,trail,-1,cv::LINE_AA);
         }
         span+=length;
         if (span>=5.f) break;
@@ -285,9 +327,11 @@ void paintPerception(const Perception& data,Layers layers,const MeshView& camera
     const View lens(camera);
     if (layers==Layers::All) {
         tint(data,lens,depth,image);
+        drawForecasts(data,lens,image);
         std::vector<cv::Rect> tags;
         for (auto& actor:data.moving) drawMotion(actor,lens,image,tags);
-        for (auto& actor:data.instances) drawMotion(actor,lens,image,tags);
+        for (auto& actor:data.instances)
+            drawMotion(actor,lens,image,tags,data.predictions ? Pixel(48,235,255) : motion);
     }
     drawRoute(data,lens,image);
 }
@@ -302,12 +346,18 @@ void paintLegend(const Perception& data,Layers layers,cv::Mat& image) {
         cv::addWeighted(region,.22,cv::Mat(region.size(),region.type(),cv::Scalar(36,26,16)),
                         .78,0,region);
     };
-    panel(14,156);
+    const bool timed=data.predictions && active && image.cols>=830;
+    panel(14,timed ? 288 : 156);
     cv::rectangle(image,{14,14,4,32},active ? route : unknown,-1);
     cv::putText(image,status,{28,36},cv::FONT_HERSHEY_SIMPLEX,.53,{252,252,252},1,cv::LINE_AA);
+    if (timed) {
+        const auto speeds=cv::format("%.1f > %.1f m/s",data.start_speed,data.end_speed);
+        cv::putText(image,speeds,{162,35},cv::FONT_HERSHEY_SIMPLEX,.44,{245,245,245},1,cv::LINE_AA);
+    }
     if (layers!=Layers::All || image.cols<600) return;
-    int x=image.cols-393;
-    panel(x,379);
+    const bool forecast=data.predictions && image.cols>=740;
+    int x=image.cols-(forecast ? 503 : 393);
+    panel(x,forecast ? 489 : 379);
     auto mark=[&](const char* text,Pixel color,int advance) {
         cv::circle(image,{x+14,30},4,color,-1,cv::LINE_AA);
         cv::putText(image,text,{x+24,35},cv::FONT_HERSHEY_SIMPLEX,.42,{247,247,247},1,cv::LINE_AA);
@@ -319,6 +369,7 @@ void paintLegend(const Perception& data,Layers layers,cv::Mat& image) {
         mark("Occupied",obstacle,107);
         mark("Unknown",unknown,106);
     }
-    mark("Tracks",motion,0);
+    mark("Tracks",motion,92);
+    if (forecast) mark("Forecast",Pixel(24,148,255),0);
 }
 } // namespace lidar_core::nodes::view

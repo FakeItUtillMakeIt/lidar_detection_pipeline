@@ -17,6 +17,7 @@ mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--online', type=int, choices=[294, 518], help='TensorRT input height')
 mode.add_argument('--planning', action='store_true', help='native FlashOCC, tracks, A* and online depth')
 mode.add_argument('--vision', action='store_true', help='six cameras only, no LiDAR or tracks')
+mode.add_argument('--dynamic', action='store_true', help='space-time planning and forecasts')
 mode.add_argument('--fusion', choices=['raw', 'sscrs'], help='FlashOCC with LiDAR evidence and optional SSC-RS')
 mode.add_argument('--raw', action='store_true', help='skip depth caches and annotations')
 args = parser.parse_args()
@@ -26,6 +27,9 @@ path = Path(f'../config/{group}/pipeline_gaussian_{name}.json')
 if args.fusion:
     suffix = 'sscrs_' if args.fusion == 'sscrs' else ''
     path = Path(f'../config/integrated/pipeline_fusion_{suffix}gaussian_planning.json')
+    (args.work / 'fusion').touch()
+if args.dynamic:
+    path = Path('../config/integrated/pipeline_dynamic_planning.json')
     (args.work / 'fusion').touch()
 if args.vision:
     path = Path('../config/integrated/pipeline_vision_gaussian_planning.json')
@@ -53,7 +57,7 @@ if args.vision or args.fusion:
             not nodes['astar_planner'].get('costmap_only') or mapping.get('use_tracks') or
             mapping.get('tracks_file') or 'track_replay' in nodes or 'detection_infer' in nodes):
         raise SystemExit('Instance tracks should only feed the free-view overlay')
-if args.online or args.planning or args.vision or args.fusion:
+if args.online or args.planning or args.vision or args.fusion or args.dynamic:
     if mapping.get('depth_dir') or mapping.get('surface_dir'):
         raise SystemExit('Online configuration must not use cached depth')
     if args.online == 294:
@@ -110,7 +114,8 @@ if 'depth_engine' in mapping:
         if len(times) != 40:
             raise SystemExit(f'Missing measurements for {metric}')
         print(f'{metric} mean={sum(times)/len(times):.2f} p95={times[37]:.2f}')
-if any(n['type'] == 'astar_planner' for n in params):
+dynamic = any(n['type'] == 'spacetime_planner' for n in params)
+if dynamic or any(n['type'] == 'astar_planner' for n in params):
     occ = re.findall(r'\[FlashOCC\] frame=(\d+) cameras=6 inference_ms=([\d.]+) total_ms=([\d.]+)', log)
     if [i for i, _, _ in occ] != list(map(str, range(40))):
         raise SystemExit('Missing online FlashOCC outputs or unexpected frame order')
@@ -135,6 +140,20 @@ if any(n['type'] == 'astar_planner' for n in params):
         print('Mean hits=%.1f added=%.1f cleared=%.1f ssc_labels=%.1f ssc_added=%.1f fusion_ms=%.2f' % tuple(means))
     overlays = re.findall(r'\[Perception\] frame=(\d+) occ=true path_points=(\d+) moving=(\d+)', log)
     plans = re.findall(r'Generated trajectory: points=(\d+), feasible=(\w+), .*costmap_used=true', log)
+    if dynamic:
+        expected = list(map(str, range(40)))
+        preds = re.findall(r'\[Prediction\] frame=(\d+) moving=(\d+)', log)
+        forecasts = re.findall(r'\[Perception\] frame=(\d+) .* forecasts=(\d+)', log)
+        static = re.findall(r'\[StaticOccupancy\] frame=(\d+) dynamic_voxels=(\d+) retained=(\d+)', log)
+        profiles = re.findall(r'\[SpaceTime\] frame=(\d+) status=(.*?) points=(\d+)', log)
+        if (any([v[0] for v in series] != expected for series in (preds, static, profiles))
+                or preds != forecasts or not any(int(v[1]) for v in preds)
+                or not any(int(v[1]) and int(v[2]) for v in static)):
+            raise SystemExit('Missing or mismatched predictions, static layer, or profiles')
+        plans = [(count, 'false' if status == 'No feasible profile' else 'true')
+                 for _,status,count in profiles]
+        if any(int(count) != (16 if valid == 'true' else 0) for count,valid in plans):
+            raise SystemExit('Unexpected dynamic trajectory length')
     if vision or fusion is not None:
         extracted = re.findall(r'\[Instances\] frame=(\d+) boxes=(\d+) extract_ms=([\d.]+)', log)
         tracked = re.findall(r'\[InstanceTracks\] frame=(\d+) tracked=(\d+) speeds=(\d+) track_ms=([\d.]+)', log)
@@ -143,9 +162,9 @@ if any(n['type'] == 'astar_planner' for n in params):
                 [(x[0],x[1]) for x in tracked] != [(x[0],x[1]) for x in extracted] or
                 [x[:3] for x in tracked] != displayed or int(tracked[0][2]) != 0 or
                 not any(int(x[2]) > 0 for x in tracked) or
-                re.search(r'\[GaussianMap\] frame=.* boxes=[1-9]',log) or
+                bool(re.search(r'\[GaussianMap\] frame=.* boxes=[1-9]',log)) != dynamic or
                 'track_replay' in log or 'DetectionInferNode' in log):
-            raise SystemExit('Missing or mismatched display-only occupancy tracks')
+            raise SystemExit('Missing or mismatched occupancy tracks')
         elapsed = sum(float(a[2])+float(b[3]) for a,b in zip(extracted,tracked))/40
         print(f'Instance tracking: {sum(int(x[1]) for x in tracked)} observations, '
               f'{sum(int(x[2]) for x in tracked)} with speed, extraction + tracking mean={elapsed:.2f} ms')

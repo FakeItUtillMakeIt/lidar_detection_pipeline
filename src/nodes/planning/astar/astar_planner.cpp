@@ -168,6 +168,17 @@ core::Trajectory AStarPlanner::generateTrajectory(
                  ego_state.x, ego_state.y, config_.goal_x, config_.goal_y,
                  obstacles.size(), costmap_used);
 
+    if (!(config_.max_speed > 0 && std::isfinite(config_.max_speed)) ||
+        !std::isfinite(config_.goal_x) || !std::isfinite(config_.goal_y) ||
+        config_.goal_x < 0 || config_.goal_x >= astar_params_.grid_resolution*astar_params_.max_grid_x ||
+        std::abs(config_.goal_y) >= astar_params_.grid_resolution*astar_params_.max_grid_y/2 ||
+        (costmap && (!costmap_used || !std::isfinite(costmap->resolution) ||
+                     costmap->resolution <= 0 || !std::isfinite(costmap->origin_x) ||
+                     !std::isfinite(costmap->origin_y)))) {
+        trajectory.status = "Invalid planning input";
+        return trajectory;
+    }
+
     // 创建障碍物网格与通行代价网格
     std::vector<std::vector<bool>> obstacle_grid;
     std::vector<std::vector<float>> traversal_cost;
@@ -179,9 +190,12 @@ core::Trajectory AStarPlanner::generateTrajectory(
     worldToGrid(ego_state.x, ego_state.y, start_gx, start_gy);
     worldToGrid(config_.goal_x, config_.goal_y, goal_gx, goal_gy);
 
-    // 限制在网格范围内
-    goal_gx = std::min(goal_gx, astar_params_.max_grid_x - 1);
-    goal_gy = std::min(goal_gy, astar_params_.max_grid_y - 1);
+    if (goal_gx >= astar_params_.max_grid_x || goal_gy < 0 ||
+        goal_gy >= astar_params_.max_grid_y || obstacle_grid[start_gx][start_gy] ||
+        obstacle_grid[goal_gx][goal_gy]) {
+        trajectory.status = "Blocked or invalid endpoint";
+        return trajectory;
+    }
 
     LOG_INFO_FMT("[AStarPlanner] Grid: start=({},{}), goal=({},{}), grid_size={}x{}", 
                  start_gx, start_gy, goal_gx, goal_gy, 
@@ -202,11 +216,7 @@ core::Trajectory AStarPlanner::generateTrajectory(
     LOG_INFO_FMT("[AStarPlanner] Found path with {} points", grid_path.size());
 
     // 转换为轨迹
-    trajectory = convertToTrajectory(grid_path, ego_state);
-    trajectory.is_feasible = true;
-    trajectory.status = "Path found";
-
-    return trajectory;
+    return convertToTrajectory(grid_path, ego_state, obstacle_grid);
 }
 
 bool AStarPlanner::astarSearch(
@@ -295,7 +305,8 @@ bool AStarPlanner::astarSearch(
             }
 
             // 检查障碍物
-            if (obstacle_grid[nx][ny]) {
+            if (obstacle_grid[nx][ny] ||
+                (dx[i] && dy[i] && (obstacle_grid[nx][current.y] || obstacle_grid[current.x][ny]))) {
                 continue;
             }
 
@@ -395,27 +406,27 @@ void AStarPlanner::createObstacleGrid(
                     costmap->cost_2d[static_cast<size_t>(cx) *
                                          static_cast<size_t>(costmap->height) +
                                      static_cast<size_t>(cy)];
-                if (!(cell_cost > 0.0f)) {
+                if (cell_cost <= 0.0f) {
                     continue;
                 }
-                const float wx = costmap->origin_x +
-                                 (static_cast<float>(cx) + 0.5f) * costmap->resolution;
-                const float wy = costmap->origin_y +
-                                 (static_cast<float>(cy) + 0.5f) * costmap->resolution;
-                int gx = 0;
-                int gy = 0;
-                worldToGrid(wx, wy, gx, gy);
-                if (gx < 0 || gx >= astar_params_.max_grid_x ||
-                    gy < 0 || gy >= astar_params_.max_grid_y) {
-                    continue;
-                }
-                if (cell_cost >= costmap->lethal_threshold) {
-                    grid[gx][gy] = true;
-                    lethal_cells++;
-                } else {
-                    traversal_cost[gx][gy] =
-                        std::max(traversal_cost[gx][gy], std::min(cell_cost, 1.0f));
-                    cost_cells++;
+                // A source cell can overlap several planner cells. The latter
+                // are centred on gridToWorld(), including on the negative Y side.
+                const double r = astar_params_.grid_resolution;
+                const double step = costmap->resolution;
+                const double x = (costmap->origin_x + cx*step)/r;
+                const double y = (costmap->origin_y + cy*step)/r + astar_params_.max_grid_y/2;
+                const int x0 = std::clamp(std::floor(x+.5), 0., double(grid.size()));
+                const int y0 = std::clamp(std::floor(y+.5), 0., double(grid.front().size()));
+                const int x1 = std::clamp(std::ceil(x+step/r+.5), 0., double(grid.size()));
+                const int y1 = std::clamp(std::ceil(y+step/r+.5), 0., double(grid.front().size()));
+                for (int gx=x0; gx<x1; ++gx) for (int gy=y0; gy<y1; ++gy) {
+                    if (!std::isfinite(cell_cost) || cell_cost >= costmap->lethal_threshold) {
+                        grid[gx][gy] = true;
+                        ++lethal_cells;
+                    } else {
+                        traversal_cost[gx][gy] = std::max(traversal_cost[gx][gy], cell_cost);
+                        ++cost_cells;
+                    }
                 }
             }
         }
@@ -446,55 +457,52 @@ void AStarPlanner::createObstacleGrid(
 
 core::Trajectory AStarPlanner::convertToTrajectory(
     const std::vector<std::pair<int, int>>& grid_path,
-    const core::EgoState& ego_state) {
-    
+    const core::EgoState& ego_state,
+    const std::vector<std::vector<bool>>& blocked) {
     core::Trajectory trajectory;
-    std::vector<core::PathPoint> path_points;
-
-    // 将网格路径转换为世界坐标
-    for (size_t i = 0; i < grid_path.size(); i++) {
-        float wx, wy;
-        gridToWorld(grid_path[i].first, grid_path[i].second, wx, wy);
-
-        core::PathPoint pt;
-        pt.x = wx;
-        pt.y = wy;
-        pt.z = 0.0f;
-
-        // 计算航向角
-        if (i > 0) {
-            float prev_wx, prev_wy;
-            gridToWorld(grid_path[i-1].first, grid_path[i-1].second, prev_wx, prev_wy);
-            pt.heading = std::atan2(wy - prev_wy, wx - prev_wx);
-        } else {
-            pt.heading = ego_state.heading;
-        }
-
-        pt.curvature = 0.0f;
-        pt.speed = config_.max_speed;
-        pt.acceleration = 0.0f;
-        pt.relative_time = static_cast<float>(i) * astar_params_.grid_resolution / config_.max_speed;
-
-        path_points.push_back(pt);
+    auto& points = trajectory.points;
+    for (auto [x,y] : grid_path) {
+        points.emplace_back();
+        gridToWorld(x, y, points.back().x, points.back().y);
     }
 
-    // 平滑轨迹
-    smoothTrajectory(path_points);
-
-    trajectory.points = path_points;
-    
-    // 计算轨迹总长度和时间
-    if (!path_points.empty()) {
-        trajectory.total_time = path_points.back().relative_time;
-        trajectory.total_length = 0.0f;
-        for (size_t i = 1; i < path_points.size(); ++i) {
-            trajectory.total_length += distanceBetweenPoints(
-                path_points[i-1].x, path_points[i-1].y,
-                path_points[i].x, path_points[i].y
-            );
+    // Conservative swept check: each short segment's bounding rectangle
+    // must be entirely free. If a shortcut cuts a corner keep the raw path.
+    auto valid = [&](const auto& path) {
+        for (size_t i=1; i<path.size(); ++i) {
+            int x0,y0,x1,y1;
+            worldToGrid(path[i-1].x,path[i-1].y,x0,y0);
+            worldToGrid(path[i].x,path[i].y,x1,y1);
+            for (int x=std::min(x0,x1); x<=std::max(x0,x1); ++x)
+                for (int y=std::min(y0,y1); y<=std::max(y0,y1); ++y)
+                    if (blocked[x][y]) return false;
         }
+        return true;
+    };
+    auto smooth = points;
+    smoothTrajectory(smooth);
+    if (valid(smooth)) points.swap(smooth);
+    else if (!valid(points)) {
+        points.clear();
+        trajectory.status = "Collision after validation";
+        return trajectory;
     }
 
+    for (size_t i=0; i<points.size(); ++i) {
+        auto& p = points[i];
+        p.speed = config_.max_speed;
+        p.heading = ego_state.heading;
+        if (!i) continue;
+        const auto& prev = points[i-1];
+        float ds = distanceBetweenPoints(p.x,p.y,prev.x,prev.y);
+        trajectory.total_length += ds;
+        p.relative_time = trajectory.total_length / config_.max_speed;
+        p.heading = std::atan2(p.y-prev.y, p.x-prev.x);
+        if (ds>0) p.curvature = std::remainder(p.heading-prev.heading, 2.f*float(M_PI))/ds;
+    }
+    trajectory.total_time = points.back().relative_time;
+    trajectory.is_feasible = true;
+    trajectory.status = "Path found";
     return trajectory;
 }
 
@@ -503,7 +511,6 @@ void AStarPlanner::smoothTrajectory(std::vector<core::PathPoint>& trajectory) {
 
     // 简单的移动平均平滑
     std::vector<core::PathPoint> smoothed = trajectory;
-    int window_size = 3;
 
     for (size_t i = 1; i < trajectory.size() - 1; ++i) {
         smoothed[i].x = (trajectory[i-1].x + trajectory[i].x + trajectory[i+1].x) / 3.0f;
@@ -525,8 +532,8 @@ void AStarPlanner::gridToWorld(int gx, int gy, float& wx, float& wy) {
 }
 
 void AStarPlanner::worldToGrid(float wx, float wy, int& gx, int& gy) {
-    gx = static_cast<int>(wx / astar_params_.grid_resolution);
-    gy = static_cast<int>(wy / astar_params_.grid_resolution) + astar_params_.max_grid_y / 2;
+    gx = std::lround(wx / astar_params_.grid_resolution);
+    gy = std::lround(wy / astar_params_.grid_resolution) + astar_params_.max_grid_y / 2;
 }
 
 // 注册节点

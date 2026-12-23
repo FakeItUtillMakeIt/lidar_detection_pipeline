@@ -74,7 +74,7 @@ public:
     Producer producer = Producer::Unspecified;
     std::vector<uint8_t> confidence;  // Optional top-class softmax, scaled to 0..255.
     // Obstacle evidence independent of semantic class (0 may have a measured hit).
-    enum Evidence : uint8_t { LidarHit = 1, SscCompletion = 2 };
+    enum Evidence : uint8_t { LidarHit = 1, SscCompletion = 2, LidarFree = 4 };
     std::vector<uint8_t> evidence;
 
     bool obstacleEvidence(size_t index) const {

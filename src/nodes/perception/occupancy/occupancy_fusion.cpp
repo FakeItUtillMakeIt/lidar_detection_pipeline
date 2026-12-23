@@ -208,6 +208,11 @@ private:
                 cls = 0;
                 ++stats.cleared;
             }
+            // Preserve free rays for clearing prior static observations.
+            if (!g.evidence[i] && cells[i].rays >= free_rays_ && !obstacle(cls)) {
+                g.evidence[i] = Grid::LidarFree;
+                continue;
+            }
             if (!ssc || !cells[i].near_hit || obstacle(cls)) continue;
             const int x = i/g.depth/g.height, y = (i/g.depth)%g.height, z = i%g.depth;
             const float xc = g.origin_x+(x+.5f)*step, yc = g.origin_y+(y+.5f)*step;

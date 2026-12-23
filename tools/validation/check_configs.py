@@ -111,6 +111,18 @@ def validate(config, work_dir, models_only=False):
                     params[src].get("max_camera_skew_ms", 0) <= 0 or
                     params[src]["camera_manifest"] != params["infer"].get("timestamp_manifest")):
                 raise ValueError(f"{name} requires LiDAR-time camera alignment and matching manifests")
+    pairs = {
+        'motion_predictor': ['occupancy_instance_tracker', 'pose_estimator'],
+        'static_occupancy': ['motion_predictor', 'occupancy_fusion'],
+        'spacetime_planner': ['motion_predictor', 'occupancy_costmap'],
+    }
+    for name, kind in nodes.items():
+        if kind not in pairs:
+            continue
+        inputs = sorted(nodes[e['from']] for e in config['edges'] if e['to']==name)
+        if inputs != pairs[kind] and not (kind == 'static_occupancy'
+                and inputs == ['flashocc_trt_infer', 'motion_predictor']):
+            raise ValueError(f"unexpected {kind} inputs {inputs}")
     reached = set()
     pending = ["source"]
     while pending:

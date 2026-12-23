@@ -90,7 +90,8 @@ private:
     // 将网格路径转换为轨迹
     core::Trajectory convertToTrajectory(
         const std::vector<std::pair<int, int>>& grid_path,
-        const core::EgoState& ego_state);
+        const core::EgoState& ego_state,
+        const std::vector<std::vector<bool>>& blocked);
 
     // 平滑轨迹
     void smoothTrajectory(std::vector<core::PathPoint>& trajectory);

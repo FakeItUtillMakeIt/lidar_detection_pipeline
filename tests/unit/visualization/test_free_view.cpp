@@ -421,6 +421,24 @@ TEST(FreeView, InstanceOverlayUsesOnlyMatchingSamplesAndRetainsStationaryBoxes) 
     EXPECT_TRUE(frame.tracks.empty());
 }
 
+TEST(FreeView, ForecastRequiresFrameAndTimestamp) {
+    PerceptionHistory history;
+    GaussianPacket frame;
+    frame.frame_id=8;
+    frame.timestamp_ns=900;
+    auto p=std::make_shared<core::PredictionPacket>();
+    p->frame_id=8;
+    p->timestamp_ns=899;
+    EXPECT_TRUE(history.push(p));
+    EXPECT_FALSE(history.sample(frame)->predictions);
+    p->frame_id=frame.frame_id=9;
+    p->timestamp_ns=frame.timestamp_ns;
+    EXPECT_TRUE(history.push(p));
+    EXPECT_EQ(history.sample(frame)->predictions,p);
+    frame.frame_id=10;
+    EXPECT_FALSE(history.sample(frame)->predictions);
+}
+
 TEST(FreeView, MovingBoxesCompensateEgoMotionAndReset) {
     PerceptionHistory history;
     GaussianPacket frame;
