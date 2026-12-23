@@ -1,12 +1,50 @@
 # LiDAR Detection Pipeline
 
-面向 LiDAR 点云的 C++17 流水线，支持 PointPillars 检测、SSC-RS 激光雷达占用、FlashOCC 六相机占用、跟踪、时序地图和路径规划。感知与可视化可以分开构建。自由视角示例使用六路相机和点云建图，可在同一画面展示占用、目标轨迹和 A* 路径。
+这套 C++17 流水线通过 JSON 配置组合感知、跟踪、建图、规划和控制节点，支持纯 LiDAR、六相机纯视觉和激光与视觉融合。可单独运行感知，也可在高斯自由视角中查看语义占用、目标轨迹和 A* 路径。
+
+[系统架构](#架构) · [快速开始](#快速开始) · [选择运行场景](#选择运行场景) · [管线实现](#管线实现) · [编译与验证](#编译与验证) · [性能](#性能)
 
 [![nuScenes scene-0103 自由视角回放，蓝色 A* 路径绕开前方车辆，红色标出占用区域，紫色框标出跟踪目标](resource/planning.png)](resource/planning.mp4)
 
 [查看规划演示视频](resource/planning.mp4) · [查看原图](resource/planning.png) · [运行配置](config/integrated/pipeline_gaussian_planning.json) · [复现步骤](#自由视角与规划叠加)
 
 画面截自 nuScenes `scene-0103` 回放的第 1.60 秒。红色占用区域由 FlashOCC 在线推理生成，蓝色路径由 A* 在线计算，紫色目标轨迹来自 nuScenes 标注回放。视频为 960 × 540、30 FPS，时长约 4 秒。
+
+## 架构
+
+[激光与视觉融合管线](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json)将六路相机的视觉占用、激光点云的语义补全结果和实测障碍信息融合为统一语义占用，再分别用于路径规划和目标跟踪。图中**实线表示当前数据流，虚线表示尚未实现的动态避障分支**。
+
+```text
+六路相机 ──→ FlashOCC 视觉占用 ──┐
+激光雷达 ──→ SSC-RS 语义补全 ────┼──→ 统一语义占用
+激光雷达 ──→ 实测障碍与空闲空间 ─┘          │
+         ┌──────────────────────────────────┴──────────────┐
+         ↓                                                 ↓
+  当前帧占用栅格                                     动态目标提取
+         │                                                 ↓
+         │                                           3D 目标框拟合
+         │                                                 ↓
+         │                                           OC-SORT 跟踪
+         │                                                 ↓
+         │                                          速度与方向估计 ───────┐
+         ├┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┐                        ┊              │
+         ↓                        ↓                        ↓              │
+   BEV 代价地图             静态占用地图             未来轨迹预测         │
+         │                        ┊                        ┊              │
+         │                        ↓                        ┊              │
+         │                  动态代价地图 ←┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┘              │
+         │                        ┊                                       │
+         │                        ↓                                       │
+         └─────────────────→ A* 路径规划                                  │
+                                  ↓                                       │
+                             高斯可视化 ←─────── 目标框与历史轨迹 ────────┘
+```
+
+- **当前规划**使用当前帧的鸟瞰（BEV）代价地图。车辆和行人所在的占用格会影响 A* 路径。跟踪器估计的速度、方向和历史轨迹只供显示。
+- **虚线分支**需要从占用中分离静态环境，并预测动态目标的未来轨迹。两者生成动态代价地图后，规划器才能利用目标的预期位置避障。
+- **高斯可视化**用六路图像、点云、外部位姿和在线深度建图，叠加占用、目标和规划路径。建图目标为 10 Hz，独立渲染目标为 30 Hz。
+
+[查看各配置的输入与输出](#视觉与融合规划) · [查看纯 LiDAR 管线](#纯-lidar-检测与规划) · [运行融合示例](#激光与视觉融合占用)
 
 ## 快速开始
 
@@ -66,24 +104,94 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 - [势场法和 A* 的比较](docs/algorithms/compare.md)
 - [历史设计](docs/superpowers/specs/) · [实现计划](docs/superpowers/plans/)
 
-## 架构
+## 管线实现
 
-管线由 JSON 的 `nodes` 和 `edges` 定义。应用按 ID 查找输入节点 `source` 和推理入口 `infer`。当同一帧需要送往多个分支时，可将 `infer` 配置为 `cloud_fanout`。
+[`lidar_app`](apps/lidar_app/main.cpp) 读取 [JSON 配置](config/)，由 [`Pipeline::buildFromJson`](src/core/pipeline_manager.cpp) 按 `nodes` 中的类型创建节点，再按 `edges` 连线。应用从 `source` 读取点云包或相机帧包，交给 `infer`。单路推理可直接使用模型节点，多路点云处理由 `cloud_fanout` 分发同一帧。
 
-- **同步模式**在主线程读取点云并调用推理入口。
-- **异步模式**用 `--async` 启动读取线程和推理线程，二者通过有界队列传递点云。`--queue` 设置队列容量，默认为 3 帧。
-- **分支执行顺序**由连线顺序决定。`Node::broadcast` 依次调用下游的 `pushData`，普通文件输出也在调用线程执行。在线深度模式下，高斯建图使用异步任务，自由视角渲染在独立线程上运行。
+### 视觉与融合规划
 
-### 感知、规划与显示
+以下示例从 nuScenes 文件回放传感器数据，运行时用 TensorRT 从六路图像计算 FlashOCC 占用。各配置的区别在于点云是否参与占用融合、目标轨迹的来源，以及 A* 使用哪些输入。
 
-```text
-点云 → SSC-RS 占用 → 代价地图 ──────────────┐
-点云 → PointPillars 检测 → 跟踪 → 属性 ─────┴→ 规划器 → 轨迹图 / 控制器
+| 配置 | 占用来源 | A* 输入 | 建图几何参考 | 目标轨迹 |
+|---|---|---|---|---|
+| [纯视觉仅规划](config/planning/pipeline_vision_planning.json) | FlashOCC | 代价地图 | 关闭建图 | 无 |
+| [纯视觉与显示](config/integrated/pipeline_vision_gaussian_planning.json) | FlashOCC | 代价地图 | 占用表面 | 占用聚类与跟踪 |
+| [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) | FlashOCC + 点云命中与空闲射线 | 代价地图 | 点云 | 占用聚类与跟踪 |
+| [SSC-RS 融合](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | 基础融合 + 激光语义补全 | 代价地图 | 点云 | 占用聚类与跟踪 |
+| [首页视频](config/integrated/pipeline_gaussian_planning.json) | FlashOCC | 代价地图和标注目标 | 点云 | `track_replay` 回放标注 |
+
+<details>
+<summary>展开 SSC-RS 融合配置的节点连线图</summary>
+
+实线对应 JSON 中的节点连线，虚线表示节点从文件读取的额外输入。基础融合省去 SSC-RS 分支。
+
+```mermaid
+flowchart TB
+    source["LiDAR 点云"] --> infer["同帧分发 cloud_fanout"]
+    infer --> sscrs["SSC-RS 激光占用"]
+    sscrs --> fusion["占用融合 occupancy_fusion"]
+    infer -->|帧号与时间戳| occ_infer["FlashOCC 视觉占用"]
+    cameras["六路图像与标定"] -.-> occ_infer
+    occ_infer --> fusion
+    infer -->|实测点云| fusion
+    fusion --> costmap["BEV 代价地图"]
+    costmap --> planner["A* 路径规划"]
+    fusion -->|语义占用| map_vis["自由视角渲染 30 Hz"]
+    planner -->|路径| map_vis
+    fusion --> instances["语义聚类与三维框拟合"]
+    instances --> instance_tracks["分类别 OC-SORT 跟踪"]
+    pose_estimator["外部位姿 poses.csv"] --> instance_tracks
+    instance_tracks -->|目标框、速度与轨迹| map_vis
+    fusion -->|帧号| pose_estimator
+    pose_estimator --> map["高斯建图 10 Hz"]
+    infer -->|几何参考| map
+    cameras -.->|纹理与在线深度估计| map
+    map -->|场景快照| map_vis
 ```
 
-这是 [SSC-RS 联合规划](config/planning/pipeline_sscrs_astar.json)的数据流。占用分支先提供同帧代价地图，跟踪分支再触发规划。只运行感知时可以关闭可视化。
+</details>
 
-[自由视角规划示例](config/integrated/pipeline_gaussian_planning.json)使用另一组输入。六路图像和点云用于高斯建图，深度由 TensorRT 在线估计。FlashOCC 从六路图像在线预测占用，代价地图与 A* 路径在运行时计算。目标轨迹从标注文件回放。渲染器叠加占用、目标和路径，深度补点不会写回规划代价地图。该示例没有连接控制器。
+[纯视觉模式](#纯视觉占用与规划)由 `flashocc_camera_source` 直接触发 FlashOCC，跳过点云分发和融合。[融合模式](#激光与视觉融合占用)以激光采集时刻为基准，先取得同帧模型预测，再由点云触发 `occupancy_fusion`，在 FlashOCC 的 0.4 米网格中合并证据。两种模式都用 [`OccupancyPacket`](include/lidar_core/messages/packet.h) 向下游传递占用。
+
+在纯视觉、基础融合和 SSC-RS 融合的高斯显示配置中，A* **只读取占用代价地图**。这三份配置都关闭了控制输出，跟踪和建图共用 `pose_estimator` 按帧号从 `poses.csv` 读取的外部位姿。
+
+- **规划分支**使用 `occupancy_costmap` 将三维占用投影到鸟瞰代价地图。A* 收到 `CostmapPacket` 就开始规划（`costmap_only=true`），目标点在车前 24 米。规划器通过 `PlanningPacket` 输出路径及其可行性。车辆和行人通过占用影响路径。
+- **在线跟踪分支**先用 `occupancy_instance_extractor` 从语义占用拟合三维框，再由 `occupancy_instance_tracker` 结合外部位姿补偿自车运动。跟踪结果只送到 `free_view_visualizer`，不参与规划或高斯建图。详见[占用目标框与跟踪](#占用目标框与跟踪)。
+- **建图分支**通过 `gaussian_map` 融合外部位姿、六路图像和几何参考。Depth Anything V2 在线估计的深度仅用于补充场景表面。渲染器将场景快照与同帧占用、目标和路径叠加，深度补点不写回代价地图。
+
+首页视频使用独立的[标注回放配置](#自由视角与规划叠加)。点云触发视觉推理并提供建图几何，`tracks.json` 中的标注目标同时送给 A* 和高斯地图。该配置未启用 `occupancy_fusion` 或在线跟踪。
+
+### 纯 LiDAR 检测与规划
+
+[默认 UDP 管线](config/integrated/pipeline.json)使用 PointPillars 检测、OC-SORT 跟踪和速度估计，将目标送入势场规划器。[SSC-RS 与 A*](config/planning/pipeline_sscrs_astar.json) 和 [SSC-RS 与势场法](config/planning/pipeline_sscrs_pf.json) 额外加入占用分支。
+
+<details>
+<summary>展开纯 LiDAR 联合规划配置的节点连线图（A*）</summary>
+
+```mermaid
+flowchart TB
+    source["LiDAR 点云"] --> infer["同帧分发 cloud_fanout"]
+    infer --> occ_infer["SSC-RS 激光占用"]
+    occ_infer --> costmap["BEV 代价地图"]
+    costmap --> planner["A* 路径规划"]
+    infer --> det_infer["PointPillars 检测"]
+    det_infer --> tracker["OC-SORT 跟踪"]
+    tracker --> attribute["速度估计"]
+    attribute --> planner
+    attribute --> file_output["检测结果文件"]
+    attribute --> bev_vis["检测俯视图"]
+    planner --> traj_vis["规划轨迹图"]
+    planner --> controller["PID 控制器"]
+```
+
+</details>
+
+联合规划器先缓存同帧代价地图，再由跟踪和速度估计后的 `DetectionPacket` 触发规划。快速开始的[双分支感知](config/occupancy/pipeline_perception.json)仅执行占用和检测。[时序局部占用地图](#时序局部占用地图跨帧)是另一组配置，使用位姿对齐多帧占用，维护滚动体素地图。
+
+### 调度与渲染频率
+
+- 默认由主线程读取并处理每帧数据。[`--async`](src/core/async_pipeline.cpp) 将读取和推理分到两个线程，`--queue` 设置有界队列容量，默认 3 帧。[`Node::broadcast`](src/core/node.cpp) 仍按连线顺序依次调用下游节点，因此图中的多个模型按顺序执行。
+- 上述高斯规划配置以 **10 Hz 建图、30 Hz 独立渲染** 为目标。两份融合配置还启用 `depth_in_map_worker`，把深度估计放入建图任务。渲染线程使用 250 ms 显示缓冲，在相邻快照间插值自车位姿。插值不会增加感知或规划的更新次数。详见[调度参数](docs/visualization/free_view.md#10-hz-建图与-30-hz-渲染)和[回放实测](#自由视角与规划)。
 
 ### PointPillars 检测数据流
 
@@ -152,7 +260,7 @@ Detection[]
 | `pid_controller` | 根据规划轨迹计算控制量 | `controller_type`、`kp_speed`、`kp_heading`、`dt` |
 | `trajectory_visualizer` | 输出规划轨迹图 | `output_dir` |
 | `gaussian_map` | 融合点云或占用表面、位姿、相机纹理与深度补点 | `geometry_source`（`lidar` 或 `occupancy`）、`camera_manifest`、`depth_engine`、`depth_dir`、`surface_dir`、`map_hz`、`depth_in_map_worker` |
-| `free_view_visualizer` | 独立渲染与交互，叠加占用和路径 | `view3d_renderer`、`view3d_render_hz`、`view3d_perception`、`video_path_3d` |
+| `free_view_visualizer` | 独立渲染与交互，叠加占用、目标轨迹和路径 | `view3d_renderer`、`view3d_render_hz`、`view3d_perception`、`video_path_3d` |
 
 ## 编译与验证
 
@@ -232,12 +340,7 @@ bash tests/acceptance/verify_free_view_realtime.sh --vision
 
 ### 占用目标框与跟踪
 
-纯视觉、基础融合和 SSC-RS 融合的高斯显示配置均已启用在线目标框。紫色框显示车辆、行人和两轮目标，标签包含类别、ID 和估计速度。跟踪分支只将结果送入显示节点，保留原有 PointPillars 检测、占用代价地图、A* 规划和高斯建图的输入。原先使用 `track_replay` 的演示配置继续回放标注。
-
-```text
-语义占用 → occupancy_instance_extractor → occupancy_instance_tracker → map_vis
-外部位姿 ──────────────────────────────────────────↑
-```
+[纯视觉和两种融合显示配置](#视觉与融合规划)均启用在线目标框。紫色框显示车辆、行人和两轮目标，标签包含类别、ID 和估计速度。这条分支从语义占用提取目标，独立于 PointPillars 检测。
 
 聚类范围默认为 40 米，最多保留最近的 96 个目标。相邻车辆可能合并，远处稀疏目标可能漏检。速度由同一目标的世界坐标位移和采集时间估算。详见[显示规则与限制](docs/visualization/free_view.md#在线目标框与轨迹)。
 
