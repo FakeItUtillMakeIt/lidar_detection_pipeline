@@ -134,6 +134,14 @@ def validate(config, work_dir, models_only=False):
         if kind == "temporal_occupancy_map" and params[name].get("lidar_geometry"):
             if not params[name].get("global_map_path") or params[name].get("resolution") != .4:
                 raise ValueError(f"{name} needs a 0.4 m global map")
+        if kind == "temporal_occupancy_map" and params[name].get("online_rgb"):
+            cfg = params[name]
+            if (not cfg.get("lidar_geometry") or cfg.get("enable_color") or
+                    not 0 <= cfg.get("surface_budget", 0) <= 500000 or
+                    not any(nodes[src] == "flashocc_trt_infer" and params[src].get("share_images")
+                            and params[src].get("camera_manifest") == cfg.get("camera_manifest")
+                            for src in downstream["infer"])):
+                raise ValueError(f"{name} needs measured geometry and shared aligned camera images")
         if kind == "static_cloud":
             if name not in downstream["infer"] or not downstream[name] or any(
                     nodes[dst] != "temporal_occupancy_map" or not params[dst].get("lidar_geometry")

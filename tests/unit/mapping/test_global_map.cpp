@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <filesystem>
 #include <cstdlib>
+#include "nodes/mapping/storage/surface_color.h"
 #include "nodes/mapping/temporal_occupancy/temporal_occupancy_map.h"
 
 namespace {
@@ -155,6 +156,77 @@ TEST_F(GlobalMap, MeasuredSupportIsIndependentAndRestoresAcrossTileBoundaries) {
     auto restored=scan(reopened,3);
     ASSERT_TRUE(restored);
     EXPECT_EQ(std::count(restored->lidar_support.begin(),restored->lidar_support.end(),1),18);
+}
+
+TEST(SurfaceColor, CorrectsOverlapAndSuppressesOccludedReturns) {
+    using namespace lidar_core::nodes::storage;
+    std::vector<PointXYZI> points;
+    std::vector<uint8_t> left(128 * 3, 100), right(128 * 3, 110);
+    for (int i = 0; i < 32; ++i) points.push_back({float(4*i), 0, 1, 1});
+    points.push_back({0, 0, 4, 1});
+    CameraColorObservation a{left.data(),128,1,{1,0,0,0, 0,1,0,0, 0,0,1,0},.5f};
+    auto b = a;
+    b.rgb = right.data();
+    auto colors = projectSurface(points, {a, b});
+    ASSERT_EQ(colors.size(), points.size());
+    EXPECT_EQ(colors.back().weight, 0);
+    for (int i = 0; i < 32; ++i) {
+        EXPECT_GT(colors[i].weight, 0);
+        EXPECT_NEAR(colors[i].r, 100, .01f);
+    }
+    SurfaceColor history{100,100,100,128};
+    history.fuse({250,250,250,1});
+    EXPECT_LT(history.r, 110);
+    EXPECT_EQ(history.weight, 128);
+}
+
+TEST_F(GlobalMap, OnlineColorFusesOncePerFrameAndRestoresMeasuredSplats) {
+    config.lidar_geometry = config.online_rgb = true;
+    config.camera_manifest = "synthetic";
+    config.surface_budget = 1;
+    config.resolution = .4f;
+    config.map_width = config.map_height = 32;
+    config.map_depth = 16;
+    OccupancyPacket grid;
+    grid.producer = OccupancyPacket::Producer::Fusion;
+    grid.width = grid.height = grid.depth = 1;
+    grid.voxel_size = .4f;
+    grid.classes = {13};
+    grid.evidence = {0};
+    EgoPosePacket pose;
+    pose.valid = true;
+    pose.source = PoseSource::External;
+    PointCloudPacket cloud;
+    cloud.points = {{3.03f,0,0,1}, {3.04f,0,0,1}, {4.1f,0,0,1}};
+    uint8_t pixel[] = {20, 50, 80};
+    CameraColorObservation cam{pixel,1,1,{0,0,0,0, 0,0,0,0, 1,0,0,0},.5f,true};
+    auto scan = [&](TemporalOccupancyMap& map, float x) {
+        grid.frame_id = pose.frame_id = cloud.frame_id = ++seq;
+        grid.timestamp_ns = pose.timestamp_ns = cloud.timestamp_ns = seq*100000000ULL;
+        pose.transform[3] = x;
+        return map.updateWithCameras(grid, pose, nullptr, {cam}, &cloud);
+    };
+    uint8_t red = 0;
+    {
+        TemporalOccupancyMap map(config);
+        auto first = scan(map, 0);
+        ASSERT_EQ(first->surface_splats.size(), 1u);
+        EXPECT_EQ(first->surface_splats[0].r, 80);
+        EXPECT_EQ(first->surface_splats[0].b, 20);
+        EXPECT_FLOAT_EQ(first->surface_splats[0].x, 3.03f);
+        pixel[2] = 120;
+        auto next = scan(map, 0);
+        ASSERT_EQ(next->surface_splats.size(), 1u);
+        red = next->surface_splats[0].r;
+        EXPECT_NEAR(red, 100, 1);
+        EXPECT_EQ(first->surface_splats[0].r, 80);
+        cloud.points.clear();
+        EXPECT_TRUE(scan(map, 120)->surface_splats.empty());
+    }
+    TemporalOccupancyMap restored(config);
+    auto frame = scan(restored, 0);
+    ASSERT_EQ(frame->surface_splats.size(), 1u);
+    EXPECT_EQ(frame->surface_splats[0].r, red);
 }
 
 TEST_F(GlobalMap, RejectsForeignFrameAndResolution) {

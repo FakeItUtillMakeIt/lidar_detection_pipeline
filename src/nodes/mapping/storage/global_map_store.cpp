@@ -78,6 +78,8 @@ public:
              "PRIMARY KEY(x,y,z)) WITHOUT ROWID;"
              "CREATE TABLE IF NOT EXISTS geometry_tiles(x INTEGER,y INTEGER,z INTEGER,samples BLOB NOT NULL,"
              "PRIMARY KEY(x,y,z)) WITHOUT ROWID;"
+             "CREATE TABLE IF NOT EXISTS rgb_tiles(x INTEGER,y INTEGER,z INTEGER,colors BLOB NOT NULL,"
+             "PRIMARY KEY(x,y,z)) WITHOUT ROWID;"
              "CREATE TABLE IF NOT EXISTS attitude(run INTEGER,frame INTEGER,pitch REAL,roll REAL,"
              "PRIMARY KEY(run,frame)) WITHOUT ROWID;"
              "CREATE TABLE IF NOT EXISTS poses(run INTEGER,frame INTEGER,stamp_ns INTEGER,"
@@ -131,8 +133,9 @@ public:
     }
 
     void integrateGeometry(Snapshot& window,const core::EgoPosePacket& pose,
-                           const std::vector<core::PointXYZI>& points) override {
-        geometry_.integrate(db_,window,pose,points);
+                           const std::vector<core::PointXYZI>& points,
+                           const std::vector<core::CameraColorObservation>* cameras, int budget) override {
+        geometry_.integrate(db_,window,pose,points,cameras,budget);
     }
 
     void record(std::shared_ptr<const Snapshot> s,const core::EgoPosePacket& pose) override {

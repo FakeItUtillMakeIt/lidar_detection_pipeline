@@ -28,7 +28,8 @@ public:
         const core::OccupancyPacket& occupancy,
         const core::EgoPosePacket& pose,
         core::TemporalMapStats* stats,
-        const std::vector<core::CameraColorObservation>& cameras);
+        const std::vector<core::CameraColorObservation>& cameras,
+        const core::PointCloudPacket* cloud = nullptr);
 
     void reset();
     void flush() { if (store_) store_->flush(); }

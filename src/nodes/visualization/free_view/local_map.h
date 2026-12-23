@@ -85,6 +85,15 @@ public:
             ready.scene->pose.pose_source!=ready.map->pose_source)
             throw std::runtime_error("Local map and Gaussian pose mismatch");
         if (ready.scene->reset_map) trail_.clear();
+        const auto& anchors = ready.map->snapshot->surface_splats;
+        if (!anchors.empty()) {
+            auto combined = std::make_shared<Points>();
+            const auto& recent = *ready.scene->points;
+            combined->reserve(anchors.size() + recent.size());
+            combined->insert(combined->end(), anchors.begin(), anchors.end());
+            combined->insert(combined->end(), recent.begin(), recent.end());
+            ready.scene->points = std::move(combined);
+        }
         ready.scene->inset = paint(*ready.map,size);
         return ready.scene;
     }

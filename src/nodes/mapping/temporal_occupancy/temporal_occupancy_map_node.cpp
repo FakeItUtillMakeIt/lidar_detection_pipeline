@@ -48,7 +48,7 @@ bool TemporalOccupancyMapNode::start() {
     last_processed_frame_ = 0;
     camera_projector_.reset();
     multi_camera_projector_.reset();
-    if (config_.enable_color) {
+    if (config_.enable_color || config_.online_rgb) {
         if (!config_.camera_manifest.empty()) {
             core::CameraProjectorConfig camera_cfg;
             camera_cfg.manifest_path = config_.camera_manifest;
@@ -57,6 +57,7 @@ bool TemporalOccupancyMapNode::start() {
             if (projector->loadManifest()) {
                 multi_camera_projector_ = std::move(projector);
             } else {
+                if (config_.online_rgb) return false;
                 LOG_WARN_FMT("[TemporalOccupancyMapNode] Multi-camera manifest failed; "
                              "continuing with semantic colors only");
             }
@@ -196,10 +197,18 @@ std::shared_ptr<core::TemporalOccupancyPacket> TemporalOccupancyMapNode::integra
     core::TemporalMapStats stats;
     core::CameraColorObservation camera_observation;
     const core::CameraColorObservation* camera_ptr = nullptr;
+    std::shared_ptr<const core::DecodedImages> images;
     std::vector<core::CameraColorObservation> multi_views;
     const std::vector<core::CameraColorObservation>* multi_ptr = nullptr;
     if (multi_camera_projector_ && multi_camera_projector_->loaded()) {
-        if (multi_camera_projector_->loadFrame(fid, multi_views)) {
+        if (config_.online_rgb) {
+            const auto slot = frame.cloud->replay;
+            images = slot ? std::atomic_load(&slot->images) : nullptr;
+            if (!images || !multi_camera_projector_->borrowFrame(fid, occupancy->timestamp_ns,
+                                                                 *images, multi_views))
+                throw std::runtime_error("Online RGB requires six synchronized shared camera images");
+            multi_ptr = &multi_views;
+        } else if (multi_camera_projector_->loadFrame(fid, multi_views)) {
             multi_ptr = &multi_views;
         } else {
             LOG_WARN_FMT("[TemporalOccupancyMapNode] Missing multi-camera frame {}; "
@@ -214,7 +223,7 @@ std::shared_ptr<core::TemporalOccupancyPacket> TemporalOccupancyMapNode::integra
         }
     }
     auto snapshot = multi_ptr
-                        ? map_->updateWithCameras(*occupancy, pose, &stats, *multi_ptr)
+                        ? map_->updateWithCameras(*occupancy, pose, &stats, *multi_ptr, frame.cloud.get())
                         : map_->update(*occupancy, pose, &stats, camera_ptr, frame.cloud.get());
     if (!snapshot) {
         LOG_WARN_FMT("[TemporalOccupancyMapNode] Skipping frame {} (invalid input)",
@@ -253,6 +262,8 @@ void configureNode(TemporalOccupancyMapNode& node, const nlohmann::json& params)
     map_cfg.global_map_path = params.value("global_map_path", "");
     map_cfg.map_frame = params.value("map_frame", "");
     map_cfg.lidar_geometry = params.value("lidar_geometry", false);
+    map_cfg.online_rgb = params.value("online_rgb", false);
+    map_cfg.surface_budget = params.value("surface_budget", 0);
     map_cfg.fused_static = params.value("fused_static", false);
     map_cfg.resolution = params.value("resolution", map_cfg.resolution);
     map_cfg.map_width = params.value("map_width", map_cfg.map_width);

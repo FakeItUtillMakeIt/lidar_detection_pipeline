@@ -72,13 +72,18 @@ Points colorCloud(const std::vector<core::PointXYZI>& cloud,
     Points output;
     std::vector<float> best(cloud.size(),std::numeric_limits<float>::infinity());
     Points candidates(cloud.size());
+    // Only clear pixels hit in this view. A six-camera scan touches a small
+    // fraction of the full-resolution buffer.
+    thread_local std::vector<float> front;
+    struct Hit { size_t index,pixel; float depth,score; };
+    std::vector<Hit> hits;
+    hits.reserve(cloud.size()/3);
     for (const auto& camera : cameras) {
         const int w=camera.width, h=camera.height;
         if (!camera.rgb || w<=0 || h<=0) continue;
-        std::vector<float> front(size_t(w)*h,std::numeric_limits<float>::infinity());
-        struct Hit { size_t index,pixel; float depth,score; };
-        std::vector<Hit> hits;
-        hits.reserve(cloud.size()/3);
+        if (front.size()<size_t(w)*h)
+            front.resize(size_t(w)*h,std::numeric_limits<float>::infinity());
+        hits.clear();
         for (size_t i=0;i<cloud.size();++i) {
             const auto& p=cloud[i];
             float u,v,z;
@@ -96,6 +101,7 @@ Points colorCloud(const std::vector<core::PointXYZI>& cloud,
             best[hit.index]=hit.score;
             candidates[hit.index]={p.x,p.y,p.z,radius,rgb[0],rgb[1],rgb[2]};
         }
+        for (const auto& hit:hits) front[hit.pixel]=std::numeric_limits<float>::infinity();
     }
     output.reserve(cloud.size());
     for (size_t i=0;i<cloud.size();++i)

@@ -87,6 +87,11 @@ void shiftArrayZ(std::vector<T>& a, int w, int h, int d, int dz) {
 
 TemporalOccupancyMap::TemporalOccupancyMap(const core::TemporalMapConfig& config)
     : config_(config) {
+    if ((config_.online_rgb && (!config_.lidar_geometry || config_.enable_color ||
+                               config_.camera_manifest.empty())) ||
+        config_.surface_budget < 0 || config_.surface_budget > 500000 ||
+        (config_.surface_budget && !config_.online_rgb))
+        throw std::invalid_argument("Invalid online geometry color configuration");
     if (config_.lidar_geometry && (config_.global_map_path.empty() || !config_.fused_static ||
                                     config_.enable_color || config_.resolution != .4f))
         throw std::invalid_argument("LiDAR geometry requires 0.4 m global static mapping");
@@ -355,8 +360,8 @@ std::shared_ptr<const core::TemporalOccupancySnapshot>
 TemporalOccupancyMap::updateWithCameras(
     const core::OccupancyPacket& occupancy, const core::EgoPosePacket& pose,
     core::TemporalMapStats* stats,
-    const std::vector<core::CameraColorObservation>& cameras) {
-    return updateImpl(occupancy, pose, stats, cameras);
+    const std::vector<core::CameraColorObservation>& cameras, const core::PointCloudPacket* cloud) {
+    return updateImpl(occupancy, pose, stats, cameras, cloud);
 }
 
 std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::updateImpl(
@@ -807,7 +812,8 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
     }
 
     if (store_ && config_.lidar_geometry)
-        store_->integrateGeometry(*snapshot, pose, cloud->points);
+        store_->integrateGeometry(*snapshot, pose, cloud->points,
+                                  config_.online_rgb ? &cameras : nullptr, config_.surface_budget);
     if (store_) store_->record(snapshot, pose);
     const auto end_time = std::chrono::steady_clock::now();
     out_stats.update_ms =

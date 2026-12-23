@@ -434,7 +434,7 @@ RTX 5060 上的 400 帧循环回放中，轻量版建图 9.98 Hz、渲染 29.87 
 
 ### 全局增量建图
 
-[全局配置](config/mapping/pipeline_global_mapping.json)在轻量版上分开保存 0.1 m 激光实测几何和 0.4 m 静态语义占用。写入几何层前，`static_cloud` 过滤当前运动框内高于地面的回波，并保留近地面回波。低速车辆和漏检目标仍可能留下残影。车辆驶离时保存地图块，返回或重启时自动恢复。视频继续显示局部窗口和规划结果，全局俯视图由导出工具生成。
+[全局配置](config/mapping/pipeline_global_mapping.json)在轻量版上分开保存 0.1 m 激光实测几何和 0.4 m 静态语义占用。写入几何层前，`static_cloud` 过滤当前运动框内高于地面的回波，并保留近地面回波。低速车辆和漏检目标仍可能留下残影。车辆驶离时保存地图块，返回或重启时自动恢复。两套全局建图配置均在线融合六路相机颜色，随车加载附近地图块，将实测点高斯与近期深度表面、局部地图和规划结果一起显示。
 
 安装 SQLite3 开发库后重新配置和编译 `full`，并[准备 nuScenes 场景](#nuscenes-场景准备)。从仓库根目录执行以下命令。
 
@@ -449,9 +449,13 @@ python3 tools/visualization/export_global_map.py build/out/global_mapping/scene-
 |---|---|
 | 实测几何，按激光反射强度显示 | `geometry.ply` |
 | 实测点按同格静态语义着色，未分类点保留灰度 | `semantic_surface.ply` |
+| 六路相机真彩色点云 | `rgb_surface.ply` |
+| 真彩色点云，额外保留静态语义编号 | `semantic_rgb_surface.ply` |
 | 有激光邻域支持的语义体素与俯视图 | `lidar_neighborhood.ply`、`global_map.png` |
 | 完整静态语义占用，含预测补全 | `global_map.ply`、`semantic_occupancy.png` |
 | 历次行驶轨迹 | `trajectory.csv` |
+
+查看真实外观可打开 `semantic_rgb_surface.ply`。默认从数据库分块导出在线融合的颜色，无需重新读取图像。未着色点使用强度灰度，标记为 `rgb_valid=0`。旧库或需要对照单次行驶时，可在导出命令后加 `--rgb-scene build/out/fusion/scene-0103` 指定原始数据，在另一个输出目录重新投影。
 
 查看几何细节优先打开 `semantic_surface.ply`。需要减少单次回波时，在导出命令后加 `--min-observations 2` 并选择另一输出目录。旧数据库没有激光层时仍按原格式导出，重新回放后才有实测点。详见[分块存储与验收](docs/algorithms/global_mapping.md)。
 

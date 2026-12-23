@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lidar_core/messages/packet.h"
+#include "lidar_core/messages/temporal_map_types.hpp"
 #include <functional>
 #include <memory>
 #include <string>
@@ -20,7 +20,8 @@ public:
     virtual ~GlobalMapStore() = default;
     virtual size_t enter(const Snapshot& window, const Restore& restore) = 0;
     virtual void integrateGeometry(Snapshot& window, const core::EgoPosePacket& pose,
-                                   const std::vector<core::PointXYZI>& points) = 0;
+                                   const std::vector<core::PointXYZI>& points,
+                           const std::vector<core::CameraColorObservation>* cameras, int budget) = 0;
     virtual void record(std::shared_ptr<const Snapshot> snapshot, const core::EgoPosePacket& pose) = 0;
     virtual void flush() = 0;
 };

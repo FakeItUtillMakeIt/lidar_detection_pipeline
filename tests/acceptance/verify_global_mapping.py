@@ -33,6 +33,10 @@ def verify_geometry(tmp):
     np.testing.assert_array_equal(raw["f0"], surface["f0"])
     np.testing.assert_array_equal(raw["f2"], surface["f3"])
     np.testing.assert_array_equal(raw["f3"], surface["f4"])
+    rgb = read_ply(tmp/"semantic_rgb_surface.ply", "3<f4,3u1,u1,<f4,<u4,u1")
+    for field in ("f0", "f2", "f3", "f4"):
+        np.testing.assert_array_equal(rgb[field], surface[field])
+    assert np.isin(rgb["f5"], [0, 1]).all() and rgb["f5"].mean() > .5
     # Replaying identical input must not duplicate geometry. Each scan
     # contributes at most once per fine cell, even at negative coordinates.
     assert len(raw) and (raw["f3"] >= 2).all() and not (raw["f3"] % 2).any()

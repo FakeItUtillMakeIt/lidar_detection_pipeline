@@ -181,7 +181,65 @@ def measured_layers(db, out, lo, stride, bev, path, res, frame, minimum):
     print(stats)
 
 
-def export(db, out, minimum=1):
+def stored_colors(db, points, minimum):
+    """Consume matching surface records in tile order, including legacy tiles."""
+    offset = 0
+    for data, colors in db.execute("SELECT samples,colors FROM geometry_tiles LEFT JOIN rgb_tiles "
+                                   "USING(x,y,z) ORDER BY x,y,z"):
+        samples = np.frombuffer(data, SAMPLE)
+        keep = samples["frames"] >= minimum
+        end = offset + np.count_nonzero(keep)
+        tile = points[offset:end].copy()
+        gray = np.clip(48 + 36*np.sqrt(tile["intensity"].clip(0)), 48, 245).astype(np.uint8)
+        tile["rgb"] = gray[:, None]
+        valid = np.zeros(len(tile), bool)
+        if colors is not None:
+            if len(colors) != len(samples)*4:
+                raise ValueError("RGB and geometry tile sizes differ")
+            rgba = np.frombuffer(colors, np.uint8).reshape(-1, 4)[keep]
+            valid = rgba[:, 3] > 0
+            tile["rgb"][valid] = rgba[valid, :3]
+        yield tile, valid
+        offset = end
+    if offset != len(points):
+        raise ValueError("RGB sample count mismatch")
+
+
+def rgb_layers(db, out, scene, minimum=1):
+    path = out / "semantic_surface.ply"
+    with path.open("rb") as f:
+        if not any(line == b"end_header\n" for line in f):
+            raise ValueError("Missing surface header")
+        offset = f.tell()
+    if path.stat().st_size == offset:
+        raise ValueError("No measured points for RGB export")
+    points = np.memmap(path, dtype=SURFACE, mode="c", offset=offset)
+    if scene is None:
+        chunks = stored_colors(db, points, minimum)
+    else:
+        if __package__:
+            from .surface_rgb import colorize
+        else:
+            from surface_rgb import colorize
+        chunks = [(points, colorize(db, scene, points))]
+    colored = 0
+    extra = "property float intensity\nproperty uint observations\nproperty uchar rgb_valid\n"
+    with (out / "rgb_surface.ply").open("wb") as raw, (out / "semantic_rgb_surface.ply").open("wb") as tagged:
+        write_ply_header(raw, len(points), extra)
+        write_ply_header(tagged, len(points), "property uchar label\n" + extra)
+        for tile, valid in chunks:
+            colored += int(valid.sum())
+            for f, base in [(raw, GEOMETRY), (tagged, SURFACE)]:
+                vertices = np.empty(len(tile), np.dtype(base.descr + [("rgb_valid", "u1")]))
+                for field in base.names:
+                    vertices[field] = tile[field]
+                vertices["rgb_valid"] = valid
+                vertices.tofile(f)
+    source = "Reprojected" if scene is not None else "Stored"
+    print(f"{source} RGB    /    {colored:,} of {len(points):,} points ({colored/len(points):.2%})")
+
+
+def export(db, out, minimum=1, rgb_scene=None):
     if minimum < 1:
         raise ValueError("Minimum observation count must be positive")
     db.execute("BEGIN")
@@ -228,7 +286,11 @@ def export(db, out, minimum=1):
                and db.execute("SELECT 1 FROM geometry_tiles LIMIT 1").fetchone())
     if layered:
         measured_layers(db, out, lo, stride, np.zeros_like(bev), path, res, frame, minimum)
-    elif minimum > 1:
+        stored = (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rgb_tiles'").fetchone()
+                  and db.execute("SELECT 1 FROM rgb_tiles LIMIT 1").fetchone())
+        if stored or rgb_scene is not None:
+            rgb_layers(db, out, rgb_scene, minimum)
+    elif minimum > 1 or rgb_scene is not None:
         raise ValueError("This map has no recorded LiDAR geometry")
     db.commit()
     distance = np.linalg.norm(np.diff(path, axis=0), axis=1).sum()
@@ -245,6 +307,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--min-observations", type=int, default=1,
                         help="Minimum distinct scans per 10 cm cell for LiDAR-derived outputs")
+    parser.add_argument("--rgb-scene", type=Path, help="Matching camera scene with cameras.json and pointcloud/")
     args = parser.parse_args()
     with sqlite3.connect(args.database.resolve().as_uri() + "?mode=ro", uri=True) as connection:
-        export(connection, args.output, args.min_observations)
+        export(connection, args.output, args.min_observations, args.rgb_scene)

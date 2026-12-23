@@ -182,6 +182,14 @@ if (work/'map.sqlite3').exists() or any('global_map_path' in n['params'] for n i
     with sqlite3.connect(work/'map.sqlite3') as db:
         poses = db.execute('SELECT count(*) FROM poses').fetchone()[0]
         tiles = db.execute('SELECT count(*) FROM tiles').fetchone()[0]
+        cfg = next(n['params'] for n in params if n['type'] == 'temporal_occupancy_map')
+        if cfg.get('online_rgb'):
+            rgb = db.execute('SELECT count(*) FROM rgb_tiles').fetchone()[0]
+            surfaces = re.findall(r'\[SurfaceRGB\] frame=(\d+) colored=(\d+) tiles=(\d+) splats=(\d+)', log)
+            if not rgb or [int(r[0]) for r in surfaces] != list(range(count)) or not all(
+                    int(c) and int(t) and 0 < int(n) <= cfg['surface_budget'] for _, c, t, n in surfaces):
+                raise SystemExit('Incomplete color fusion or invalid measured splat budget')
+            print(f'RGB tiles={rgb} max measured splats={max(int(r[3]) for r in surfaces)}')
     restored = re.findall(r'\[GlobalMap\] frame=\d+ restored=([1-9]\d*)', log)
     if poses != count or not tiles or (count > 40 and not restored):
         raise SystemExit('Incomplete global map or missing tile reloads')

@@ -1,6 +1,7 @@
 // include/lidar_core/messages/packet.h
 #pragma once
 
+#include "surface_splat.hpp"
 #include <array>
 #include <chrono>
 #include <limits>
@@ -297,6 +298,7 @@ struct TemporalOccupancySnapshot {
     std::vector<uint8_t> rgb;          // Phase 2 预留: numel*3
     // Optional 3x3x3 neighbourhood of measured returns, independent of classes.
     std::vector<uint8_t> lidar_support;
+    std::vector<SurfaceSplat> surface_splats;
     std::vector<uint8_t> color_valid;  // Phase 2 预留: numel
 
     size_t index(int x, int y, int z) const {

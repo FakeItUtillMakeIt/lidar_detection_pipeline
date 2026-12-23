@@ -36,6 +36,8 @@ struct TemporalMapConfig {
     bool async_updates = false;
     bool fused_static = false;
     bool lidar_geometry = false;
+    bool online_rgb = false;
+    int surface_budget = 0;
     std::string global_map_path;
     std::string map_frame;
 
@@ -55,6 +57,7 @@ struct CameraColorObservation {
     int height = 0;
     std::array<float, 12> projection{};  // row-major 3x4 LiDAR -> pixel homography
     float min_depth = 0.5f;
+    bool bgr = false;
 };
 
 struct CameraProjectorConfig {

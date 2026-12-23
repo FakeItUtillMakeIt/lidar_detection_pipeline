@@ -58,7 +58,9 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/planning/test_dynamic_metrics.py)
     add_test(NAME pose_graph
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/localization/test_pose_graph.py)
-    set_tests_properties(dynamic_metrics pose_graph PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME surface_rgb
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/mapping/test_surface_rgb.py)
+    set_tests_properties(dynamic_metrics pose_graph surface_rgb PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # Exercise the pipeline with stand-in nodes, without loading lidar_nodes or CUDA.
