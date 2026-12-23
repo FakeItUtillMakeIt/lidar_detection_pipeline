@@ -23,7 +23,7 @@ python3 tools/validation/check_configs.py --assets --work-dir build-perception c
 
 运行结束时应看到 `Processed 10 frames`。检测结果写入 `build-perception/out/perception/detections/000000.txt` 至 `000009.txt`。占用分支在内存中生成 `OccupancyPacket`，每帧日志包含 `Inferred frame_id` 和 `voxels=2097152`。这个示例没有规划、控制或显示节点。
 
-相机与融合示例使用 `model/flashocc/` 下的两个本地引擎，需先按 [FlashOCC 准备步骤](#flashocc-原生占用与三维可视化)导出。两档在线深度引擎和对应 ONNX 随 Git LFS 分发。准备场景数据前可用 `python3 tools/validation/check_configs.py --models-only` 检查全部配置引用的运行时模型。
+FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分发。FlashOCC 模型目录中保留了[上游许可证](model/flashocc/LICENSE)和[版权及转换说明](model/flashocc/NOTICE.md)。准备场景数据前可用 `python3 tools/validation/check_configs.py --models-only` 检查全部配置引用的运行时模型。
 
 ### 选择运行场景
 
@@ -516,7 +516,7 @@ python3 tools/nuscenes/prepare_nuscenes_mini.py \
 
 #### FlashOCC 原生占用与三维可视化
 
-使用 `full` 预设构建。[纯视觉配置](#纯视觉占用与规划)使用相机帧直接触发推理，使用 `--camera-only` 命令准备数据后可直接跳到下方引擎构建步骤。在激光辅助示例中，`flashocc_trt_infer` 按点云包的帧号读取 nuScenes 六路关键帧图像和标定，用 TensorRT 在线推理。点云包提供帧号和时间戳，点坐标不参与 FlashOCC 网络计算。当前输入是数据集回放，尚未接入实车相机流。
+使用 `full` 预设构建。[纯视觉配置](#纯视觉占用与规划)使用相机帧直接触发推理，使用 `--camera-only` 命令准备数据并下载模型后即可按纯视觉配置运行。在激光辅助示例中，`flashocc_trt_infer` 按点云包的帧号读取 nuScenes 六路关键帧图像和标定，用 TensorRT 在线推理。点云包提供帧号和时间戳，点坐标不参与 FlashOCC 网络计算。当前输入是数据集回放，尚未接入实车相机流。
 
 先准备 nuScenes mini。旧清单缺少反投影矩阵，需重新生成。脚本只选择关键帧，避免同一采样的其他曝光覆盖目标图像。以下命令会重建 `build/out/flashocc/scene-0103/`，同时给规划示例生成同一批关键帧的标注轨迹。
 
@@ -525,7 +525,18 @@ python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0103 --output-dir 
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes --scene scene-0103 --out build/out/flashocc/tracks.json
 ```
 
-在目标 GPU 上构建引擎。首次使用请从 [FlashOCC 官方模型表](https://github.com/Yzichen/FlashOCC#main-results)获取 [M1 R50 256×704 权重](https://drive.google.com/file/d/1k9BzXB2nRyvXhqf7GQx3XNSej6Oq6I-B/view)，放到 FlashOCC 源码目录的 `ckpts/flashocc-r50-256x704.pth`。脚本在加载前校验 SHA-256，默认同时导出 ONNX 和 FP16 引擎。已有这两份 ONNX 时可直接运行 `python3 tools/flashocc/build_engines.py --from-onnx`，只需 TensorRT 10 和 Python 标准库。详见[模型来源与校验](assets/README.md)。
+兼容环境直接使用 `model/flashocc/` 中的引擎。若 TensorRT 无法加载，可从随仓库分发的 ONNX 重建，无需原始训练环境。参见[模型来源与重建说明](assets/README.md#flashocc-r50)。
+
+```bash
+git lfs pull --include="model/flashocc/**"
+sha256sum -c assets/flashocc-onnx.sha256
+python3 tests/acceptance/verify_flashocc_trt.py
+```
+
+<details>
+<summary>可选：从上游 M1 检查点重新导出</summary>
+
+从 [FlashOCC 官方模型表](https://github.com/Yzichen/FlashOCC#main-results)获取 [M1 R50 256×704 权重](https://drive.google.com/file/d/1k9BzXB2nRyvXhqf7GQx3XNSej6Oq6I-B/view)，放到 FlashOCC 源码目录的 `ckpts/flashocc-r50-256x704.pth`。脚本会在加载前校验 SHA-256。以下示例输出到独立目录，保留 Git LFS 下载的文件。
 
 从权重导出需要能加载 FlashOCC R50 的 PyTorch、MMCV、MMDetection3D 环境、ONNX 和 TensorRT 10 的 `trtexec`。默认读取同级项目 `../Occ/FlashOCC` 中的 `projects/configs/flashocc/flashocc-r50.py` 和 `ckpts/flashocc-r50-256x704.pth`。以下命令使用本机导出环境，其他环境可替换 Python 和 CUDA 路径，并按目标 GPU 调整 `TORCH_CUDA_ARCH_LIST`。通过 `--flashocc-root`、`--trtexec` 指定工具位置。
 
@@ -533,10 +544,11 @@ python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes --scene scene-0103
 (
   export CUDA_HOME="$(realpath ../Occ/.cuda128)"
   export PATH="$CUDA_HOME/bin:$PATH" TORCH_CUDA_ARCH_LIST=12.0 MAX_JOBS=2
-  ../Occ/.venv_flashocc/bin/python tools/flashocc/build_engines.py
+  ../Occ/.venv_flashocc/bin/python tools/flashocc/build_engines.py --out build/local/flashocc
 )
-python3 tests/acceptance/verify_flashocc_trt.py
 ```
+
+</details>
 
 `model/flashocc/` 下的 `camera.plan` 处理六张 1600 × 900 图像，网络输入为 704 × 256。CUDA 按每路 `pixel_depth_to_key_ego` 反投影并累加鸟瞰特征，`occupancy.plan` 输出 18 类分数。CUDA 取最大值并映射到管线类别，空闲为 0。FlashOCC 节点运行时无需 Python、预生成占用包或单目深度引擎。启动时检查引擎接口和标定，缺图、解码失败或推理异常会中止管线。
 

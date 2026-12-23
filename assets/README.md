@@ -6,10 +6,10 @@
 git lfs install
 git lfs pull
 sha256sum -c assets/models.sha256
-python3 tools/validation/check_configs.py --models-only config/occupancy/pipeline_perception.json
+python3 tools/validation/check_configs.py --models-only
 ```
 
-`assets/models.sha256` 覆盖 Git LFS 中的 15 个文件。FlashOCC 模型需另行准备。完成后用 `python3 tools/validation/check_configs.py --models-only` 检查全部配置。此命令检查运行时模型存在、非空，且已下载实际内容。加上场景、位姿等输入的完整检查请使用 `--assets`。
+`assets/models.sha256` 覆盖 Git LFS 中的 19 个文件。`--models-only` 遍历全部配置，检查运行时模型是否存在、非空且已下载实际内容。加上场景、位姿等输入的完整检查请使用 `--assets`。
 
 | 目录 | 获取方式和用途 | 导出入口 |
 |---|---|---|
@@ -17,7 +17,7 @@ python3 tools/validation/check_configs.py --models-only config/occupancy/pipelin
 | `model/SECOND/` | Git LFS。3D 稀疏骨干权重、2D 骨干 ONNX 和计划文件、原始检查点 | [3D 权重](../tools/export/export_second_backbone_weights.py)、[2D 骨干](../tools/export/export_second_2d_backbone.py) |
 | `model/sscrs/` | Git LFS。语义分支权重、DenseHead ONNX 和引擎、训练检查点 | [SSC-RS 导出](../tools/export/sscrs_export.py)、[DenseHead 构建](../tools/export/build_sscrs_dense_engine.sh) |
 | `model/depth_anything_v2/` | Git LFS。Small 模型的 294、518 两档 ONNX 和 FP16 引擎 | [深度模型脚本](../tools/nuscenes/build_depth_engine.py) |
-| `model/flashocc/` | 本地导出。六相机编码器 `camera` 和占用网络 `occupancy` 的 ONNX 与 FP16 引擎 | [FlashOCC 脚本](../tools/flashocc/build_engines.py) |
+| `model/flashocc/` | Git LFS。六相机编码器 `camera` 和占用网络 `occupancy` 的 ONNX 与 FP16 引擎 | [FlashOCC 脚本](../tools/flashocc/build_engines.py) |
 
 ## Depth Anything V2 Small
 
@@ -34,22 +34,19 @@ python3 tools/validation/check_configs.py --models-only config/occupancy/pipelin
 
 ## FlashOCC R50
 
-[上游代码](https://github.com/Yzichen/FlashOCC/tree/449dc7947d6549ccb72a99d6f6d8c02f166ec0dd)采用 Apache-2.0。[M1 权重](https://drive.google.com/file/d/1k9BzXB2nRyvXhqf7GQx3XNSej6Oq6I-B/view)在外部单独提供，未确认权重及转换产物的再分发授权。本仓库保留构建工具和参考校验值。按 [FlashOCC 准备步骤](../README.md#flashocc-原生占用与三维可视化)将检查点放入上游目录的 `ckpts/`，执行导出。
+Git LFS 提供 `camera.onnx`、`occupancy.onnx`、`camera.plan` 和 `occupancy.plan`。目录中同时保留了[上游许可证原文](../model/flashocc/LICENSE)及[版权、来源和转换说明](../model/flashocc/NOTICE.md)。两份声明由普通 Git 跟踪。请在复制或打包模型时一并保留。
+
+[上游项目](https://github.com/Yzichen/FlashOCC/tree/449dc7947d6549ccb72a99d6f6d8c02f166ec0dd)采用 Apache-2.0。[M1 检查点下载页](https://drive.google.com/file/d/1k9BzXB2nRyvXhqf7GQx3XNSej6Oq6I-B/view)未单独列出权重的再分发条款。原始 `.pth` 仅用于[从头导出](../README.md#flashocc-原生占用与三维可视化)，未包含在仓库中。
+
+单独检查 FlashOCC 模型时可运行以下命令。只检查两份 ONNX 的哈希时使用 `sha256sum -c assets/flashocc-onnx.sha256`。本地重新编译的 TensorRT 引擎可能与发布版哈希不同。
 
 ```bash
-# 在已安装 FlashOCC 依赖的 Python 环境内执行
-python3 tools/flashocc/build_engines.py --flashocc-root ../Occ/FlashOCC
-sha256sum -c assets/flashocc-onnx.sha256
-python3 tools/validation/check_configs.py --models-only
+git lfs pull --include="model/flashocc/**"
+grep '  model/flashocc/' assets/models.sha256 | sha256sum -c -
+python3 tools/validation/check_configs.py --models-only config/planning/pipeline_vision_planning.json
 ```
 
-脚本在加载前检查 M1 权重的 SHA-256。单独的 `flashocc-onnx.sha256` 记录本机 PyTorch 2.11 导出的两个 ONNX，不包含依赖 GPU 的计划文件。其他导出版本可能产生不同的字节序列。准备好场景后通过 `python3 tests/acceptance/verify_flashocc_trt.py` 验证推理。旧版已在本机导出过模型的用户可直接迁移。
-
-```bash
-mkdir -p model/flashocc
-cp -n build/out/flashocc/engines/{camera,occupancy}.{onnx,plan} model/flashocc/
-sha256sum -c assets/flashocc-onnx.sha256
-```
+准备好场景后运行 `python3 tests/acceptance/verify_flashocc_trt.py` 验证推理。
 
 ## 在目标 GPU 上重建
 
@@ -69,7 +66,8 @@ SSC-RS 参考工具写入 `build/sscrs_assets/export/`，运行配置使用 `mod
 新增模型默认受 `.gitignore` 保护。仅显式暂存已确认可分发的文件，检查 `git lfs ls-files`。先验证已有模型均已下载，再更新清单，避免把 LFS 指针当作模型计算校验值。
 
 ```bash
-git ls-files -z model | xargs -0 sha256sum > assets/models.sha256
+git lfs ls-files -n -I 'model/**' | xargs -d '\n' sha256sum > assets/models.sha256
+grep '  model/flashocc/.*\.onnx$' assets/models.sha256 > assets/flashocc-onnx.sha256
 sha256sum -c assets/models.sha256
 git lfs fsck
 ```

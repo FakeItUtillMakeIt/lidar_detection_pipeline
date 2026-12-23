@@ -67,10 +67,7 @@ def validate(config, work_dir, models_only=False):
             else:
                 valid = path.is_dir()
             if not valid:
-                hint = ""
-                if key in MODEL_FILES:
-                    hint = (", see tools/flashocc/build_engines.py" if kind == "flashocc_trt_infer"
-                            else ", run git lfs pull")
+                hint = ", run git lfs pull" if key in MODEL_FILES else ""
                 raise ValueError(f"{name}.{key} missing or invalid at {path.resolve()}{hint}")
     if nodes.get("source") not in {"bin_source", "flashocc_camera_source"} or "infer" not in nodes:
         raise ValueError("lidar_app requires source and infer entry nodes")

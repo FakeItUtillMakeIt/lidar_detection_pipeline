@@ -54,7 +54,7 @@ def main():
             for name in NAMES:
                 graph = (MODEL_DIR if args.from_onnx else stage)/f'{name}.onnx'
                 if not graph.is_file() or graph.stat().st_size < 1024:
-                    parser.error(f'Missing ONNX at {graph}, export FlashOCC first')
+                    parser.error(f'Missing ONNX or Git LFS pointer at {graph}, run git lfs pull')
                 subprocess.run([args.trtexec, f'--onnx={graph}', '--fp16',
                                 f'--saveEngine={stage}/{name}.plan',
                                 f'--timingCacheFile={out}/flashocc.timing', '--skipInference'], check=True)
