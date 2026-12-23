@@ -289,6 +289,8 @@ TEST(FreeView, TimelineInterpolatesShortestYawAndKeepsWorldGeometry) {
     auto b=std::make_shared<Scene>(example());
     a->sample_time=RenderClock::now();
     b->sample_time=a->sample_time+100ms;
+    a->dispatch_time=a->sample_time-75ms;
+    b->dispatch_time=b->sample_time-65ms;
     b->pose.frame_id=1;
     a->pose.ego_yaw=179*CV_PI/180;
     b->pose.ego_yaw=-179*CV_PI/180;
@@ -300,12 +302,14 @@ TEST(FreeView, TimelineInterpolatesShortestYawAndKeepsWorldGeometry) {
     auto first=sampleScene(frames,a->sample_time+33333334ns,between);
     EXPECT_TRUE(between);
     EXPECT_EQ(first.points,a->points);
+    EXPECT_EQ(first.dispatch_time,a->dispatch_time);
     EXPECT_NEAR(first.pose.ego_x,1,1.e-4);
     EXPECT_NEAR(first.pose.ego_y,2,1.e-4);
     EXPECT_NEAR(first.pose.ego_z,-1,1.e-4);
     EXPECT_NEAR(first.pose.ego_yaw,179.66667*CV_PI/180,1.e-5);
     auto second=sampleScene(frames,a->sample_time+66666668ns,between);
     EXPECT_EQ(second.points,b->points);
+    EXPECT_EQ(second.dispatch_time,b->dispatch_time);
     EXPECT_NEAR(second.pose.ego_x,2,1.e-4);
     EXPECT_FLOAT_EQ(a->pose.ego_x,0);
     EXPECT_FLOAT_EQ(sampleScene(frames,b->sample_time+100ms,between).pose.ego_x,3);
@@ -508,6 +512,51 @@ TEST(FreeView, CudaTextureAndRoadVisibility) {
     auto gpu=scene.render(cam,true);
     EXPECT_EQ(gpu.at<cv::Vec3b>(50,50),cv::Vec3b(175,25,15));
     EXPECT_LE(cv::norm(cpu,gpu,cv::NORM_INF),1);
+}
+
+TEST(FreeView, CudaReprojectsCachedGeometryAndHandlesReplay) {
+    if (!cudaAvailable()) GTEST_SKIP() << "no CUDA device";
+    auto camera=exampleCamera();
+    auto first=example();
+    first.upload_id=101;
+    const auto initial=first.render(camera,true);
+    camera.azimuth=0;
+    const auto moved=first.render(camera,true);
+    EXPECT_GT(cv::norm(initial,moved,cv::NORM_INF),100);
+    EXPECT_LE(cv::norm(moved,first.render(camera,false),cv::NORM_INF),1);
+
+    // A second snapshot can have the same frame number and point count.
+    auto second=first;
+    second.upload_id=102;
+    second.points=std::make_shared<Points>(Points{{3,0,0,.5f,0,255,0},{0,0,0,.5f,0,255,0}});
+    EXPECT_EQ(second.render(camera,true).at<cv::Vec3b>(50,50),cv::Vec3b(0,255,0));
+    EXPECT_LE(cv::norm(moved,first.render(camera,true),cv::NORM_INF),1);
+}
+
+TEST(FreeView, CudaTextureWithoutPointsAndMapOcclusion) {
+    if (!cudaAvailable()) GTEST_SKIP() << "no CUDA device";
+    auto camera=exampleCamera();
+    auto scene=example();
+    auto surface=std::make_shared<CameraSurfaces>();
+    surface->width=surface->height=2;
+    surface->grids.push_back({{{4,2,2},4,{12,165,91}},{{4,-2,2},4,{12,165,91}},
+                               {{4,2,-2},4,{12,165,91}},{{4,-2,-2},4,{12,165,91}}});
+    scene.surfaces=surface;
+    scene.points=std::make_shared<Points>();
+    scene.upload_id=103;
+    EXPECT_EQ(scene.render(camera,true).at<cv::Vec3b>(50,50),cv::Vec3b(12,165,91));
+    EXPECT_LE(cv::norm(scene.render(camera,true),scene.render(camera,false),cv::NORM_INF),1);
+    // Isolated splats are intentionally filtered as cracks. Use a supported
+    // foreground patch to verify that the more distant texture stays hidden.
+    auto patch=std::make_shared<Points>();
+    for (int y=-10;y<=10;++y)
+        for (int z=-10;z<=10;++z)
+            patch->push_back({0,.05f*y,.05f*z,.1f,255,0,0});
+    scene.points=patch;
+    scene.upload_id=104;
+    const auto cpu=scene.render(camera,false);
+    EXPECT_EQ(cpu.at<cv::Vec3b>(50,50),cv::Vec3b(0,0,255));
+    EXPECT_LE(cv::norm(scene.render(camera,true),cpu,cv::NORM_INF),1);
 }
 
 TEST(FreeView, CudaMatchesCpu) {

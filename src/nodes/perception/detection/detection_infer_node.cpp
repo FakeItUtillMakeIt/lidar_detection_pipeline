@@ -3,6 +3,9 @@
 #include "detection_infer_node.h"
 #include "nodes/registry/register_node.h"
 #include <cstring>
+#include <chrono>
+#include <cmath>
+#include <algorithm>
 #include <iostream>
 
 namespace lidar_core {
@@ -16,6 +19,13 @@ DetectionInferNode::DetectionInferNode()
 
 DetectionInferNode::~DetectionInferNode() {
     stop();
+}
+
+void DetectionInferNode::setParams(const nlohmann::json& params) {
+    intensity_divisor_ = params.value("intensity_divisor", 1.f);
+    rear_pass_ = params.value("rear_pass", false);
+    if (!(std::isfinite(intensity_divisor_) && intensity_divisor_ >= 1))
+        throw std::invalid_argument("invalid PointPillars intensity divisor");
 }
 
 bool DetectionInferNode::loadModel(const std::string& model_path) {
@@ -83,6 +93,7 @@ void DetectionInferNode::pushData(std::shared_ptr<core::BasePacket> packet) {
         return;
     }
 
+    const auto start = std::chrono::steady_clock::now();
     // 转换点云数据
     pipeline::PointCloud cloud;
     cloud.frame_id = cloud_packet->frame_id;
@@ -90,14 +101,32 @@ void DetectionInferNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     cloud.points.resize(cloud_packet->points.size());
     static_assert(sizeof(pipeline::PointXYZI) == sizeof(core::PointXYZI),
                   "PointXYZI layout must match between namespaces");
-    std::memcpy(cloud.points.data(), cloud_packet->points.data(),
-                cloud_packet->points.size() * sizeof(core::PointXYZI));
+    if (!cloud.points.empty())
+        std::memcpy(cloud.points.data(), cloud_packet->points.data(),
+                    cloud_packet->points.size() * sizeof(core::PointXYZI));
 
-    // 执行推理
+    // The KITTI checkpoint expects normalized intensity and x >= 0.
+    // Transform only this branch's copy. Keep the original cloud for other nodes.
+    if (intensity_divisor_ != 1)
+        for (auto& p : cloud.points)
+            p.intensity = std::clamp(p.intensity / intensity_divisor_, 0.f, 1.f);
     auto detections = engine_->detect(cloud);
+    if (rear_pass_) {
+        for (auto& p : cloud.points) {
+            p.x = -p.x;
+            p.y = -p.y;
+        }
+        for (auto d : engine_->detect(cloud)) {
+            d.x = -d.x;
+            d.y = -d.y;
+            d.rt = std::remainder(d.rt + float(M_PI), 2.f * float(M_PI));
+            detections.push_back(d);
+        }
+    }
 
     // 创建检测结果包
     auto det_packet = std::make_shared<core::DetectionPacket>();
+    det_packet->source = core::DetectionPacket::Source::PointPillars;
     det_packet->frame_id = cloud_packet->frame_id;
     det_packet->timestamp_ns = cloud_packet->timestamp_ns;
     det_packet->detections.reserve(detections.size());
@@ -118,7 +147,9 @@ void DetectionInferNode::pushData(std::shared_ptr<core::BasePacket> packet) {
         det_packet->detections.push_back(detection);
     }
 
-    // 广播给下游节点
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    LOG_INFO_FMT("[PointPillars] frame={} passes={} boxes={} detect_ms={:.2f}",
+                 cloud.frame_id, rear_pass_ ? 2 : 1, detections.size(), ms);
     broadcast(det_packet);
 }
 

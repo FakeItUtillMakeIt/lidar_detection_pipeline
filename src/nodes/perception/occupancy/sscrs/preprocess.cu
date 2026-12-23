@@ -528,7 +528,7 @@ ScaleResult computeScaleFeatures(const float* d_points, int num_points, float si
         result.inverse.data(), n, d_mean_keys.data());
     checkCuda(cudaGetLastError(), "buildMeanSortKeysKernel launch");
     thrust::device_ptr<uint64_t> keys_begin(d_mean_keys.data());
-    thrust::sort(thrust::cuda::par.on(stream), keys_begin, keys_begin + n);
+    thrust::sort(thrust::cuda::par_nosync(StreamAllocator::current).on(stream), keys_begin, keys_begin + n);
     checkCuda(cudaGetLastError(), "mean key sort");
 
     DeviceBuffer<float> d_voxel_mean(static_cast<size_t>(u) * 3);
@@ -610,7 +610,7 @@ bool preprocessPointCloud(const core::PointXYZI* points, int num_points,
         checkCuda(cudaGetLastError(), "filterFlagsKernel launch");
         thrust::device_ptr<int> flags_begin(d_filter_flags.data());
         thrust::device_ptr<int> offsets_begin(d_filter_offsets.data());
-        thrust::inclusive_scan(thrust::cuda::par.on(stream), flags_begin,
+        thrust::inclusive_scan(thrust::cuda::par_nosync(StreamAllocator::current).on(stream), flags_begin,
                                flags_begin + num_points, offsets_begin);
         checkCuda(cudaGetLastError(), "filter prefix scan");
 

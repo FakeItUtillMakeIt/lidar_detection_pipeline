@@ -17,7 +17,8 @@ class MotionPredictor final : public FramePair<core::DetectionPacket, core::EgoP
 public:
     explicit MotionPredictor(const nlohmann::json& p)
         : FramePair("MotionPredictor"), dt_(p.value("dt", .2f)), steps_(p.value("steps", 15)),
-          coast_(p.value("coast_seconds", .6f)) {
+          coast_(p.value("coast_seconds", .6f)), confirm_(p.value("confirm_motion", false)),
+          stable_(p.value("stable_motion", false)) {
         if (!(dt_ >= .05f && dt_ <= .5f && steps_ >= 2 && steps_ <= 60 && dt_ * steps_ <= 6 &&
               coast_ >= 0 && coast_ <= 1.5f))
             throw std::invalid_argument("invalid prediction horizon");
@@ -33,6 +34,7 @@ private:
         nlohmann::json frame = {{"frame", out.frame_id},
                                 {"time", out.timestamp_ns},
                                 {"dt", dt_},
+                                {"steps", steps_},
                                 {"objects", nlohmann::json::array()}};
         for (const auto& b : tracks.detections) {
             nlohmann::json samples = nlohmann::json::array();
@@ -40,8 +42,15 @@ private:
                 if (a.id == b.track_id)
                     for (const auto& q : a.samples)
                         samples.push_back({q.x, q.y});
-            frame["objects"].push_back(
-                {{"id", b.track_id}, {"class", b.class_id}, {"center", {b.x, b.y}}, {"forecast", samples}});
+            frame["objects"].push_back({{"id", b.track_id},
+                                        {"class", b.class_id},
+                                        {"center", {b.x, b.y}},
+                                        {"forecast", samples},
+                                        {"age", b.track_age},
+                                        {"speed", b.speed},
+                                        {"extent", {b.w, b.l}},
+                                        {"yaw", b.rt},
+                                        {"pillar_supported", b.pillar_supported}});
         }
         metrics_ << frame.dump() << '\n';
     }
@@ -76,16 +85,43 @@ private:
             auto prev = actors_.find(b.track_id);
             const bool known = prev != actors_.end();
             // Hysteresis keeps parked objects with sub-voxel jitter in the static layer.
-            const bool moving = b.speed >= (known && prev->second.moving ? .4f : .85f);
+            const bool was_moving = known && prev->second.moving;
+            bool moving = b.speed >= (was_moving ? .4f : .85f);
+            // Ignore a single noisy velocity update at low speed. A fast target
+            // can still enter the forecast on its first velocity observation.
+            if (confirm_ && moving && !was_moving && b.speed < 3.f) {
+                moving = known && prev->second.time == previous_.timestamp_ns &&
+                         prev->second.box.speed >= .85f &&
+                         std::cos(b.heading - prev->second.box.heading) >= .7f;
+            }
+            // A jump between two isolated boxes is weak evidence of motion.
+            // Defer uncertain first velocity estimates for one observation.
+            if (stable_ && moving && !was_moving && b.speed >= 3.f && b.track_age == 2) {
+                const float transverse = std::abs(std::sin(b.heading - yaw - b.rt));
+                moving = b.class_id == 0 && b.speed >= 5.f && transverse < .35f &&
+                         (b.pillar_supported || (b.w >= 3 && b.w <= 6 && b.l >= 1.3f));
+            }
+            float heading = b.heading;
+            if (stable_ && moving && b.class_id == 0 && b.w > 1.5f * b.l && b.speed >= 2.f) {
+                // Blend only a consistent box axis, which is defined modulo pi.
+                const float offset = std::remainder(b.rt + yaw - b.heading, float(M_PI));
+                if (std::abs(offset) < .5f) heading += .35f * offset;
+            }
             float turn = 0;
             if (known && b.class_id == 0 && b.speed >= 2 && prev->second.moving) {
                 const auto& old = prev->second;
                 const float elapsed = (pose.timestamp_ns - old.time) * 1e-9;
-                const float rate = std::remainder(b.heading - old.box.heading, 2.f * float(M_PI)) / elapsed;
+                const float rate = std::remainder(heading - old.box.heading, 2.f * float(M_PI)) / elapsed;
                 if (std::abs(rate) < 1.f) turn = std::clamp(.5f * (rate + old.turn), -.55f, .55f);
+                if (stable_) {
+                    // Suppress curvature inferred from a single noisy heading.
+                    const float limit = std::min(.35f, 3.f / b.speed);
+                    turn = std::clamp(.25f * turn + .5f * old.turn, -limit, limit);
+                }
             }
             Actor a{b, 0, 0, 0, b.rt + yaw, turn, pose.timestamp_ns, moving};
             core::transformPoint(pose.transform, b.x, b.y, b.z, a.x, a.y, a.z);
+            a.box.heading = heading;
             actors_[b.track_id] = a;
         }
         for (auto it = actors_.begin(); it != actors_.end();) {
@@ -117,6 +153,11 @@ private:
             out->moving.push_back(std::move(f));
         }
         if (metrics_.is_open()) record(tracks, *out);
+        for (const auto& box : tracks.detections) {
+            if (!box.pillar_supported) continue;
+            const auto it = actors_.find(box.track_id);
+            if (it == actors_.end() || !it->second.moving) out->stationary.push_back(box);
+        }
         previous_ = pose;
         LOG_INFO_FMT("[Prediction] frame={} moving={} ego_speed={:.2f}", pose.frame_id, out->moving.size(),
                      out->ego_speed);
@@ -126,6 +167,7 @@ private:
     float dt_;
     int steps_;
     float coast_;
+    bool confirm_, stable_;
     core::EgoPosePacket previous_;
     std::map<int, Actor> actors_;
 };

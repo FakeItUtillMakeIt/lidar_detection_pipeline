@@ -293,6 +293,7 @@ void PoseEstimatorNode::pushData(std::shared_ptr<core::BasePacket> packet) {
         auto pose = std::make_shared<core::EgoPosePacket>();
         pose->frame_id = packet->frame_id;
         pose->timestamp_ns = packet->timestamp_ns;
+        pose->dispatch_time = packet->dispatch_time;
         pose->source = core::PoseSource::External;
         pose->valid = true;
         pose->transform = it->second;

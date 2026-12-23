@@ -13,10 +13,12 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser()
 parser.add_argument('work', type=Path)
+parser.add_argument('--delay-ms', type=int, help='override render delay for this replay only')
 mode = parser.add_mutually_exclusive_group()
 mode.add_argument('--online', type=int, choices=[294, 518], help='TensorRT input height')
 mode.add_argument('--planning', action='store_true', help='native FlashOCC, tracks, A* and online depth')
 mode.add_argument('--vision', action='store_true', help='six cameras only, no LiDAR or tracks')
+mode.add_argument('--detection', choices=['fast', 'full'], help='dynamic planning with PointPillars')
 mode.add_argument('--dynamic', action='store_true', help='space-time planning and forecasts')
 mode.add_argument('--fusion', choices=['raw', 'sscrs'], help='FlashOCC with LiDAR evidence and optional SSC-RS')
 mode.add_argument('--raw', action='store_true', help='skip depth caches and annotations')
@@ -28,8 +30,9 @@ if args.fusion:
     suffix = 'sscrs_' if args.fusion == 'sscrs' else ''
     path = Path(f'../config/integrated/pipeline_fusion_{suffix}gaussian_planning.json')
     (args.work / 'fusion').touch()
-if args.dynamic:
-    path = Path('../config/integrated/pipeline_dynamic_planning.json')
+if args.dynamic or args.detection:
+    preset = {None: 'planning', 'fast': 'detection_fast', 'full': 'detection'}[args.detection]
+    path = Path(f'../config/integrated/pipeline_dynamic_{preset}.json')
     (args.work / 'fusion').touch()
 if args.vision:
     path = Path('../config/integrated/pipeline_vision_gaussian_planning.json')
@@ -57,7 +60,7 @@ if args.vision or args.fusion:
             not nodes['astar_planner'].get('costmap_only') or mapping.get('use_tracks') or
             mapping.get('tracks_file') or 'track_replay' in nodes or 'detection_infer' in nodes):
         raise SystemExit('Instance tracks should only feed the free-view overlay')
-if args.online or args.planning or args.vision or args.fusion or args.dynamic:
+if args.online or args.planning or args.vision or args.fusion or args.dynamic or args.detection:
     if mapping.get('depth_dir') or mapping.get('surface_dir'):
         raise SystemExit('Online configuration must not use cached depth')
     if args.online == 294:
@@ -70,6 +73,8 @@ else:
             path = Path(mapping[key])/f'{i:06d}.{ext}'
             if not path.is_file():
                 raise SystemExit(f'Missing {path}. See docs/visualization/free_view.md or run with --raw.')
+if args.delay_ms is not None:
+    nodes['free_view_visualizer']['view3d_delay_ms'] = args.delay_ms
 nodes['free_view_visualizer'].update(view3d_device='cuda', video_path_3d=str(args.work/'replay.mp4'))
 (args.work/'config.json').write_text(json.dumps(config))
 PY
@@ -102,7 +107,31 @@ stats = [line for line in log.splitlines() if '[FreeView] maps=' in line]
 if not stats or 'Render worker stopped' in log:
     raise SystemExit(log[-2000:])
 print(stats[-1])
+rows = re.findall(r'\[ReplayLatency\] frame=(\d+) upstream_ms=([\d.]+) map_ms=([\d.]+) '
+                  r'queue_ms=([\d.]+) render_ms=([\d.]+) total_ms=([\d.]+)', log)
+if rows:
+    from math import ceil
+    for row in rows:
+        upstream, build, queue, render, total = map(float, row[1:])
+        if abs(upstream + build + queue + render - total) > .03:
+            raise SystemExit('Inconsistent replay timing')
+    for name, samples in zip(('upstream', 'map', 'queue', 'render', 'total'), list(zip(*rows))[1:]):
+        values = sorted(map(float, samples))
+        print(f'Latency {name}_ms n={len(values)} mean={sum(values)/len(values):.2f} '
+              f'p95={values[ceil(.95*len(values))-1]:.2f} max={values[-1]:.2f}')
 params = json.loads((work/'config.json').read_text())['nodes']
+if any(n['type'] == 'detection_infer' for n in params):
+    plans_ms = re.findall(r'\[PlanningLatency\] frame=(\d+) upstream_ms=([\d.]+) plan_ms=([\d.]+) '
+                          r'total_ms=([\d.]+)', log)
+    if [int(row[0]) for row in plans_ms] != list(range(40)):
+        raise SystemExit('Expected dispatch-to-plan timing for all 40 frames')
+    if any(abs(float(a)+float(b)-float(t)) > .02 for _,a,b,t in plans_ms):
+        raise SystemExit('Inconsistent planning latency')
+    totals = sorted(float(t) for _,_,_,t in plans_ms)
+    print(f'Dispatch to plan ms mean={sum(totals)/40:.2f} p95={totals[37]:.2f} '
+          f'max={totals[-1]:.2f} over_100ms={sum(t > 100 for t in totals)}')
+    if [int(row[0]) for row in rows] != list(range(40)):
+        raise SystemExit('Expected first rendered output for each of the 40 detection snapshots')
 mapping = next(n['params'] for n in params if n['type'] == 'gaussian_map')
 if 'depth_engine' in mapping:
     estimated = re.findall(r'\[DepthTRT\] frame=(\d+) fitted=6 ', log)
@@ -158,12 +187,26 @@ if dynamic or any(n['type'] == 'astar_planner' for n in params):
         extracted = re.findall(r'\[Instances\] frame=(\d+) boxes=(\d+) extract_ms=([\d.]+)', log)
         tracked = re.findall(r'\[InstanceTracks\] frame=(\d+) tracked=(\d+) speeds=(\d+) track_ms=([\d.]+)', log)
         displayed = re.findall(r'\[Perception\] frame=(\d+) .* instances=(\d+) speeds=(\d+)', log)
+        observations = [x[:2] for x in extracted]
+        detector = any(n['type'] == 'instance_fusion' for n in params)
+        if detector:
+            count = 2 if fusion['require_sscrs'] else 1
+            passes = re.findall(rf'\[PointPillars\] frame=(\d+) passes={count} boxes=\d+ detect_ms=([\d.]+)', log)
+            merged = re.findall(r'\[InstanceFusion\] frame=(\d+) occupancy=(\d+) matched=(\d+) '
+                                r'added=(\d+) boxes=(\d+) merge_ms=([\d.]+)', log)
+            if (not dynamic or [x[0] for x in passes] != expected or
+                    [x[:2] for x in merged] != observations or
+                    not all(any(int(x[i]) > 0 for x in merged) for i in (2, 3))):
+                raise SystemExit('Missing PointPillars results or misaligned fusion')
+            observations = [(x[0], x[4]) for x in merged]
+            print(f'PointPillars mean={sum(float(x[1]) for x in passes)/40:.2f} ms, '
+                  f'merge mean={sum(float(x[5]) for x in merged)/40:.3f} ms')
         if ([x[0] for x in extracted] != list(map(str, range(40))) or
-                [(x[0],x[1]) for x in tracked] != [(x[0],x[1]) for x in extracted] or
+                [x[:2] for x in tracked] != observations or
                 [x[:3] for x in tracked] != displayed or int(tracked[0][2]) != 0 or
                 not any(int(x[2]) > 0 for x in tracked) or
                 bool(re.search(r'\[GaussianMap\] frame=.* boxes=[1-9]',log)) != dynamic or
-                'track_replay' in log or 'DetectionInferNode' in log):
+                'track_replay' in log or ('DetectionInferNode' in log) != detector):
             raise SystemExit('Missing or mismatched occupancy tracks')
         elapsed = sum(float(a[2])+float(b[3]) for a,b in zip(extracted,tracked))/40
         print(f'Instance tracking: {sum(int(x[1]) for x in tracked)} observations, '

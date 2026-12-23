@@ -12,6 +12,7 @@ lidar_test(mapping temporal_map_types)
 lidar_test(mapping temporal_occupancy_map)
 lidar_test(mapping temporal_map_nodes)
 if(WITH_DETECTION)
+    lidar_test(detection pointpillar_buffers lidar_inference)
     add_executable(test_second integration/test_second_detailed.cpp)
     target_link_libraries(test_second PRIVATE lidar_nodes lidar_inference)
 endif()
@@ -50,6 +51,9 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     add_test(NAME pipeline_configs
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/validation/check_configs.py)
+    add_test(NAME dynamic_metrics
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/planning/test_dynamic_metrics.py)
+    set_tests_properties(dynamic_metrics PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # Exercise the pipeline with stand-in nodes, without loading lidar_nodes or CUDA.

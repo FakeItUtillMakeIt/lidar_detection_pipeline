@@ -102,21 +102,40 @@ def validate(config, work_dir, models_only=False):
         if sorted(nodes[src] for src in inputs) != sorted(expected) or "infer" not in inputs:
             raise ValueError(f"{name} requires the configured occupancy branches and direct cloud")
         fanout = downstream["infer"]
+        overlap = params[name].get("overlap_sscrs", False)
+        if overlap and not params[name].get("require_sscrs"):
+            raise ValueError(f"{name} overlap requires SSC-RS")
         for src in inputs:
             if src == "infer":
                 continue
-            if src not in fanout or fanout.index(src) >= fanout.index(name):
-                raise ValueError(f"{name} cloud edge must follow all inference branches")
+            after_cloud = overlap and nodes[src] == "occupancy_infer"
+            if src not in fanout or (fanout.index(src) > fanout.index(name)) != after_cloud:
+                raise ValueError(f"{name} invalid cloud and inference order for {src}")
             if nodes[src] == "flashocc_trt_infer" and (
                     params[src].get("max_camera_skew_ms", 0) <= 0 or
                     params[src]["camera_manifest"] != params["infer"].get("timestamp_manifest")):
                 raise ValueError(f"{name} requires LiDAR-time camera alignment and matching manifests")
     pairs = {
+        'instance_fusion': ['detection_infer', 'occupancy_instance_extractor'],
         'motion_predictor': ['occupancy_instance_tracker', 'pose_estimator'],
         'static_occupancy': ['motion_predictor', 'occupancy_fusion'],
         'spacetime_planner': ['motion_predictor', 'occupancy_costmap'],
     }
     for name, kind in nodes.items():
+        if kind == "occupancy_instance_tracker":
+            inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
+            if inputs not in (["occupancy_instance_extractor", "pose_estimator"],
+                              ["instance_fusion", "pose_estimator"]):
+                raise ValueError(f"unexpected {kind} inputs {inputs}")
+        if kind == "instance_fusion":
+            detectors = [src for src in downstream if name in downstream[src] and nodes[src] == "detection_infer"]
+            if (nodes["infer"] != "cloud_fanout" or not params["infer"].get("timestamp_manifest") or
+                    any(src not in downstream["infer"] for src in detectors)):
+                raise ValueError(f"{name} requires timestamped LiDAR detection")
+            scores = params[name].get("min_scores", [.65, .2, .45])
+            if not isinstance(scores, list) or len(scores) != 3 or not all(
+                    type(t) in (int, float) and 0 < t <= 1 for t in scores):
+                raise ValueError(f"{name} requires three class thresholds in (0, 1]")
         if kind not in pairs:
             continue
         inputs = sorted(nodes[e['from']] for e in config['edges'] if e['to']==name)

@@ -220,7 +220,9 @@ public:
         }
         const auto started=Clock::now();
         std::vector<core::CameraColorObservation> cameras;
-        if (!worker_depth_ && !cameras_->loadFrame(id,cameras,buffers_[slot_])) {
+        const auto& slot = frame.cloud->replay;
+        const auto images = slot ? std::atomic_load(&slot->images) : nullptr;
+        if (!worker_depth_ && !cameras_->loadFrame(id,cameras,buffers_[slot_],images.get())) {
             LOG_WARN_FMT("[GaussianMap] No cameras for frame {}",id);
             return;
         }
@@ -239,10 +241,11 @@ public:
         finishMap();
         slot_^=1;
         mapping_=std::async(std::launch::async,
-            [this,frame,sample,started,cameras=std::move(cameras),result=std::move(result)]() mutable {
+            [this,frame,sample,started,images,cameras=std::move(cameras),result=std::move(result)]() mutable {
                 try {
                     if (worker_depth_) {
-                        if (!cameras_->loadFrame(frame.cloud->frame_id,cameras,buffers_[0]))
+                        if (!cameras_->loadFrame(frame.cloud->frame_id,cameras,buffers_[0],
+                                                 images.get()))
                             throw std::runtime_error("missing camera images");
                         result=estimate(cameras,*frame.cloud);
                     }
@@ -307,6 +310,8 @@ private:
         }
         auto out=std::make_shared<GaussianPacket>();
         out->sample_time=sample;
+        out->dispatch_time=frame.cloud->dispatch_time;
+        out->build_start=started;
         out->reset_map=pose.reset_map;
         out->frame_id=out->pose.frame_id=id;
         out->timestamp_ns=out->pose.timestamp_ns=frame.cloud->timestamp_ns;

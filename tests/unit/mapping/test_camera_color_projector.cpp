@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <opencv2/opencv.hpp>
+#include "nodes/source/replay/decoded_images.h"
 
 #include <cmath>
 #include <cstdint>
@@ -198,6 +199,18 @@ TEST(MultiCameraColorProjectorTest, LoadsManifestAndSixStyleFrames) {
     EXPECT_EQ(px2[1], 2);
     EXPECT_EQ(px2[2], 1);
     EXPECT_FLOAT_EQ(views[1].min_depth, 0.2f);
+
+    lidar_core::core::DecodedImages cache{};
+    cache.bgr.emplace(tmp.path()+"/images/CAM_FRONT/000000.png",
+                      cv::Mat(4,5,CV_8UC3,cv::Scalar(4,5,6)));
+    lidar_core::nodes::MultiCameraColorProjector::ImageBuffers buffers;
+    ASSERT_TRUE(proj.loadFrame(0,views,buffers,&cache));
+    ASSERT_EQ(views.size(),2u);
+    EXPECT_EQ(views[0].rgb[0],6);
+    EXPECT_EQ(views[1].rgb[0],3);  // absent from cache, read from file
+    cache.frame_id = 1;
+    ASSERT_TRUE(proj.loadFrame(0,views,buffers,&cache));
+    EXPECT_EQ(views[0].rgb[(1*5+2)*3],10);
 
     std::vector<CameraColorObservation> missing;
     EXPECT_FALSE(proj.loadFrame(99, missing));

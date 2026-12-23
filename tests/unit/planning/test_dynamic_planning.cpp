@@ -19,8 +19,8 @@ template <class T> struct Sink : Node {
 template <class T> struct Fixture {
     std::shared_ptr<Node> node;
     std::shared_ptr<Sink<T>> capture = std::make_shared<Sink<T>>();
-    explicit Fixture(const char* name)
-        : node(NodeFactory::instance().create(name, nlohmann::json::object())) {
+    explicit Fixture(const char* name, const nlohmann::json& params = nlohmann::json::object())
+        : node(NodeFactory::instance().create(name, params)) {
         node->addDownstream(capture);
         EXPECT_TRUE(node->start());
     }
@@ -78,6 +78,47 @@ TEST(Dynamic, PredictionCoordinatesTurnAndCoasting) {
     EXPECT_TRUE(predictor.send(DetectionPacket{}, pose, 7)->moving.empty());
 }
 
+TEST(Dynamic, StableMotionGuardsJumpsAndKeepsMeasuredObstacles) {
+    Fixture<PredictionPacket> predictor("motion_predictor",
+                                        {{"confirm_motion", true}, {"stable_motion", true}});
+    EgoPosePacket pose;
+    pose.valid = true;
+    DetectionPacket tracks;
+    auto& d = tracks.detections.emplace_back();
+    d.x = 10;
+    d.w = 4;
+    d.l = 2;
+    d.h = 1.6f;
+    d.score = .85f;
+    d.track_id = 8;
+    d.track_active = d.pillar_supported = true;
+    d.track_age = 2;
+    d.heading = M_PI_2;
+    d.speed = 8;
+    auto jump = predictor.send(tracks, pose);
+    EXPECT_TRUE(jump->moving.empty());
+    ASSERT_EQ(jump->stationary.size(), 1u);
+    // A second measurement along the car axis is enough for fast traffic.
+    // The footprint can be fitted in either of two opposite directions.
+    d.track_id = 9;
+    d.heading = 0;
+    d.rt = M_PI;
+    auto aligned = predictor.send(tracks, pose, 2);
+    EXPECT_TRUE(aligned->stationary.empty());
+    ASSERT_EQ(aligned->moving.size(), 1u);
+    EXPECT_NEAR(aligned->moving.front().samples.back().x, 34, .01f);
+    ++d.track_age;
+    d.x += 4;
+    d.heading = .3f;
+    auto noisy = predictor.send(tracks, pose, 3);
+    ASSERT_EQ(noisy->moving.size(), 1u);
+    const auto& end = noisy->moving.front().samples.back();
+    EXPECT_LT(std::abs(end.yaw - d.rt), .4f);
+    EXPECT_GT(end.x, 35.f);
+    EXPECT_GT(end.y, 0);
+    EXPECT_LT(end.y, 8.f);
+}
+
 TEST(Dynamic, StaticRetentionUsesPoseFreeRaysAndClassGates) {
     Fixture<OccupancyPacket> split("static_occupancy");
     PredictionPacket p;
@@ -114,6 +155,38 @@ TEST(Dynamic, StaticRetentionUsesPoseFreeRaysAndClassGates) {
     EXPECT_THROW(split.send(g, p, 4), std::invalid_argument);
 }
 
+TEST(Dynamic, LargeGridRetainsHistoryWithoutRefreshingExpiredVoxels) {
+    Fixture<OccupancyPacket> split("static_occupancy");
+    PredictionPacket p;
+    p.pose.valid = true;
+    OccupancyPacket grid;
+    grid.width = grid.height = 200;
+    grid.depth = 16;
+    grid.voxel_size = .4f;
+    grid.classes.resize(grid.cellCount());
+    grid.evidence.resize(grid.cellCount());
+    auto run = [&](int frame) {
+        p.pose.frame_id = frame;
+        p.pose.timestamp_ns = frame * 500000000ULL;
+        return split.send(grid, p, frame);
+    };
+    const auto k = grid.cellIndex(30,40,5);
+    grid.classes[k] = grid.classes[k+1] = 13;
+    run(1);
+    grid.classes[k] = grid.classes[k+1] = 0;
+    grid.evidence[k+1] = OccupancyPacket::LidarFree;
+    grid.classes[k+2] = 14;
+    auto second = run(2);
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->classes[k],13);
+    EXPECT_EQ(second->classes[k+1],0);
+    grid.classes[k+2] = 0;
+    auto third = run(3);
+    ASSERT_TRUE(third);
+    EXPECT_EQ(third->classes[k],0);
+    EXPECT_EQ(third->classes[k+2],14);
+}
+
 CostmapPacket emptyMap() {
     CostmapPacket m;
     m.width = 200;
@@ -123,6 +196,42 @@ CostmapPacket emptyMap() {
     m.resolution = .2f;
     m.cost_2d.resize(m.width * m.height);
     return m;
+}
+
+TEST(Dynamic, DetectionConstrainsFirstPlanAndSlowMotionNeedsConfirmation) {
+    Fixture<PredictionPacket> predictor("motion_predictor", {{"confirm_motion", true}});
+    Fixture<PlanningPacket> planner("spacetime_planner");
+    EgoPosePacket pose;
+    pose.valid = true;
+    DetectionPacket tracks;
+    auto& d = tracks.detections.emplace_back();
+    d.x = 2.5f;
+    d.w = 4;
+    d.l = 2;
+    d.h = 1.6f;
+    d.score = .8f;
+    d.track_id = 5;
+    d.track_active = d.pillar_supported = true;
+    d.track_age = 1;
+    auto first = predictor.send(tracks, pose);
+    EXPECT_TRUE(first->moving.empty());
+    ASSERT_EQ(first->stationary.size(), 1u);
+    EXPECT_FALSE(planner.send(emptyMap(), *first)->is_feasible);
+    d.speed = 1.2f;
+    d.heading = M_PI;
+    ++d.track_age;
+    EXPECT_TRUE(predictor.send(tracks, pose, 2)->moving.empty());
+    d.heading = 0;
+    ++d.track_age;
+    EXPECT_TRUE(predictor.send(tracks, pose, 3)->moving.empty());
+    ++d.track_age;
+    d.x += .6f;
+    auto confirmed = predictor.send(tracks, pose, 4);
+    EXPECT_EQ(confirmed->moving.size(), 1u);
+    EXPECT_TRUE(confirmed->stationary.empty());
+    d.speed = 4;
+    pose.reset_map = true;
+    EXPECT_EQ(predictor.send(tracks, pose, 5)->moving.size(), 1u);
 }
 
 TEST(Dynamic, SweepChecksBodyAndTimeOfCrossing) {

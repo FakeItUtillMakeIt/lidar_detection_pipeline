@@ -10,6 +10,7 @@
 #include "lidar_core/messages/temporal_map_types.hpp"
 
 namespace lidar_core {
+namespace core { struct DecodedImages; }
 namespace nodes {
 
 // Loads multi-camera projections/images from a prepared manifest
@@ -23,7 +24,7 @@ public:
     // The caller can keep a frame alive while decoding the next one.
     using ImageBuffers = std::vector<std::vector<uint8_t>>;
     bool loadFrame(uint64_t frame_id, std::vector<core::CameraColorObservation>& out,
-                   ImageBuffers& buffers) const;
+                   ImageBuffers& buffers, const core::DecodedImages* shared = nullptr) const;
     bool loaded() const { return loaded_; }
     size_t frameCount() const { return frames_.size(); }
     size_t cameraCount() const { return max_cameras_; }

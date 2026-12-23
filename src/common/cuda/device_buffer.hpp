@@ -9,8 +9,22 @@
 
 namespace lidar_core::cuda {
 
+struct DeviceAllocator {
+    static const DeviceAllocator current;
+    char* allocate(size_t bytes) const {
+        void* ptr = nullptr;
+        const auto err = cudaMalloc(&ptr, bytes);
+        if (err != cudaSuccess)
+            throw std::runtime_error(std::string("DeviceBuffer::resize cudaMalloc failed: ") +
+                                     cudaGetErrorString(err));
+        return static_cast<char*>(ptr);
+    }
+    void deallocate(char* ptr, size_t) const noexcept { cudaFree(ptr); }
+};
+inline const DeviceAllocator DeviceAllocator::current{};
+
 // RAII wrapper around a CUDA device allocation. Non-copyable, movable.
-template <typename T>
+template <typename T, typename Allocator = DeviceAllocator>
 class DeviceBuffer {
   public:
     DeviceBuffer() = default;
@@ -23,7 +37,7 @@ class DeviceBuffer {
     DeviceBuffer& operator=(const DeviceBuffer&) = delete;
 
     DeviceBuffer(DeviceBuffer&& other) noexcept
-        : ptr_(other.ptr_), size_(other.size_) {
+        : ptr_(other.ptr_), size_(other.size_), allocator_(other.allocator_) {
         other.ptr_ = nullptr;
         other.size_ = 0;
     }
@@ -33,6 +47,7 @@ class DeviceBuffer {
             reset();
             ptr_ = other.ptr_;
             size_ = other.size_;
+            allocator_ = other.allocator_;
             other.ptr_ = nullptr;
             other.size_ = 0;
         }
@@ -52,13 +67,10 @@ class DeviceBuffer {
         if (n == 0) {
             return;
         }
-        void* raw = nullptr;
-        cudaError_t err = cudaMalloc(&raw, n * sizeof(T));
-        if (err != cudaSuccess) {
-            throw std::runtime_error(std::string("DeviceBuffer::resize cudaMalloc failed: ") +
-                                     cudaGetErrorString(err));
-        }
-        ptr_ = static_cast<T*>(raw);
+        // Save the allocating stream/pool even if this buffer is moved or
+        // released after the enclosing inference has returned.
+        allocator_ = Allocator::current;
+        ptr_ = reinterpret_cast<T*>(allocator_.allocate(n * sizeof(T)));
         size_ = n;
     }
 
@@ -95,7 +107,7 @@ class DeviceBuffer {
   private:
     void reset() noexcept {
         if (ptr_ != nullptr) {
-            cudaFree(ptr_);
+            allocator_.deallocate(reinterpret_cast<char*>(ptr_), size_ * sizeof(T));
             ptr_ = nullptr;
         }
         size_ = 0;
@@ -103,6 +115,7 @@ class DeviceBuffer {
 
     T* ptr_ = nullptr;
     size_t size_ = 0;
+    Allocator allocator_{};
 };
 
 }  // namespace lidar_core::cuda

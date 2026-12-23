@@ -12,6 +12,8 @@
 
 namespace sscrs {
 
+thread_local StreamAllocator StreamAllocator::current{};
+
 // Implemented in sscrs_engine_kernels.cu.
 cudaError_t launchOccupancyToDenseKernel(const float* occupancy_xyz,
                                          float* dense_zyx,
@@ -174,12 +176,29 @@ bool SscRsEngine::init() {
             return false;
         }
 
-        cudaError_t err = cudaStreamCreate(&stream_);
+        cudaError_t err = cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking);
         if (err != cudaSuccess) {
             logError(std::string("cudaStreamCreate failed: ") +
                      cudaGetErrorString(err));
             shutdown();
             return false;
+        }
+
+        // A private pool keeps the device-wide default pool policy untouched.
+        int device = 0, supported = 0;
+        if (cudaGetDevice(&device) == cudaSuccess &&
+            cudaDeviceGetAttribute(&supported, cudaDevAttrMemoryPoolsSupported, device) == cudaSuccess &&
+            supported) {
+            cudaMemPoolProps props{};
+            props.allocType = cudaMemAllocationTypePinned;
+            props.location = {cudaMemLocationTypeDevice, device};
+            uint64_t retain = 128ULL << 20;
+            if (cudaMemPoolCreate(&pool_, &props) != cudaSuccess ||
+                cudaMemPoolSetAttribute(pool_, cudaMemPoolAttrReleaseThreshold, &retain) != cudaSuccess) {
+                if (pool_) cudaMemPoolDestroy(pool_);
+                pool_ = nullptr;
+                (void)cudaGetLastError();
+            }
         }
 
         for (int i = 0; i < 5; ++i) {
@@ -212,17 +231,9 @@ bool SscRsEngine::init() {
 
 void SscRsEngine::shutdown() {
     initialized_ = false;
+    if (stream_) (void)cudaStreamSynchronize(stream_);
     engine_.reset();
 
-    if (stream_ != nullptr) {
-        (void)cudaStreamSynchronize(stream_);
-        const cudaError_t err = cudaStreamDestroy(stream_);
-        if (err != cudaSuccess) {
-            logError(std::string("cudaStreamDestroy failed: ") +
-                     cudaGetErrorString(err));
-        }
-        stream_ = nullptr;
-    }
     for (int i = 0; i < 5; ++i) {
         if (events_[i] != nullptr) {
             (void)cudaEventDestroy(events_[i]);
@@ -248,6 +259,20 @@ void SscRsEngine::shutdown() {
     semantic_out_.bev_dense.resize(0);
     for (int i = 0; i < 3; ++i) {
         semantic_out_.sem_bev[i].resize(0);
+    }
+
+    if (stream_ != nullptr) {
+        (void)cudaStreamSynchronize(stream_);
+        const cudaError_t err = cudaStreamDestroy(stream_);
+        if (err != cudaSuccess) {
+            logError(std::string("cudaStreamDestroy failed: ") +
+                     cudaGetErrorString(err));
+        }
+        stream_ = nullptr;
+    }
+    if (pool_) {
+        cudaMemPoolDestroy(pool_);
+        pool_ = nullptr;
     }
 
     num_bindings_ = 0;
@@ -285,6 +310,7 @@ bool SscRsEngine::infer(const core::PointXYZI* points, int num_points,
     };
 
     try {
+        AllocationScope allocations(stream_, pool_);
         if (!recordEvent(0)) {
             return false;
         }

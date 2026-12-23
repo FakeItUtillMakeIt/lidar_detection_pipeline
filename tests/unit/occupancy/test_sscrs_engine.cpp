@@ -260,6 +260,14 @@ TEST(SscRsEngine, RepeatedInferIsStable) {
 
     engine.shutdown();
     engine.shutdown();
+    // Recreating the engine must not reuse allocations from a destroyed pool.
+    ASSERT_TRUE(engine.init());
+    OccupancyPacket again;
+    ASSERT_TRUE(engine.infer(points.data(), static_cast<int>(points.size()),
+                             frame_id, timestamp_ns, again));
+    EXPECT_TRUE(again.classes == first);
+    EXPECT_EQ(sscrs::StreamAllocator::current.pool, nullptr);
+    EXPECT_EQ(sscrs::StreamAllocator::current.stream, nullptr);
 }
 
 TEST(SscRsEngine, EmptyPointCloudProducesValidOutput) {

@@ -51,6 +51,7 @@ class SscRsEngine {
     bool initialized_ = false;
 
     cudaStream_t stream_ = nullptr;
+    cudaMemPool_t pool_ = nullptr;
     cudaEvent_t events_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
 
     int num_bindings_ = 0;

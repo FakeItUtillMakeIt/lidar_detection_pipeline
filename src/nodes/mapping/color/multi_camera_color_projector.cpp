@@ -15,6 +15,7 @@
 
 #ifdef WITH_OPENCV
 #include <opencv2/opencv.hpp>
+#include "nodes/source/replay/decoded_images.h"
 #endif
 
 namespace lidar_core {
@@ -120,7 +121,8 @@ bool MultiCameraColorProjector::loadFrame(
 }
 
 bool MultiCameraColorProjector::loadFrame(
-    uint64_t frame_id, std::vector<core::CameraColorObservation>& out, ImageBuffers& buffers) const {
+    uint64_t frame_id, std::vector<core::CameraColorObservation>& out, ImageBuffers& buffers,
+    const core::DecodedImages* shared) const {
     out.clear();
     if (!loaded_) return false;
     auto it = frames_.find(frame_id);
@@ -139,7 +141,12 @@ bool MultiCameraColorProjector::loadFrame(
     auto decode=[&](size_t start) {
         for (size_t i=start;i<spec.cameras.size();i+=workers) {
             const auto& cam=spec.cameras[i];
-            auto bgr=cv::imread(cam.image_path,cv::IMREAD_COLOR);
+            cv::Mat bgr;
+            if (shared && shared->frame_id == frame_id) {
+                const auto found = shared->bgr.find(cam.image_path);
+                if (found != shared->bgr.end()) bgr = found->second;
+            }
+            if (bgr.empty()) bgr=cv::imread(cam.image_path,cv::IMREAD_COLOR);
             if (bgr.empty() || bgr.channels()!=3) {
                 LOG_WARN_FMT("[MultiCameraColorProjector] Failed to read frame {} camera {}",
                              frame_id,cam.name);
@@ -165,6 +172,7 @@ bool MultiCameraColorProjector::loadFrame(
     out.erase(std::remove_if(out.begin(),out.end(),[](const auto& obs){return !obs.rgb;}),out.end());
 #else
     (void)spec;
+    (void)shared;
     return false;
 #endif
     return !out.empty();

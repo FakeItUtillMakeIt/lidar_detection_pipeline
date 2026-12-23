@@ -140,55 +140,88 @@ __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
     }
 }
 
-__global__ void overlay(const Fragment* fragments,int n,float* front,uchar3* image) {
+__global__ void overlay(const Fragment* fragments,int n,float* front,uchar3* image,
+                        unsigned char* from_map) {
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i>=n) return;
     const Fragment f=fragments[i];
     const float z=__uint_as_float(unsigned(f>>32));
-    if (z<front[i]) {
+    const bool visible=z<front[i]*1.65f+.45f;
+    from_map[i]=visible ? 0 : 255;
+    if (visible) {
         front[i]=z;
         image[i]=make_uchar3(f,f>>8,f>>16);
     }
 }
 
-} // namespace
+// Each render thread owns its buffers. Only world geometry survives a change
+// of viewpoint. Projected coordinates and visibility are recomputed every tick.
+struct Workspace {
+    cudaStream_t stream=nullptr;
+    std::uint64_t cached_id=0;
+    Buffer<Splat> src;
+    Buffer<float4> sum;
+    Buffer<float> depth;
+    Buffer<uchar3> image;
+    Buffer<GridVertex> vertices;
+    Buffer<uchar4> road;
+    Buffer<Screen> screen;
+    Buffer<Fragment> pixels;
+    Buffer<unsigned char> mask;
 
-bool textureCuda(const MeshView& view, const void* const* grids, int cameras,
-                 int w, int h, const unsigned char* road, int rw, int rh,
-                 unsigned char* bgr,float* front) {
-    const int n=view.width*view.height;
-    const int area=w*h,count=area*cameras, road_count=rw*rh;
-    if (count<=0 || n<=0) return false;
-    // One workspace per render thread, reused between frames.
-    static thread_local Buffer<GridVertex> vertices;
-    static thread_local Buffer<uchar4> road_map;
-    static thread_local Buffer<Screen> screen;
-    static thread_local Buffer<Fragment> pixels;
-    static thread_local Buffer<uchar3> image;
-    static thread_local Buffer<float> limits;
-    if (!vertices.resize(count) || !screen.resize(max(count,road_count)) ||
-        !pixels.resize(n) || !image.resize(n) || !limits.resize(n) ||
-        cudaMemset(pixels.ptr,0xff,n*sizeof(Fragment))!=cudaSuccess) return false;
-    for (int k=0;k<cameras;++k) {
-        if (cudaMemcpy(vertices.ptr+k*area,grids[k],area*sizeof(GridVertex),
-                       cudaMemcpyHostToDevice)!=cudaSuccess) return false;
-        projectGrid<<<(area+255)/256,256>>>(vertices.ptr,nullptr,k*area,w,h,view,screen.ptr);
+    ~Workspace() { if (stream) cudaStreamDestroy(stream); }
+
+    bool drawTexture(const MeshView& view,const TextureInput& t,bool upload) {
+        const int n=view.width*view.height;
+        const int area=t.width*t.height,count=area*t.cameras,road_count=t.road_width*t.road_height;
+        if (count<=0 || !vertices.resize(count) || !screen.resize(max(count,road_count)) ||
+            !pixels.resize(n) || !mask.resize(n) || !road.resize(road_count) ||
+            cudaMemsetAsync(pixels.ptr,0xff,n*sizeof(Fragment),stream)!=cudaSuccess) return false;
+        for (int k=0;k<t.cameras;++k) {
+            if (upload && cudaMemcpyAsync(vertices.ptr+k*area,t.grids[k],area*sizeof(GridVertex),
+                                           cudaMemcpyHostToDevice,stream)!=cudaSuccess) return false;
+            projectGrid<<<(area+255)/256,256,0,stream>>>(vertices.ptr,nullptr,k*area,t.width,t.height,
+                                                       view,screen.ptr);
+        }
+        triangles<<<(2*count+127)/128,128,0,stream>>>(screen.ptr,t.width,t.height,count,false,
+                                                      view,pixels.ptr);
+        if (road_count) {
+            if (upload && cudaMemcpyAsync(road.ptr,t.road,road_count*sizeof(uchar4),
+                                           cudaMemcpyHostToDevice,stream)!=cudaSuccess) return false;
+            projectGrid<<<(road_count+255)/256,256,0,stream>>>(nullptr,road.ptr,0,t.road_width,
+                                                               t.road_height,view,screen.ptr);
+            triangles<<<(2*road_count+127)/128,128,0,stream>>>(screen.ptr,t.road_width,t.road_height,
+                                                               road_count,true,view,pixels.ptr);
+        }
+        overlay<<<(n+255)/256,256,0,stream>>>(pixels.ptr,n,depth.ptr,image.ptr,mask.ptr);
+        return cudaGetLastError()==cudaSuccess;
     }
-    triangles<<<(2*count+127)/128,128>>>(screen.ptr,w,h,count,false,view,pixels.ptr);
-    if (road_count) {
-        if (!road_map.resize(road_count) || cudaMemcpy(road_map.ptr,road,road_count*sizeof(uchar4),
-            cudaMemcpyHostToDevice)!=cudaSuccess) return false;
-        projectGrid<<<(road_count+255)/256,256>>>(nullptr,road_map.ptr,0,rw,rh,view,screen.ptr);
-        triangles<<<(2*road_count+127)/128,128>>>(screen.ptr,rw,rh,road_count,true,view,pixels.ptr);
+
+    bool draw(const Splat* points,size_t count,const MeshView& view,const TextureInput* texture,
+              bool upload,unsigned char* bgr,float* depth_out,unsigned char* from_map) {
+        const int n=view.width*view.height;
+        if (!src.resize(count) || !sum.resize(n) || !depth.resize(n) || !image.resize(n) ||
+            cudaMemsetAsync(sum.ptr,0,n*sizeof(float4),stream)!=cudaSuccess) return false;
+        initialize<<<(n+255)/256,256,0,stream>>>(depth.ptr,n);
+        if (count) {
+            if (upload && cudaMemcpyAsync(src.ptr,points,sizeof(Splat)*count,cudaMemcpyHostToDevice,
+                                          stream)!=cudaSuccess) return false;
+            splat<false><<<(count+127)/128,128,0,stream>>>(src.ptr,count,view,texture!=nullptr,
+                                                           depth.ptr,sum.ptr);
+            splat<true><<<(count+127)/128,128,0,stream>>>(src.ptr,count,view,texture!=nullptr,
+                                                          depth.ptr,sum.ptr);
+        }
+        resolve<<<(n+255)/256,256,0,stream>>>(sum.ptr,n,image.ptr);
+        if (cudaGetLastError()!=cudaSuccess) return false;
+        if (texture && (!drawTexture(view,*texture,upload) ||
+            cudaMemcpyAsync(from_map,mask.ptr,n,cudaMemcpyDeviceToHost,stream)!=cudaSuccess)) return false;
+        return (!depth_out || cudaMemcpyAsync(depth_out,depth.ptr,n*sizeof(float),
+                                              cudaMemcpyDeviceToHost,stream)==cudaSuccess) &&
+               cudaMemcpyAsync(bgr,image.ptr,n*sizeof(uchar3),cudaMemcpyDeviceToHost,stream)==cudaSuccess;
     }
-    if (cudaGetLastError()!=cudaSuccess ||
-        cudaMemcpy(limits.ptr,front,n*sizeof(float),cudaMemcpyHostToDevice)!=cudaSuccess ||
-        cudaMemcpy(image.ptr,bgr,n*sizeof(uchar3),cudaMemcpyHostToDevice)!=cudaSuccess) return false;
-    overlay<<<(n+255)/256,256>>>(pixels.ptr,n,limits.ptr,image.ptr);
-    return cudaGetLastError()==cudaSuccess &&
-        cudaMemcpy(front,limits.ptr,n*sizeof(float),cudaMemcpyDeviceToHost)==cudaSuccess &&
-        cudaMemcpy(bgr,image.ptr,n*sizeof(uchar3),cudaMemcpyDeviceToHost)==cudaSuccess;
-}
+};
+
+} // namespace
 
 bool prepareCuda() {
     // Trigger lazy context creation and PTX compilation before replay starts.
@@ -202,27 +235,19 @@ bool cudaAvailable() {
     return cudaGetDeviceCount(&n)==cudaSuccess && n>0;
 }
 
-bool rasterCuda(const Splat* points,size_t count,const MeshView& view,bool textured,
-                unsigned char* bgr,float* depth_out) {
-    if (!count || count > 10000000 || !points || !bgr) return false;
-    const int n=view.width*view.height;
-    static thread_local Buffer<Splat> src;
-    static thread_local Buffer<float4> sum;
-    static thread_local Buffer<float> depth;
-    static thread_local Buffer<uchar3> out;
-    if (!src.resize(count) || !sum.resize(n) || !depth.resize(n) || !out.resize(n) ||
-        cudaMemcpy(src.ptr,points,sizeof(Splat)*count,cudaMemcpyHostToDevice)!=cudaSuccess ||
-        cudaMemset(sum.ptr,0,n*sizeof(float4))!=cudaSuccess) return false;
-    initialize<<<(n+255)/256,256>>>(depth.ptr,n);
-    if (cudaGetLastError()!=cudaSuccess) return false;
-    splat<false><<<(count+127)/128,128>>>(src.ptr,count,view,textured,depth.ptr,sum.ptr);
-    if (cudaGetLastError()!=cudaSuccess) return false;
-    splat<true><<<(count+127)/128,128>>>(src.ptr,count,view,textured,depth.ptr,sum.ptr);
-    if (cudaGetLastError()!=cudaSuccess) return false;
-    resolve<<<(n+255)/256,256>>>(sum.ptr,n,out.ptr);
-    return cudaGetLastError()==cudaSuccess &&
-           (!depth_out || cudaMemcpy(depth_out,depth.ptr,n*sizeof(float),cudaMemcpyDeviceToHost)==cudaSuccess) &&
-           cudaMemcpy(bgr,out.ptr,n*sizeof(uchar3),cudaMemcpyDeviceToHost)==cudaSuccess;
+bool rasterCuda(const Splat* points,size_t count,const MeshView& view,const TextureInput* texture,
+                std::uint64_t upload_id,unsigned char* bgr,float* depth_out,unsigned char* from_map) {
+    if (count>10000000 || (count && !points) || !bgr || (texture && !from_map)) return false;
+    static thread_local Workspace gpu;
+    if (!gpu.stream && cudaStreamCreateWithFlags(&gpu.stream,cudaStreamNonBlocking)!=cudaSuccess)
+        return false;
+    const bool upload=!upload_id || upload_id!=gpu.cached_id;
+    gpu.cached_id=0;
+    const bool ok=gpu.draw(points,count,view,texture,upload,bgr,depth_out,from_map);
+    // Drain pending host transfers on error, too, before callers release their images.
+    if (cudaStreamSynchronize(gpu.stream)!=cudaSuccess || !ok) return false;
+    gpu.cached_id=upload_id;
+    return true;
 }
 
 } // namespace lidar_core::nodes::view

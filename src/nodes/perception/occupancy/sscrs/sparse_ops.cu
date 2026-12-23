@@ -245,7 +245,7 @@ void uniqueCoords(const int* d_coords, int num, int* d_sorted_coords, int* d_out
     checkCuda(cudaGetLastError(), "uniqueCoords pack launch");
 
     thrust::device_ptr<CoordEntry> entries_begin(entries.data());
-    thrust::sort(thrust::cuda::par.on(stream), entries_begin, entries_begin + num,
+    thrust::sort(thrust::cuda::par_nosync(StreamAllocator::current).on(stream), entries_begin, entries_begin + num,
                  CoordLess());
     checkCuda(cudaGetLastError(), "uniqueCoords sort");
 
@@ -255,7 +255,7 @@ void uniqueCoords(const int* d_coords, int num, int* d_sorted_coords, int* d_out
 
     thrust::device_ptr<int> flags_begin(flags.data());
     thrust::device_ptr<int> group_ids_begin(group_ids.data());
-    thrust::inclusive_scan(thrust::cuda::par.on(stream), flags_begin, flags_begin + num,
+    thrust::inclusive_scan(thrust::cuda::par_nosync(StreamAllocator::current).on(stream), flags_begin, flags_begin + num,
                            group_ids_begin);
     checkCuda(cudaGetLastError(), "uniqueCoords scan");
 
@@ -313,7 +313,7 @@ void scatterMeanRows(const float* d_src, const int* d_idx, int num_src, int num_
     checkCuda(cudaGetLastError(), "scatterMeanRows pack launch");
 
     thrust::device_ptr<MeanEntry> entries_begin(entries.data());
-    thrust::sort(thrust::cuda::par.on(stream), entries_begin, entries_begin + num_src,
+    thrust::sort(thrust::cuda::par_nosync(StreamAllocator::current).on(stream), entries_begin, entries_begin + num_src,
                  MeanEntryLess());
     checkCuda(cudaGetLastError(), "scatterMeanRows sort");
 

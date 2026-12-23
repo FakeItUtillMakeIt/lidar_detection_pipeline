@@ -264,38 +264,26 @@ MeshView meshView(const Render3DConfig& view) {
 }
 
 void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& pose,
-               const CameraSurfaces* surfaces,bool vehicle,bool gpu,cv::Mat& img,cv::Mat1f& depth,
+               const CameraSurfaces* surfaces,bool vehicle,cv::Mat1b from_map,cv::Mat& img,cv::Mat1f& depth,
                const Perception* perception,Layers layers) {
     const Lens lens(view);
     if (surfaces && !surfaces->grids.empty()) {
         // Prefer current camera texture over nearby map samples. Keep closer
         // occluders and use the map in gaps between source views.
-        cv::Mat1f limit=depth*1.65f+.45f;
-        cv::Mat1f front=limit.clone();
-        if (gpu) {
-            static_assert(sizeof(GridVertex)==sizeof(SurfaceVertex) &&
-                          offsetof(SurfaceVertex,bgr)==offsetof(GridVertex,b));
-            auto mesh=meshView(view);
-            std::copy_n(surfaces->road_to_world.val,9,mesh.road);
-            std::vector<const void*> grids;
-            for (const auto& g:surfaces->grids) grids.push_back(g.data());
-            const auto& road=surfaces->road;
-            if (!textureCuda(mesh,grids.data(),int(grids.size()),surfaces->width,surfaces->height,
-                             road.data,road.cols,road.rows,img.data,front.ptr<float>()))
-                throw std::runtime_error("CUDA texture rendering failed");
-        } else {
+        if (from_map.empty()) {
+            cv::Mat1f limit=depth*1.65f+.45f;
+            cv::Mat1f front=limit.clone();
             texture(*surfaces,lens,{img,front});
             renderRoad(*surfaces,lens,{img,front});
+            from_map=front==limit;
+            front.copyTo(depth,~from_map);
         }
-        const cv::Mat1b from_map=front==limit;
         // Sparse foreground returns seen through depth cracks can be isolated.
         // Keep supported samples, interpolate the remainder with their neighbours.
         cv::Mat1b supported;
         const int window=2*std::max(3,img.rows/135)+1;
         cv::boxFilter(from_map & (depth<1.e20f),supported,-1,{window,window});
-        front.setTo(1.e30f,from_map);
-        depth.copyTo(front,from_map & (supported>110));
-        depth=front;
+        depth.setTo(1.e30f,from_map & (supported<=110));
         fillGaps(img,depth);
         cv::Mat soft;
         cv::GaussianBlur(img,soft,{},.002*img.rows);

@@ -59,6 +59,19 @@ public:
             cells > 64000000 / size_t(p.steps) || !(p.ego_speed >= 0 && p.ego_speed <= 60))
             throw std::runtime_error("invalid space-time grid");
         occupied.resize(cells * p.steps);
+        // A detector-only object must constrain the very first plan, even
+        // before it has enough observations for a velocity estimate.
+        for (const auto& b : p.stationary) {
+            if (!(b.w > 0 && b.w <= 30 && b.l > 0 && b.l <= 15 && std::abs(b.x) < 1e4 &&
+                  std::abs(b.y) < 1e4 && std::isfinite(b.rt)))
+                throw std::runtime_error("invalid stationary detection");
+            State q{b.x, b.y, b.rt, .15f};
+            sweep(m, q, q, b.w, b.l, 0, 0, true, [&](size_t k) {
+                for (int i = 0; i < p.steps; ++i)
+                    occupied[i * cells + k] = 1;
+                return true;
+            });
+        }
         for (const auto& actor : p.moving) {
             if (actor.samples.size() != size_t(p.steps + 1) ||
                 !(actor.w > 0 && actor.w <= 30 && actor.l > 0 && actor.l <= 15))
@@ -175,8 +188,13 @@ private:
         plan->planning_status = !plan->is_feasible                     ? "No feasible profile"
                                 : plan->trajectory.back().speed < .01f ? "Stop"
                                                                        : "Progress";
-        const double ms =
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        const auto done = std::chrono::steady_clock::now();
+        using Ms = std::chrono::duration<double, std::milli>;
+        const double ms = Ms(done - start).count();
+        if (p.pose.dispatch_time != std::chrono::steady_clock::time_point{})
+            LOG_INFO_FMT("[PlanningLatency] frame={} upstream_ms={:.2f} plan_ms={:.2f} total_ms={:.2f}",
+                         p.frame_id, Ms(start - p.pose.dispatch_time).count(), ms,
+                         Ms(done - p.pose.dispatch_time).count());
         LOG_INFO_FMT("[SpaceTime] frame={} status={} points={} distance={:.2f} plan_ms={:.2f}", p.frame_id,
                      plan->planning_status, plan->trajectory.size(),
                      plan->is_feasible ? plan->trajectory.back().x : 0.f, ms);

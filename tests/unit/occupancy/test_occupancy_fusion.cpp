@@ -116,6 +116,41 @@ TEST_F(FusionTest, CompletionNeedsLocalHitMajorityWeakVisionAndNoFreeRay) {
     EXPECT_FALSE(g.obstacleEvidence(cell(44)));
 }
 
+TEST_F(FusionTest, OverlapMatchesSerialAndRejectsStaleCompletion) {
+    auto ssc = std::make_shared<Grid>();
+    ssc->producer = Grid::Producer::SscRs;
+    ssc->timestamp_ns = cloud->timestamp_ns;
+    ssc->frame_id = cloud->frame_id;
+    ssc->classes.assign(ssc->cellCount(),13);
+    cloud->dispatch_time = std::chrono::steady_clock::now();
+    auto serial = make(true);
+    serial->pushData(ssc);
+    serial->pushData(vision->clone());
+    serial->pushData(cloud);
+    const auto reference = std::move(sink->grid);
+    ASSERT_TRUE(reference);
+
+    auto node = NodeFactory::instance().create("occupancy_fusion",
+        {{"require_sscrs",true},{"overlap_sscrs",true}});
+    node->addDownstream(sink);
+    node->start();
+    EXPECT_THROW(node->pushData(ssc),std::runtime_error);
+    node->pushData(vision->clone());
+    node->pushData(cloud);
+    EXPECT_FALSE(sink->grid);
+    auto stale = ssc->clone();
+    ++stale->timestamp_ns;
+    EXPECT_THROW(node->pushData(stale),std::runtime_error);
+    EXPECT_FALSE(sink->grid);
+    node->pushData(vision);
+    node->pushData(cloud);
+    node->pushData(ssc);
+    ASSERT_TRUE(sink->grid);
+    EXPECT_EQ(sink->grid->classes,reference->classes);
+    EXPECT_EQ(sink->grid->evidence,reference->evidence);
+    EXPECT_EQ(sink->grid->dispatch_time,cloud->dispatch_time);
+}
+
 TEST_F(FusionTest, RejectsIncompleteStaleOrInvalidInputs) {
     auto node = make(true);
     node->pushData(vision);

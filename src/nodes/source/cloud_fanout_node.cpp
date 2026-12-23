@@ -75,6 +75,10 @@ void CloudFanoutNode::pushData(std::shared_ptr<core::BasePacket> packet) {
             throw std::runtime_error("LiDAR frame timestamp mismatch");
         packet->timestamp_ns = time;
     }
+    if (auto cloud=std::dynamic_pointer_cast<core::PointCloudPacket>(packet)) {
+        cloud->replay = std::make_shared<core::PointCloudPacket::ReplaySlot>();
+        cloud->dispatch_time=std::chrono::steady_clock::now();
+    }
     broadcast(packet);
 }
 

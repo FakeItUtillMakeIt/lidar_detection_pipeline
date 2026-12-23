@@ -1,5 +1,6 @@
 #include "frame_pair.h"
 #include <algorithm>
+#include <future>
 
 namespace lidar_core::nodes::dynamic {
 namespace {
@@ -73,7 +74,9 @@ private:
         // an old sample's TTL by reprojecting it into the next frame.
         next_.clear();
         const float step = grid.voxel_size;
-        if (ttl_ > 0)
+        // Current structural samples read only the input grid. Reproject
+        // old landmarks concurrently, preserving the serial merge order.
+        auto collect = [&] {
             for (int x = 0; x < grid.width; ++x)
                 for (int y = 0; y < grid.height; ++y) {
                     const size_t base = grid.cellIndex(x, y, 0);
@@ -88,31 +91,41 @@ private:
                         next_.push_back(p);
                     }
                 }
+        };
+        std::future<void> collecting;
+        if (ttl_ > 0) {
+            if (!history_.empty() && grid.cellCount() >= 100000)
+                collecting = std::async(std::launch::async, collect);
+            else
+                collect();
+        }
+        retained_.clear();
         const auto local = inverse(pose.transform);
-        int retained = 0;
         for (const auto& p : history_) {
             if ((pose.timestamp_ns - p.time) * 1e-9 > ttl_) continue;
             float x, y, z;
             core::transformPoint(local, p.x, p.y, p.z, x, y, z);
-            int i = std::floor((x - grid.origin_x) / step), j = std::floor((y - grid.origin_y) / step);
-            int h = std::floor((z - grid.origin_z) / step);
-            if (i < 0 || j < 0 || h < 0 || i >= grid.width || j >= grid.height || h >= grid.depth) continue;
-            auto k = grid.cellIndex(i, j, h);
+            const float i = (x - grid.origin_x) / step, j = (y - grid.origin_y) / step;
+            const float h = (z - grid.origin_z) / step;
+            if (!(i >= 0 && i < grid.width && j >= 0 && j < grid.height && h >= 0 && h < grid.depth))
+                continue;
+            auto k = grid.cellIndex(int(i), int(j), int(h));
             if (grid.classes[k] || out->classes[k] || (!grid.evidence.empty() && grid.evidence[k]))
                 continue;
             out->classes[k] = p.label;
-            next_.push_back(p);
-            ++retained;
+            retained_.push_back(p);
         }
+        if (collecting.valid()) collecting.get();
+        next_.insert(next_.end(), retained_.begin(), retained_.end());
         previous_ = pose;
         history_.swap(next_);
         LOG_INFO_FMT("[StaticOccupancy] frame={} dynamic_voxels={} retained={}", pose.frame_id, removed,
-                     retained);
+                     retained_.size());
         broadcast(out);
     }
     float ttl_;
     core::EgoPosePacket previous_;
-    std::vector<Landmark> history_, next_;
+    std::vector<Landmark> history_, next_, retained_;
 };
 view::Register<StaticOccupancy> static_grid("static_occupancy");
 } // namespace

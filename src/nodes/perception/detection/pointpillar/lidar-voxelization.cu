@@ -87,7 +87,7 @@ cudaError_t generateVoxels_random_launch(const float *points, size_t points_size
 
 static __global__ void generateBaseFeatures_kernel(unsigned int *mask, float *voxels,
         int grid_y_size, int grid_x_size,
-        unsigned int *pillar_num,
+        unsigned int *pillar_num, unsigned int capacity,
         float *voxel_features,
         unsigned int *voxel_num,
         unsigned int *voxel_idxs)
@@ -105,6 +105,11 @@ static __global__ void generateBaseFeatures_kernel(unsigned int *mask, float *vo
 
   unsigned int current_pillarId = 0;
   current_pillarId = atomicAdd(pillar_num, 1);
+  if (current_pillarId >= capacity) {
+    atomicMin(pillar_num, capacity);
+    mask[voxel_index] = 0;
+    return;
+  }
 
   voxel_num[current_pillarId] = count;
 
@@ -124,7 +129,7 @@ static __global__ void generateBaseFeatures_kernel(unsigned int *mask, float *vo
 // create 4 channels
 cudaError_t generateBaseFeatures_launch(unsigned int *mask, float *voxels,
         int grid_y_size, int grid_x_size,
-        unsigned int *pillar_num,
+        unsigned int *pillar_num, unsigned int capacity,
         float *voxel_features,
         unsigned int *voxel_num,
         unsigned int *voxel_idxs,
@@ -136,7 +141,7 @@ cudaError_t generateBaseFeatures_launch(unsigned int *mask, float *voxels,
 
   generateBaseFeatures_kernel<<<blocks, threads, 0, stream>>>
       (mask, voxels, grid_y_size, grid_x_size,
-       pillar_num,
+       pillar_num, capacity,
        voxel_features,
        voxel_num,
        voxel_idxs);
@@ -334,7 +339,12 @@ class VoxelizationImplement : public Voxelization {
     virtual void forward(const float *_points, int num_points, void *stream) override {
         cudaStream_t _stream = reinterpret_cast<cudaStream_t>(stream);
 
+        // TensorRT consumes the entire fixed-size input, including padding.
+        // A sparse rear pass must never scatter pillars from the front pass.
+        checkRuntime(cudaMemsetAsync(features_input_, 0, features_input_size_, _stream));
+        checkRuntime(cudaMemsetAsync(voxel_idxs_, 0, voxel_idxs_size_, _stream));
         checkRuntime(cudaMemsetAsync(params_input_, 0, sizeof(unsigned int), _stream));
+        if (num_points == 0) return;
 
         checkRuntime(generateVoxels_random_launch(_points, num_points,
                     param_.min_range.x, param_.max_range.x,
@@ -346,7 +356,7 @@ class VoxelizationImplement : public Voxelization {
 
         checkRuntime(generateBaseFeatures_launch(mask_, voxels_,
                     param_.grid_size.y, param_.grid_size.x,
-                    params_input_,
+                    params_input_, param_.max_voxels,
                     voxel_features_,
                     voxel_num_,
                     voxel_idxs_, _stream));

@@ -3,6 +3,7 @@
 #include "nodes/visualization/gaussian/splat.h"
 #include <cstddef>
 #include <cmath>
+#include <cstdint>
 
 namespace lidar_core::nodes::view {
 
@@ -45,12 +46,17 @@ inline bool projectSplat(const Splat& point,const MeshView& view,bool textured,P
     return true;
 }
 
-bool textureCuda(const MeshView& view, const void* const* grids,int cameras,
-                 int w,int h,const unsigned char* road,int rw,int rh,
-                 unsigned char* bgr,float* front);
+struct TextureInput {
+    const void* const* grids;
+    int cameras,width,height;
+    const unsigned char* road;
+    int road_width,road_height;
+};
+
 bool cudaAvailable();
 bool prepareCuda();
-bool rasterCuda(const Splat* points, std::size_t count, const MeshView& view, bool textured,
-                unsigned char* bgr, float* depth_out);
+bool rasterCuda(const Splat* points,std::size_t count,const MeshView& view,
+                const TextureInput* texture,std::uint64_t upload_id,
+                unsigned char* bgr,float* depth_out,unsigned char* from_map);
 
 } // namespace lidar_core::nodes::view

@@ -2,6 +2,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -37,6 +38,7 @@ struct Detection {
     float vy = 0;            // y方向速度 (m/s)
     float speed = 0;         // 速度大小 (m/s)
     float heading = 0;       // 航向角 (rad)
+    bool pillar_supported = false; // matched or added by PointPillars
 };
 
 // 数据包基类
@@ -46,7 +48,11 @@ public:
     virtual std::shared_ptr<BasePacket> clone() const = 0;
     uint64_t frame_id = 0;
     uint64_t timestamp_ns = 0;
+    // Local dispatch time for replay profiling, independent of timestamp_ns.
+    std::chrono::steady_clock::time_point dispatch_time{};
 };
+
+struct DecodedImages;
 
 // 点云数据包
 class PointCloudPacket : public BasePacket {
@@ -55,11 +61,16 @@ public:
         return std::make_shared<PointCloudPacket>(*this);
     }
     std::vector<PointXYZI> points;
+    // Each branch gets a cloud clone. Share only this frame's decoded image handle.
+    struct ReplaySlot { std::shared_ptr<const DecodedImages> images; };
+    std::shared_ptr<ReplaySlot> replay;
 };
 
 // 检测结果数据包
 class DetectionPacket : public BasePacket {
 public:
+    enum class Source { Unspecified, Occupancy, PointPillars, Fused };
+    Source source = Source::Unspecified;
     std::shared_ptr<BasePacket> clone() const override {
         return std::make_shared<DetectionPacket>(*this);
     }

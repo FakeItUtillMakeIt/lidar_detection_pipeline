@@ -23,6 +23,8 @@ struct PredictionPacket final : BasePacket {
     int steps = 15;
     float ego_speed = 0;
     std::vector<Forecast> moving;
+    // Detections without confirmed motion may be missing in the occupancy grid.
+    std::vector<Detection> stationary;
 
     std::shared_ptr<BasePacket> clone() const override { return std::make_shared<PredictionPacket>(*this); }
 };

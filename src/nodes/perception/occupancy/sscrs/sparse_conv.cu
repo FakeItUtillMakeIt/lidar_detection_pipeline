@@ -319,9 +319,9 @@ bool submanifoldConv3d(const SparseFeaturesGpu& in, const float* d_weight,
         }
         checkCuda(cudaGetLastError(), "submanifoldConvKernel launch");
 
-        // Synchronize so local neighbor storage can be freed safely and CUDA
-        // errors are reported to the caller.
-        checkCuda(cudaStreamSynchronize(stream), "sync");
+        // Pool-backed neighbors are released in stream order. The semantic
+        // branch checks completion after the last convolution.
+        if (!StreamAllocator::current.pool) checkCuda(cudaStreamSynchronize(stream), "sync");
         checkCuda(cudaGetLastError(), "final error");
         return true;
     } catch (const std::exception& e) {

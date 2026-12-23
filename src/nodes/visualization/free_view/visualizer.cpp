@@ -7,6 +7,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 
 #include <opencv2/opencv.hpp>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <deque>
@@ -138,6 +139,8 @@ public:
             scene->points = packet->points;
             scene->surfaces = packet->surfaces;
             scene->sample_time=packet->sample_time;
+            scene->dispatch_time=packet->dispatch_time;
+            scene->build_start=packet->build_start;
             scene->reset_map=packet->reset_map;
             if (initial_.layers!=Layers::Off) {
                 scene->perception=perception_.sample(*packet);
@@ -163,6 +166,10 @@ public:
             if (scene->sample_time==RenderClock::time_point{}) scene->sample_time=now;
             if (!frames_.empty() && scene->sample_time<=frames_.back()->sample_time)
                 frames_.clear();
+            // Frame numbers can repeat after a seek or across multiple viewers.
+            static std::atomic<std::uint64_t> next_upload{1};
+            scene->upload_id=next_upload.fetch_add(1,std::memory_order_relaxed);
+            scene->queued=now;
             frames_.push_back(scene);
             if (frames_.size()>size_t(history_)) frames_.pop_front();
             if (!maps_++) first_map_=now;
@@ -201,6 +208,7 @@ private:
         uint64_t rendered=0,missed=0,interpolated=0;
         Clock::time_point deadline{},last_tick{},first_done{},last_done{};
         double total_ms=0;
+        std::uint64_t last_profiled=0;
         try {
             if (paced_ && gpu_ && !prepareCuda()) throw std::runtime_error("CUDA startup failed");
             if (interactive_) {
@@ -278,6 +286,19 @@ private:
                     if (paced_) {
                         last_done=Clock::now();
                         if (!rendered) first_done=last_done;
+                        // Report the first output using this snapshot, not every interpolated pose.
+                        if (!interactive_ && scene.upload_id!=last_profiled &&
+                            scene.dispatch_time!=Clock::time_point{}) {
+                            last_profiled=scene.upload_id;
+                            auto ms=[](Clock::duration d) {
+                                return std::chrono::duration<double,std::milli>(d).count();
+                            };
+                            LOG_INFO_FMT("[ReplayLatency] frame={} upstream_ms={:.2f} map_ms={:.2f} "
+                                         "queue_ms={:.2f} render_ms={:.2f} total_ms={:.2f}",
+                                         scene.pose.frame_id,ms(scene.build_start-scene.dispatch_time),
+                                         ms(scene.queued-scene.build_start),ms(begin-scene.queued),
+                                         ms(last_done-begin),ms(last_done-scene.dispatch_time));
+                        }
                         ++rendered;
                         interpolated+=between;
                         total_ms+=std::chrono::duration<double,std::milli>(last_done-begin).count();

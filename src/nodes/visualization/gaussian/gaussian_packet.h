@@ -12,6 +12,7 @@ struct GaussianPacket : core::BasePacket {
     core::TemporalOccupancyPacket pose;
     // Scheduling time is monotonic and independent of the sensor clock.
     std::chrono::steady_clock::time_point sample_time{};
+    std::chrono::steady_clock::time_point dispatch_time{},build_start{};
     bool reset_map=false;
     core::Transform4f world_from_lidar=core::identityTransform();
     std::vector<core::Detection> tracks;

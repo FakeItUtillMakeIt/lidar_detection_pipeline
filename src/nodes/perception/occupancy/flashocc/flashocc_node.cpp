@@ -1,4 +1,5 @@
 #include "manifest.h"
+#include "nodes/source/replay/decoded_images.h"
 #include "nodes/source/manifest_time.h"
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "lidar_core/interfaces/i_infer_node.h"
@@ -116,6 +117,7 @@ public:
         skew_ms_ = params.value("max_camera_skew_ms", 0);
         if (skew_ms_ < 0 || (skew_ms_ && manifest_.empty()))
             throw std::invalid_argument("LiDAR time alignment requires cloud input and positive skew limit");
+        share_images_ = params.value("share_images", false);
         prefetch_ = params.value("prefetch_images",false);
         if (prefetch_ && manifest_.empty()) throw std::invalid_argument("prefetch requires a replay manifest");
         dump_ = params.value("dump_dir", "");
@@ -139,6 +141,11 @@ public:
     }
     bool start() override {
         running_ = bool(engine_);
+        // Hide the first JPEG decode behind startup and the first detector pass.
+        if (running_ && prefetch_ && !frames_.empty() && !pending_.valid()) {
+            pending_id_ = frames_.begin()->first;
+            pending_ = std::async(std::launch::async, flashocc::decode, frames_.begin()->second);
+        }
         return running_;
     }
     void stop() override { running_ = false; pending_ = {}; }
@@ -167,6 +174,17 @@ public:
                     pending_id_=next->first;
                     pending_=std::async(std::launch::async,decode,next->second);
                 }
+            }
+            // The cloud fan-out visits FlashOCC before the Gaussian map.
+            // Pass immutable BGR headers along this frame only, never across seeks.
+            if (share_images_ && !camera) {
+                auto cache = std::make_shared<core::DecodedImages>();
+                cache->frame_id = id;
+                for (int i = 0; i < kViews; ++i)
+                    cache->bgr.emplace(std::filesystem::path(frame.paths[i]).lexically_normal().string(),
+                                       decoded[i]);
+                const auto& slot = std::static_pointer_cast<core::PointCloudPacket>(packet)->replay;
+                if (slot) std::atomic_store(&slot->images, std::shared_ptr<const core::DecodedImages>(cache));
             }
             Images images;
             for (int i = 0; i < kViews; ++i) images[i] = decoded[i].data;
@@ -204,6 +222,7 @@ public:
 private:
     std::string camera_, model_, manifest_, dump_;
     int skew_ms_ = 0;
+    bool share_images_ = false;
     bool prefetch_ = false;
     uint64_t pending_id_ = 0;
     std::future<flashocc::Decoded> pending_;

@@ -24,6 +24,8 @@
              │                                          ↓
              │                                    3D 目标框拟合
              │                                          ↓
+             │       激光雷达 → PointPillars →  目标框匹配与去重（可选）
+             │                                          ↓
              │                                    OC-SORT 跟踪
              │                                          ↓
              │                                  速度与运动方向估计
@@ -40,6 +42,7 @@
                      高斯可视化（占用、目标、预测、自车路径）
 ```
 
+- **检测融合**可选[轻量版](config/integrated/pipeline_dynamic_detection_fast.json)或[完整版](config/integrated/pipeline_dynamic_detection.json)。前者用前向 PointPillars 补充占用聚类，关闭 SSC-RS。后者同时使用 SSC-RS 和前后两次 PointPillars 推理。两者都把融合框送到跟踪、预测和高斯显示，未确认运动的检测框也会约束规划。
 - **动态规划**按 0.2 秒间隔预测未来 3 秒，在 15 个时间区间内检查车辆轮廓、转弯半径和加速度约束。无可行候选时输出空轨迹。当前用于离线回放，未连接车辆执行器。
 - **原有配置**中的 A* 仍按当前帧规划，在线聚类轨迹只用于显示。首页视频使用另一份标注回放配置。各模式的输入见[管线对照表](#视觉与融合规划)。
 - **高斯可视化**以 10 Hz 建图、30 Hz 独立渲染为目标。动态示例用黄色线表示历史轨迹，用橙色虚线和半透明区域表示预测，用蓝色表示自车路径。高斯补点不参与规划。
@@ -74,6 +77,7 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | 纯视觉占用与规划 | `full` | [仅规划](config/planning/pipeline_vision_planning.json) · [规划与高斯显示](config/integrated/pipeline_vision_gaussian_planning.json) | 六相机图像和标定、FlashOCC 双引擎。显示另需位姿和深度引擎 |
 | 激光与视觉融合占用 | `full` | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) · [加入 SSC-RS](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | nuScenes 六相机、点云、位姿、FlashOCC 双引擎和深度引擎，后者另需 SSC-RS |
 | 动态避障与速度规划 | `full` | [动态规划](config/integrated/pipeline_dynamic_planning.json) | 与 SSC-RS 融合共用场景、位姿和模型 |
+| 检测与占用联合规划 | `full` | [轻量版](config/integrated/pipeline_dynamic_detection_fast.json) · [完整版](config/integrated/pipeline_dynamic_detection.json) | 基础融合加 PointPillars，完整版另需 SSC-RS |
 | 激光辅助建图与规划叠加 | `full` | [高斯地图与 A*](config/integrated/pipeline_gaussian_planning.json) | nuScenes 场景、深度引擎、FlashOCC 双引擎和标注轨迹 |
 
 下文的命令均从仓库根目录开始执行。`lidar_app` 按**进程工作目录**解析配置内的相对路径。命令中的 `(cd build && …)` 只在括号内切换目录，执行完会自动回到仓库根目录。
@@ -120,6 +124,8 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) | FlashOCC + 点云命中与空闲射线 | 代价地图 | 点云 | 占用聚类与跟踪 |
 | [SSC-RS 融合](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | 基础融合 + 激光语义补全 | 代价地图 | 点云 | 占用聚类与跟踪 |
 | [动态规划](config/integrated/pipeline_dynamic_planning.json) | SSC-RS 融合 | 静态代价地图和分时段预测占用 | 点云和在线跟踪框 | 在线跟踪与运动预测 |
+| [轻量检测融合](config/integrated/pipeline_dynamic_detection_fast.json) | 基础融合 | 静态代价地图、检测框与预测占用 | 点云和在线跟踪框 | 占用聚类 + 前向 PointPillars |
+| [完整检测融合](config/integrated/pipeline_dynamic_detection.json) | SSC-RS 融合 | 静态代价地图、检测框与预测占用 | 点云和在线跟踪框 | 占用聚类 + 前后向 PointPillars |
 | [首页视频](config/integrated/pipeline_gaussian_planning.json) | FlashOCC | 代价地图和标注目标 | 点云 | `track_replay` 回放标注 |
 
 <details>
@@ -195,7 +201,7 @@ flowchart TB
 ### 调度与渲染频率
 
 - 默认由主线程读取并处理每帧数据。[`--async`](src/core/async_pipeline.cpp) 将读取和推理分到两个线程，`--queue` 设置有界队列容量，默认 3 帧。[`Node::broadcast`](src/core/node.cpp) 仍按连线顺序依次调用下游节点，因此图中的多个模型按顺序执行。
-- 上述高斯规划配置以 **10 Hz 建图、30 Hz 独立渲染** 为目标。融合与动态规划配置还启用 `depth_in_map_worker`，把深度估计放入建图任务。渲染线程使用 250 ms 显示缓冲，在相邻快照间插值自车位姿。插值不会增加感知或规划的更新次数。详见[调度参数](docs/visualization/free_view.md#10-hz-建图与-30-hz-渲染)和[回放实测](#自由视角与规划)。
+- 上述高斯规划配置以 **10 Hz 建图、30 Hz 独立渲染** 为目标。融合与动态规划配置还启用 `depth_in_map_worker`，把深度估计放入建图任务。两份 PointPillars 检测融合配置使用 175 ms 显示缓冲，其余上述规划配置使用 250 ms。渲染线程在相邻快照间插值自车位姿。插值不会增加感知或规划的更新次数。详见[调度参数](docs/visualization/free_view.md#10-hz-建图与-30-hz-渲染)和[回放实测](#自由视角与规划)。
 
 ### PointPillars 检测数据流
 
@@ -240,19 +246,20 @@ Detection[]
 | 类型 | 功能 | 配置参数 |
 |------|------|----------|
 | `bin_source` | 读取 KITTI 点云文件或接收 UDP 包 | `input_path`、`input_type`（`bin`、`raw_udp` 或 `velodyne`） |
-| `detection_infer` | PointPillar 推理 | `model_path`, `score_thresh`, `nms_thresh` |
+| `detection_infer` | PointPillars 推理 | `model_path`、`score_thresh`、`nms_thresh`、`intensity_divisor`、`rear_pass` |
 | `file_output` | 输出检测结果的 .txt 文件 | `output_dir`, `output_type` |
 | `bev_visualizer` | BEV 俯视图可视化 | `output_dir` |
 | `occupancy_infer` | SSC-RS 纯 LiDAR 语义占用推理 | `model_path`（DenseHead `.engine`）, `weights_path`（`sscrs_weights.bin`） |
 | `flashocc_camera_source` | 按帧号和曝光时间回放六相机关键帧及标定 | `camera_manifest` |
-| `flashocc_trt_infer` | 六相机 FlashOCC R50 在线预测原生 3D 语义占用 | `camera_engine`、`model_path`、`input_type`（`camera` 或默认 `cloud`，后者需 `camera_manifest`）、可选 `dump_dir`、`max_camera_skew_ms`、`prefetch_images` |
+| `flashocc_trt_infer` | 六相机 FlashOCC R50 在线预测原生 3D 语义占用 | `camera_engine`、`model_path`、`input_type`（`camera` 或默认 `cloud`，后者需 `camera_manifest`）、可选 `dump_dir`、`max_camera_skew_ms`、`prefetch_images`、`share_images` |
 | `occupancy_file_infer` | 离线回放预生成占用栅格（支持 `grid.json` 原生网格元数据） | `input_dir`, `file_pattern`（默认 `%06llu.bin`）, `grid_file`（默认 `grid.json`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `cloud_fanout` | 按连线顺序分发同帧点云 | 可选 `timestamp_manifest` |
-| `occupancy_fusion` | 融合点云、激光时刻的 FlashOCC 和可选 SSC-RS | `require_sscrs`、`sensor_height_m`、`ground_clearance_m`、`min_free_rays`、`vision_threshold` |
-| `occupancy_instance_extractor` | 从语义占用的连通区域拟合三维框 | `range_m`、`max_instances` |
-| `occupancy_instance_tracker` | 结合外部位姿，分三类运行 OC-SORT 并估算速度 | `iou_threshold`、`max_missed` |
-| `motion_predictor` | 结合位姿和目标速度预测未来位置 | `steps`、`dt`、`coast_seconds`、可选 `evaluation_file` |
+| `occupancy_fusion` | 融合点云、激光时刻的 FlashOCC 和可选 SSC-RS | `require_sscrs`、`overlap_sscrs`、`sensor_height_m`、`ground_clearance_m`、`min_free_rays`、`vision_threshold` |
+| `occupancy_instance_extractor` | 从语义占用的连通区域拟合三维框 | `range_m`、`max_instances`、`adaptive` |
+| `instance_fusion` | 匹配占用聚类框与 PointPillars 检测框，去重并补框 | `range_m`、`max_instances`、`min_scores` |
+| `occupancy_instance_tracker` | 结合外部位姿，分三类运行 OC-SORT 并估算速度 | `iou_threshold`、`max_missed`、`motion_association` |
+| `motion_predictor` | 结合位姿和目标速度预测未来位置 | `steps`、`dt`、`coast_seconds`、`confirm_motion`、`stable_motion`、可选 `evaluation_file` |
 | `static_occupancy` | 分离已确认的移动目标，保留短期静态观测 | `history_seconds` |
 | `spacetime_planner` | 按时间区间检查预测占用，联合选择路径与速度 | `vehicle_length`、`vehicle_width`、`min_turn_radius`、`half_corridor`、`cruise_speed`、`max_accel`、`max_decel`、`max_lateral_accel` |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
@@ -388,6 +395,23 @@ bash tests/acceptance/verify_free_view_realtime.sh --dynamic
 ```
 
 视频写入 `build/out/fusion/dynamic_planning.mp4`。加 `--interactive` 可交互查看。左上角显示规划距离和起止速度。验收会核对 40 帧的占用、预测、路径与显示匹配情况，并检查实测频率和漏帧数。多场景复现命令、精度指标和限制见[回放评估](docs/algorithms/dynamic_planning.md)。
+
+#### 加入 PointPillars 检测
+
+准备同一份 `scene-0103` 和 `model/pointpillar/pointpillar_7728.engine`。优先体验实时显示可先运行轻量版。视频分别写入 `build/out/fusion/dynamic_detection_fast.mp4` 和 `build/out/fusion/dynamic_detection.mp4`。
+
+```bash
+(cd build && ./lidar_app --async --config ../config/integrated/pipeline_dynamic_detection_fast.json)
+(cd build && ./lidar_app --async --config ../config/integrated/pipeline_dynamic_detection.json)
+bash tests/acceptance/verify_free_view_realtime.sh --detection fast
+bash tests/acceptance/verify_free_view_realtime.sh --detection full
+```
+
+两份检测融合配置均启用运动关联和速度平滑。nuScenes mini 全部 10 个场景共 404 帧，使用相同的检测框对照，轻量版的 ID 切换从 158 次降至 75 次，完整版从 183 次降至 82 次。两版仍有漏检和错配。参见[检测融合对比](docs/algorithms/dynamic_planning.md#检测融合对比)和[跟踪与预测同帧对照](docs/algorithms/dynamic_planning.md#跟踪与预测同帧对照)。
+
+在 RTX 5060 上开启在线深度和高斯录制，点云分发到规划完成的平均耗时在完整版从 96.09 ms 降至 89.34 ms，轻量版从 63.17 ms 降至 55.87 ms。完整版仍有部分帧超过 100 ms。详见[感知与规划延迟](docs/algorithms/dynamic_planning.md#感知与规划延迟)。
+
+在 RTX 5060 上回放 `scene-0103`，显示缓冲从 250 ms 缩短至 175 ms 后，点云分发到地图首次写入视频的平均延迟在完整版从 340 ms 降至 262 ms，轻量版从 333 ms 降至 257 ms。完整版循环回放 400 帧，实测建图 10.00 Hz、渲染 30.01 Hz，未漏渲染。以上是文件回放数据，详见[测试条件与分段延迟](docs/algorithms/dynamic_planning.md#点云分发到首次输出的延迟)。
 
 ### 自由视角与规划叠加
 

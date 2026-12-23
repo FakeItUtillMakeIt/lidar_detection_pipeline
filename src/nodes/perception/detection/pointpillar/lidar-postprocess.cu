@@ -426,10 +426,7 @@ public:
         checkRuntime(cudaMemcpy(anchors_, param_.anchors, param_.num_anchors * param_.len_per_anchor * sizeof(float), cudaMemcpyDefault));
         checkRuntime(cudaMemcpy(anchor_bottom_heights_, &param_.anchor_bottom_heights, param_.num_classes * sizeof(float), cudaMemcpyDefault));
 
-        h_mask_size_ = det_num_ * DIVUP(det_num_, NMS_THREADS_PER_BLOCK) * sizeof(uint64_t);
-        checkRuntime(cudaMalloc((void **)&h_mask_, h_mask_size_));
-        checkRuntime(cudaMallocHost((void **)&h_mask_host_, h_mask_size_));
-
+        reserveMask(1024);
         int res_blocks = DIVUP(det_num_, NMS_THREADS_PER_BLOCK);
         remv_ = std::vector<uint64_t>(res_blocks, 0);
         bndbox_after_nms_.resize(det_num_);
@@ -441,7 +438,6 @@ public:
         cudaStream_t _stream = static_cast<cudaStream_t>(stream);
 
         checkRuntime(cudaMemsetAsync(object_counter_, 0, sizeof(int), _stream));
-        checkRuntime(cudaMemsetAsync(h_mask_, 0, h_mask_size_, _stream));
 
         checkRuntime(postprocess_launch((float *)cls,
                                         (float *)box,
@@ -472,13 +468,17 @@ public:
 
         thrust::device_ptr<combined_float> thr_bndbox_((combined_float *)bndbox_);
         thrust::stable_sort_by_key(thrust::cuda::par.on(_stream), score_, score_ + bndbox_num_, thr_bndbox_, thrust::greater<float>());
+        // nms_cuda writes every upper-triangular block consumed below. Its
+        // row stride depends on this frame's count, not the anchor capacity.
+        reserveMask(bndbox_num_);
+        const int col_blocks = DIVUP(bndbox_num_, NMS_THREADS_PER_BLOCK);
+        const size_t mask_bytes = size_t(bndbox_num_) * col_blocks * sizeof(uint64_t);
         checkRuntime(nms_launch(bndbox_num_, bndbox_, param_.nms_thresh, h_mask_, _stream));
 
         checkRuntime(cudaMemcpyAsync(h_bndbox_, bndbox_, bndbox_num_ * 9 * sizeof(float), cudaMemcpyDeviceToHost, _stream));
-        checkRuntime(cudaMemcpyAsync(h_mask_host_, h_mask_, h_mask_size_, cudaMemcpyDeviceToHost, _stream));
+        checkRuntime(cudaMemcpyAsync(h_mask_host_, h_mask_, mask_bytes, cudaMemcpyDeviceToHost, _stream));
         checkRuntime(cudaStreamSynchronize(_stream));
 
-        int col_blocks = DIVUP(bndbox_num_, NMS_THREADS_PER_BLOCK);
         memset(remv_.data(), 0, col_blocks * sizeof(uint64_t));
         bndbox_num_after_nms_ = 0;
 
@@ -502,6 +502,18 @@ public:
     }
 
 private:
+    void reserveMask(unsigned int count) {
+        if (count <= mask_capacity_) return;
+        const unsigned int capacity = std::min(det_num_, std::max(count, mask_capacity_ * 2));
+        const size_t stride = DIVUP(capacity, NMS_THREADS_PER_BLOCK);
+        const size_t bytes = size_t(capacity) * stride * sizeof(uint64_t);
+        if (h_mask_) checkRuntime(cudaFree(h_mask_));
+        if (h_mask_host_) checkRuntime(cudaFreeHost(h_mask_host_));
+        checkRuntime(cudaMalloc((void **)&h_mask_, bytes));
+        checkRuntime(cudaMallocHost((void **)&h_mask_host_, bytes));
+        mask_capacity_ = capacity;
+    }
+
     PostProcessParameter param_;
     float *anchors_;
     float *anchor_bottom_heights_;
@@ -514,7 +526,7 @@ private:
 
     uint64_t* h_mask_ = nullptr;
     uint64_t* h_mask_host_ = nullptr;
-    unsigned int h_mask_size_ = 0;
+    unsigned int mask_capacity_ = 0;
     std::vector<uint64_t> remv_;
 
     unsigned int bndbox_num_ = 0;

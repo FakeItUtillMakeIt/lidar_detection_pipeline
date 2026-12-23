@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <stdexcept>
 
 namespace lidar_core::nodes {
@@ -86,14 +87,22 @@ struct Stats {
     int hits = 0, added = 0, cleared = 0, ssc_labels = 0, ssc_added = 0;
 };
 
+struct Measurements {
+    Ground ground;
+    std::vector<Evidence> cells;
+    double ray_ms = 0;
+};
+
 class Fusion final : public core::Node {
 public:
     explicit Fusion(const nlohmann::json& p)
         : Node("OccupancyFusion"), require_ssc_(p.value("require_sscrs", false)),
+          overlap_(p.value("overlap_sscrs", false)),
           height_(p.value("sensor_height_m", 1.84f)),
           clearance_(p.value("ground_clearance_m", .25f)),
           free_rays_(p.value("min_free_rays", 4)),
           weak_(p.value("vision_threshold", .65f)) {
+        if (overlap_ && !require_ssc_) throw std::invalid_argument("overlap requires SSC-RS");
         if (!(height_ > 0 && height_ < 5 && clearance_ > 0 && clearance_ < height_ &&
               free_rays_ >= 2 && free_rays_ <= 255 && weak_ > 0 && weak_ < 1))
             throw std::invalid_argument("invalid occupancy fusion parameters");
@@ -102,15 +111,18 @@ public:
     bool start() override { running_ = true; return true; }
     void stop() override {
         running_ = false;
+        pending_ = {};
+        cloud_.reset();
         vision_.reset();
         ssc_.reset();
     }
 
-    // Both inference branches must finish before the direct cloud edge.
-    // Never reuse results across frames.
+    // Serial mode commits on the direct cloud. In overlap mode the cloud
+    // starts one CPU job, then the matching SSC-RS result commits the frame.
     void pushData(std::shared_ptr<core::BasePacket> packet) override {
         if (!running_ || !packet || !packet->timestamp_ns)
             throw std::runtime_error("fusion requires a timestamped packet");
+        auto cloud = std::dynamic_pointer_cast<Cloud>(packet);
         if (auto grid = std::dynamic_pointer_cast<Grid>(packet)) {
             if (!grid->gridValid() || grid->classes.size() != grid->cellCount())
                 throw std::runtime_error("invalid fusion grid");
@@ -124,13 +136,23 @@ public:
                        grid->height == Grid::kHeight && grid->depth == Grid::kDepth &&
                        grid->origin_x == Grid::kOriginX && grid->origin_y == Grid::kOriginY &&
                        grid->origin_z == Grid::kOriginZ) {
+                if (overlap_ && !cloud_) throw std::runtime_error("SSC-RS arrived before cloud");
                 ssc_ = grid;
             } else {
                 throw std::runtime_error("unexpected, duplicate or unaligned fusion grid");
             }
+            if (!overlap_ || !ssc_) return;
+            cloud = std::move(cloud_);
+        } else if (overlap_) {
+            if (!cloud || cloud_ || !vision_ || vision_->frame_id != cloud->frame_id ||
+                vision_->timestamp_ns != cloud->timestamp_ns)
+                throw std::runtime_error("missing, duplicate or mistimed cloud before SSC-RS");
+            cloud_ = cloud;
+            pending_ = std::async(std::launch::async, [this, vision=vision_, cloud] {
+                return measure(*vision, *cloud);
+            });
             return;
         }
-        const auto cloud = std::dynamic_pointer_cast<Cloud>(packet);
         auto vision = std::move(vision_);
         auto ssc = std::move(ssc_);
         auto matches = [&](const auto& g) {
@@ -140,19 +162,23 @@ public:
             throw std::runtime_error("missing or mistimed fusion input for frame " + std::to_string(packet->frame_id));
         using Clock = std::chrono::steady_clock;
         const auto start = Clock::now();
-        const Stats stats = fuse(*vision, *cloud, ssc.get());
+        auto data = overlap_ ? pending_.get() : measure(*vision, *cloud);
+        const Stats stats = fuse(*vision, data, ssc.get());
         const auto ms = std::chrono::duration<double, std::milli>(Clock::now()-start).count();
-        LOG_INFO_FMT("[Fusion] frame={} hits={} added={} cleared={} ssc_labels={} ssc_added={} fusion_ms={:.2f}",
-                     packet->frame_id, stats.hits, stats.added, stats.cleared, stats.ssc_labels, stats.ssc_added, ms);
+        LOG_INFO_FMT("[Fusion] frame={} hits={} added={} cleared={} ssc_labels={} ssc_added={} fusion_ms={:.2f} ray_ms={:.2f}",
+                     packet->frame_id, stats.hits, stats.added, stats.cleared, stats.ssc_labels, stats.ssc_added, ms, data.ray_ms);
+        vision->dispatch_time=cloud->dispatch_time;
         broadcast(vision);
     }
 
 private:
-    Stats fuse(Grid& g, const Cloud& cloud, const Grid* ssc) const {
-        Stats stats;
+    Measurements measure(const Grid& g, const Cloud& cloud) const {
+        const auto start = std::chrono::steady_clock::now();
         const float step = g.voxel_size;
-        Ground ground;
-        std::vector<Evidence> cells(g.cellCount());
+        Measurements data;
+        auto& ground = data.ground;
+        auto& cells = data.cells;
+        cells.resize(g.cellCount());
         auto inside = [&](int x, int y) { return x>=0 && x<g.width && y>=0 && y<g.height; };
         struct Return { core::PointXYZI p; int sector_bin; };
         std::vector<Return> returns;
@@ -178,13 +204,24 @@ private:
             const int steps = static_cast<int>(length/step);
             for (int i=1; i<steps-1; ++i) {
                 const float t = i*scale;
-                const int a = bin(t*p.x,g.origin_x,step), b = bin(t*p.y,g.origin_y,step);
-                const int c = bin(t*p.z,g.origin_z,step);
-                if (!inside(a,b) || c<0 || c>=g.depth) break;
-                auto& rays = cells[g.cellIndex(a,b,c)].rays;
+                // Truncation equals floor only after excluding negative coordinates.
+                const float a=(t*p.x-g.origin_x)/step, b=(t*p.y-g.origin_y)/step;
+                const float c=(t*p.z-g.origin_z)/step;
+                if (a<0 || a>=g.width || b<0 || b>=g.height || c<0 || c>=g.depth) break;
+                auto& rays = cells[g.cellIndex(int(a),int(b),int(c))].rays;
                 if (rays < 255) ++rays;
             }
         }
+        data.ray_ms = std::chrono::duration<double,std::milli>(
+            std::chrono::steady_clock::now()-start).count();
+        return data;
+    }
+
+    Stats fuse(Grid& g, Measurements& data, const Grid* ssc) const {
+        Stats stats;
+        const float step = g.voxel_size;
+        const auto& ground = data.ground;
+        auto& cells = data.cells;
         g.evidence.assign(g.cellCount(),0);
         for (size_t i=0; i<cells.size(); ++i) {
             // Require two returns in this voxel or in a contiguous vertical pair.
@@ -233,11 +270,13 @@ private:
         return stats;
     }
 
-    bool require_ssc_;
+    bool require_ssc_, overlap_;
     float height_, clearance_;
     int free_rays_;
     float weak_;
     std::shared_ptr<Grid> vision_, ssc_;
+    std::shared_ptr<Cloud> cloud_;
+    std::future<Measurements> pending_;
 };
 view::Register<Fusion> registration("occupancy_fusion");
 }

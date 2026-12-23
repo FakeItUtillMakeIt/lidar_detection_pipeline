@@ -68,16 +68,35 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
     if (points) {
         view.width*=camera.supersample;
         view.height*=camera.supersample;
-        cv::Mat img(view.height,view.width,CV_8UC3,cv::Scalar(16,12,12));
+        cv::Mat img(view.height,view.width,CV_8UC3);
         cv::Mat1f depth;
-        if (surfaces || camera.ego_vehicle) depth=cv::Mat1f(img.size(),1.e30f);
-        const auto mesh=meshView(view);
+        cv::Mat1b from_map;
+        if (surfaces || camera.ego_vehicle) depth.create(img.size());
+        auto mesh=meshView(view);
         const bool textured=surfaces && !surfaces->grids.empty();
-        if (gpu && !points->empty()) {
-            if (!rasterCuda(points->data(),points->size(),mesh,textured,img.data,
-                            depth.empty()?nullptr:depth.ptr<float>()))
-                throw std::runtime_error("CUDA splat failed, try view3d_device=cpu");
-        } else if (!points->empty()) {
+        if (gpu && (!points->empty() || textured)) {
+            TextureInput texture{};
+            std::vector<const void*> grids;
+            if (textured) {
+                static_assert(sizeof(GridVertex)==sizeof(SurfaceVertex) &&
+                              offsetof(SurfaceVertex,bgr)==offsetof(GridVertex,b));
+                std::copy_n(surfaces->road_to_world.val,9,mesh.road);
+                for (const auto& grid:surfaces->grids) {
+                    if (grid.size()!=size_t(surfaces->width)*surfaces->height)
+                        throw std::runtime_error("Invalid camera surface dimensions");
+                    grids.push_back(grid.data());
+                }
+                const auto& road=surfaces->road;
+                texture={grids.data(),int(grids.size()),surfaces->width,surfaces->height,
+                         road.data,road.cols,road.rows};
+                from_map.create(img.size());
+            }
+            if (!rasterCuda(points->data(),points->size(),mesh,textured?&texture:nullptr,
+                            upload_id,img.data,depth.ptr<float>(),from_map.data))
+                throw std::runtime_error("CUDA rasterization failed, try view3d_device=cpu");
+        } else {
+            img.setTo(cv::Scalar(16,12,12));
+            if (!depth.empty()) depth.setTo(1.e30f);
             std::vector<Projected> pts;
             pts.reserve(points->size()/2);
             Projected footprint;
@@ -86,7 +105,7 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
             if (!pts.empty()) rasterCpu(pts,img,depth);
         }
         if (surfaces || camera.ego_vehicle || perception)
-            composite(view,pose,surfaces.get(),camera.ego_vehicle,gpu,img,depth,perception.get(),camera.layers);
+            composite(view,pose,surfaces.get(),camera.ego_vehicle,from_map,img,depth,perception.get(),camera.layers);
         else cv::putText(img,"Gaussian frame "+std::to_string(pose.frame_id),{8,18},
                     cv::FONT_HERSHEY_SIMPLEX,.5,{230,230,235},1,cv::LINE_AA);
         if (camera.supersample>1)

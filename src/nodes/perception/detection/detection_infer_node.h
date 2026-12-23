@@ -14,6 +14,7 @@ public:
     ~DetectionInferNode() override;
 
     // IInferNode 接口
+    void setParams(const nlohmann::json& params) override;
     bool loadModel(const std::string& model_path) override;
     void setModelParams(const std::string& model_path, 
                         float score_thresh = 0.1f,
@@ -27,6 +28,8 @@ public:
 
 private:
     std::string model_path_;
+    float intensity_divisor_ = 1;
+    bool rear_pass_ = false;
     float score_thresh_;
     float nms_thresh_;
     std::shared_ptr<pipeline::PointPillarsEngine> engine_;
