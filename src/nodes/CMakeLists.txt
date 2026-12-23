@@ -53,6 +53,7 @@ endif()
 if(WITH_PLANNER)
     target_sources(lidar_nodes PRIVATE mapping/costmap/occupancy_costmap_node.cpp
         planning/dynamic/motion_predictor.cpp
+        mapping/temporal_occupancy/static_cloud.cpp
         planning/dynamic/static_occupancy.cpp planning/dynamic/spacetime_planner.cpp
         planning/astar/astar_planner.cpp planning/potential_field/potential_field_planner.cpp)
 endif()

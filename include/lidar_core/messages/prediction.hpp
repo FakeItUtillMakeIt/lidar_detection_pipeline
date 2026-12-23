@@ -15,6 +15,7 @@ struct Forecast {
     bool coasting;
     float center_z, height;             // current measurement, only for the observed-frame mask
     std::vector<ForecastState> samples; // t=0 followed by steps at dt
+    float speed = 0; // measured track speed in m/s
 };
 
 struct PredictionPacket final : BasePacket {

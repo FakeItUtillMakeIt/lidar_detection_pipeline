@@ -154,6 +154,17 @@
       }
     },
     {
+      "id": "static_cloud",
+      "type": "static_cloud",
+      "params": {
+        "sensor_height_m": 1.84,
+        "ground_clearance_m": 0.2,
+        "min_vehicle_speed_mps": 3.0,
+        "min_confidence": 0.35,
+        "padding_m": 0.12
+      }
+    },
+    {
       "id": "rolling",
       "type": "temporal_occupancy_map",
       "params": {
@@ -169,7 +180,7 @@
         "decay_half_life_s": 0,
         "decay_sweep_interval_frames": 0,
         "miss_alpha": 1.0,
-        "global_map_path": "./out/global_mapping/scene-0103.sqlite3",
+        "global_map_path": "./out/global_mapping/scene-0103-static.sqlite3",
         "map_frame": "nuscenes-mini/scene-0103/lidar-0"
       }
     },
@@ -212,7 +223,7 @@
     },
     {
       "from": "infer",
-      "to": "rolling"
+      "to": "static_cloud"
     },
     {
       "from": "infer",
@@ -313,6 +324,14 @@
     {
       "from": "map",
       "to": "map_vis"
+    },
+    {
+      "from": "prediction",
+      "to": "static_cloud"
+    },
+    {
+      "from": "static_cloud",
+      "to": "rolling"
     },
     {
       "from": "fusion",

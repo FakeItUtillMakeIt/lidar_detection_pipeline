@@ -136,7 +136,7 @@ private:
             const auto& b = a.box;
             const float confidence =
                 std::clamp(b.score, 0.f, 1.f) * std::min(1.f, b.track_age / 4.f) * std::exp(-gap);
-            core::Forecast f{b.track_id, b.class_id, b.w, b.l, confidence, gap > 0, b.z, b.h, {}};
+            core::Forecast f{b.track_id, b.class_id, b.w, b.l, confidence, gap > 0, b.z, b.h, {}, b.speed};
             f.samples.reserve(steps_ + 1);
             for (int k = 0; k <= steps_; ++k) {
                 const float t = k * dt_ + gap;

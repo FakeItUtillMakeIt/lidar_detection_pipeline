@@ -434,13 +434,13 @@ RTX 5060 上的 400 帧循环回放中，轻量版建图 9.98 Hz、渲染 29.87 
 
 ### 全局增量建图
 
-[全局配置](config/mapping/pipeline_global_mapping.json)在轻量版上分开保存 0.1 m 激光实测几何和 0.4 m 静态语义占用。车辆驶离时保存地图块，返回或重启时自动恢复。视频继续显示局部窗口和规划结果，全局俯视图由导出工具生成。
+[全局配置](config/mapping/pipeline_global_mapping.json)在轻量版上分开保存 0.1 m 激光实测几何和 0.4 m 静态语义占用。写入几何层前，`static_cloud` 过滤当前运动框内高于地面的回波，并保留近地面回波。低速车辆和漏检目标仍可能留下残影。车辆驶离时保存地图块，返回或重启时自动恢复。视频继续显示局部窗口和规划结果，全局俯视图由导出工具生成。
 
 安装 SQLite3 开发库后重新配置和编译 `full`，并[准备 nuScenes 场景](#nuscenes-场景准备)。从仓库根目录执行以下命令。
 
 ```bash
 (cd build && ./lidar_app --async --config ../config/mapping/pipeline_global_mapping.json)
-python3 tools/visualization/export_global_map.py build/out/global_mapping/scene-0103.sqlite3 --output build/out/global_mapping/export
+python3 tools/visualization/export_global_map.py build/out/global_mapping/scene-0103-static.sqlite3 --output build/out/global_mapping/export
 ```
 
 视频位于 `build/out/global_mapping/global_mapping.mp4`。更换场景或位姿原点时请同时修改 `map_frame` 和 `global_map_path`。激光自主定位和外部位姿两种配置均已启用双层建图。

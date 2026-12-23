@@ -35,6 +35,37 @@ template <class T> struct Fixture {
     }
 };
 
+TEST(Dynamic, StaticCloudProtectsGroundAndOnlyUsesObservedBox) {
+    Fixture<PointCloudPacket> filter("static_cloud");
+    PredictionPacket p;
+    p.pose.valid = true;
+    p.pose.frame_id = 1;
+    p.pose.timestamp_ns = 500000000ULL;
+    p.moving.push_back({1, 0, 4, 1, .9f, false, -.85f, 2.2f,
+                        {{10, 0, M_PI_2, 0}, {20, 0, 0, 0}}, 5});
+    PointCloudPacket cloud;
+    cloud.points = {{10, 1.5, -.6, 0}, {11.1, 0, -.6, 1}, {10, 0, 2, 2},
+                    {10, 0, -1.8, 3}, {10, 0, -1.7, 4}, {20, 0, -.6, 5}};
+    auto out = filter.send(cloud, p);
+    ASSERT_EQ(out->points.size(), 5u);
+    for (size_t i = 0; i < out->points.size(); ++i)
+        EXPECT_EQ(out->points[i].intensity, i + 1);
+    auto& f = p.moving.front();
+    f.speed = 1;
+    EXPECT_EQ(filter.send(cloud, p)->points.size(), 6u);
+    f.category = 1;
+    EXPECT_EQ(filter.send(cloud, p)->points.size(), 5u);
+    f.coasting = true;
+    EXPECT_EQ(filter.send(cloud, p)->points.size(), 6u);
+    f.coasting = false;
+    f.confidence = .1f;
+    EXPECT_EQ(filter.send(cloud, p)->points.size(), 6u);
+    f.confidence = .9f;
+    f.samples.clear();
+    EXPECT_EQ(filter.send(cloud, p)->points.size(), 6u);
+    EXPECT_THROW(filter.send(cloud, p, 2), std::invalid_argument);
+}
+
 TEST(Dynamic, PredictionCoordinatesTurnAndCoasting) {
     Fixture<PredictionPacket> predictor("motion_predictor");
     EgoPosePacket pose;

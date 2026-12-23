@@ -122,6 +122,7 @@ def validate(config, work_dir, models_only=False):
     pairs = {
         'instance_fusion': ['detection_infer', 'occupancy_instance_extractor'],
         'motion_predictor': ['occupancy_instance_tracker', 'pose_estimator'],
+        'static_cloud': ['cloud_fanout', 'motion_predictor'],
         'static_occupancy': ['motion_predictor', 'occupancy_fusion'],
         'spacetime_planner': ['motion_predictor', 'occupancy_costmap'],
     }
@@ -131,9 +132,13 @@ def validate(config, work_dir, models_only=False):
             if inputs != ["cloud_fanout"] or params[name].get("pose_file"):
                 raise ValueError(f"{name} requires direct LiDAR scans without external poses")
         if kind == "temporal_occupancy_map" and params[name].get("lidar_geometry"):
-            if (not params[name].get("global_map_path") or params[name].get("resolution") != .4
-                    or name not in downstream["infer"]):
-                raise ValueError(f"{name} needs a 0.4 m global map and a direct LiDAR input")
+            if not params[name].get("global_map_path") or params[name].get("resolution") != .4:
+                raise ValueError(f"{name} needs a 0.4 m global map")
+        if kind == "static_cloud":
+            if name not in downstream["infer"] or not downstream[name] or any(
+                    nodes[dst] != "temporal_occupancy_map" or not params[dst].get("lidar_geometry")
+                    for dst in downstream[name]):
+                raise ValueError(f"{name} must only filter the mapping branch")
         if kind == "temporal_occupancy_map" and "global_map_path" in params[name]:
             cfg = params[name]
             poses = [e["from"] for e in config["edges"] if e["to"] == name
@@ -151,7 +156,8 @@ def validate(config, work_dir, models_only=False):
             inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
             expected = ["occupancy_fusion", "pose_estimator"]
             if params[name].get("lidar_geometry"):
-                expected.insert(0, "cloud_fanout")
+                expected.append("static_cloud" if "static_cloud" in inputs else "cloud_fanout")
+                expected.sort()
             if inputs != expected:
                 raise ValueError(f"{name} needs raw fusion evidence and the same frame's pose")
         if kind == "free_view_visualizer" and params[name].get("view3d_local_map"):

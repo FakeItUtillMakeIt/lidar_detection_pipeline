@@ -157,6 +157,17 @@
       }
     },
     {
+      "id": "static_cloud",
+      "type": "static_cloud",
+      "params": {
+        "sensor_height_m": 1.84,
+        "ground_clearance_m": 0.2,
+        "min_vehicle_speed_mps": 3.0,
+        "min_confidence": 0.35,
+        "padding_m": 0.12
+      }
+    },
+    {
       "id": "rolling",
       "type": "temporal_occupancy_map",
       "params": {
@@ -219,7 +230,7 @@
     },
     {
       "from": "infer",
-      "to": "rolling"
+      "to": "static_cloud"
     },
     {
       "from": "infer",
@@ -316,6 +327,14 @@
     {
       "from": "map",
       "to": "map_vis"
+    },
+    {
+      "from": "prediction",
+      "to": "static_cloud"
+    },
+    {
+      "from": "static_cloud",
+      "to": "rolling"
     },
     {
       "from": "fusion",

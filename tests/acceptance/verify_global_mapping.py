@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay scene-0103 twice in separate processes and check the saved map and exports."""
+"""Replay scene-0103 with and without motion filtering and check the saved map and exports."""
 import argparse
 import csv
 import json
@@ -68,19 +68,30 @@ def verify(build, tmp):
         if "video_path_3d" in params:
             params["video_path_3d"] = str(tmp / "test.mp4")
     pipeline = tmp / "test.json"
+    filtered = json.dumps(config)
+    # First verify exact repeatability with identical raw scans. Online inference
+    # can produce slightly different masks between processes.
+    config["nodes"] = [n for n in config["nodes"] if n["id"] != "static_cloud"]
+    config["edges"] = [e for e in config["edges"] if "static_cloud" not in (e["from"], e["to"])]
+    config["edges"].append({"from": "infer", "to": "rolling"})
     pipeline.write_text(json.dumps(config))
-    for run in (1, 2):
+
+    def replay(run):
         result = subprocess.run(["./lidar_app", "--async", "--config", str(pipeline)], cwd=build,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
         log = result.stdout
         if result.returncode:
             raise RuntimeError(log[-4000:])
         match = re.search(r"\[GlobalMap\] frame=0 restored=(\d+)", log)
-        assert match and (int(match[1]) > 0) == (run == 2), log[-2000:]
+        assert match and (int(match[1]) > 0) == (run > 1), log[-2000:]
         paired = re.findall(r"\[LocalMap\] paired frame=(\d+)", log)
         assert sorted(map(int, paired)) == list(range(40)), paired
         print(f"Run {run} restored {match[1]} voxels and paired {len(paired)} frames")
 
+        return log
+
+    replay(1)
+    replay(2)
     subprocess.run([sys.executable, ROOT / "tools/visualization/export_global_map.py",
                     db, "--output", tmp], check=True)
     with sqlite3.connect(db) as conn:
@@ -106,6 +117,25 @@ def verify(build, tmp):
             assert count == 0 and not f.read(1)
     assert cv2.imread(str(tmp / "global_map.png")).size > 0
     verify_geometry(tmp)
+
+    # A third pass with filtering can only add a subset of the raw observations.
+    before = read_ply(tmp/"geometry.ply", "3<f4,3u1,<f4,<u4")
+    pipeline.write_text(filtered)
+    log = replay(3)
+    stats = re.findall(r"\[StaticCloud\] frame=(\d+) boxes=\d+ removed=(\d+) "
+                       r"ground_kept=(\d+) retained=(\d+)", log)
+    assert [int(row[0]) for row in stats] == list(range(40))
+    assert any(int(row[1]) for row in stats) and any(int(row[2]) for row in stats)
+    assert all(int(row[3]) >= int(row[2]) for row in stats)
+    subprocess.run([sys.executable, ROOT / "tools/visualization/export_global_map.py",
+                    db, "--output", tmp], check=True)
+    after = read_ply(tmp/"geometry.ply", before.dtype)
+    np.testing.assert_array_equal(before["f0"], after["f0"])
+    counts = before["f3"]
+    assert np.all(after["f3"] >= counts)
+    delta = after["f3"] - counts
+    assert np.all(delta <= counts // 2)
+    assert 0 < delta.sum() < (counts // 2).sum()
 
 
 if __name__ == "__main__":
