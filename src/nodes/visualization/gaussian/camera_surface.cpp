@@ -1,5 +1,6 @@
 #include "camera_surface.h"
 #include <opencv2/imgproc.hpp>
+#include <algorithm>
 
 namespace lidar_core::nodes::view {
 namespace {
@@ -71,12 +72,15 @@ CameraSurfaces buildSurfaces(const std::vector<core::CameraColorObservation>& ca
     const cv::Vec3f normal(-plane[0],-plane[1],1);
     const bool dense=depth_cm.type()==CV_16UC1 && depth_cm.cols==w &&
                      size_t(depth_cm.rows)==h*cameras.size();
-    for (size_t i=0;i<cameras.size();++i) {
+    // Each camera writes one preallocated slot. Preserve manifest order,
+    // including when a camera fails calibration and is skipped.
+    out.grids.resize(cameras.size());
+    auto buildCamera = [&](size_t i) {
         const auto& cam=cameras[i];
-        if (!cam.rgb || cam.width/4!=w || cam.height/4!=h) continue;
+        if (!cam.rgb || cam.width/4!=w || cam.height/4!=h) return;
         const cv::Matx34f p(cam.projection.data());
         cv::Matx33f inverse;
-        if (!cv::invert(p.get_minor<3,3>(0,0),inverse)) continue;
+        if (!cv::invert(p.get_minor<3,3>(0,0),inverse)) return;
         const cv::Vec3f origin=-(inverse*cv::Vec3f(p(0,3),p(1,3),p(2,3)));
         cv::Mat1f inv;
         if (dense && cv::countNonZero(depth_cm.rowRange(i*h,(i+1)*h))) {
@@ -86,7 +90,8 @@ CameraSurfaces buildSurfaces(const std::vector<core::CameraColorObservation>& ca
         } else inv=lidarDepth(cam,cloud,{w,h},sensor_height);
         cv::Mat rgb(cam.height,cam.width,CV_8UC3,const_cast<uint8_t*>(cam.rgb)), reduced;
         cv::resize(rgb(cv::Rect(0,0,w*4,h*4)),reduced,{w,h},0,0,cv::INTER_AREA);
-        auto& grid=out.grids.emplace_back(size_t(w)*h);
+        auto& grid=out.grids[i];
+        grid.resize(size_t(w)*h);
         for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
             const auto ray=inverse*cv::Vec3f(4*x+1.5f,4*y+1.5f,1);
             const float slope=ray.dot(normal);
@@ -106,7 +111,12 @@ CameraSurfaces buildSurfaces(const std::vector<core::CameraColorObservation>& ca
             const auto color=reduced.at<cv::Vec3b>(y,x);
             vertex.bgr={color[2],color[1],color[0]};
         }
-    }
+    };
+    cv::parallel_for_(cv::Range(0,int(cameras.size())), [&](const cv::Range& r) {
+        for (int i=r.start;i<r.end;++i) buildCamera(i);
+    }, 3);
+    out.grids.erase(std::remove_if(out.grids.begin(),out.grids.end(),
+                                   [](const auto& grid){ return grid.empty(); }),out.grids.end());
     return out;
 }
 
@@ -124,23 +134,27 @@ void RoadMemory::update(CameraSurfaces& out,const core::Transform4f& pose,
         plane[0]*step,plane[1]*step,plane[2]-8*plane[0]-5*plane[1], 0,0,1);
     const auto world=t*local;
     cv::Mat4f sums(h,w,cv::Vec4f::all(0));
-    for (size_t k=0;k<cameras.size();++k) {
-        const auto& grid=out.grids[k];
-        const auto homography=cv::Matx34f(cameras[k].projection.data())*local;
-        for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
-            const auto p=homography*cv::Vec3f(x,y,1);
-            if (p[2]<1) continue;
-            const float u=p[0]/(4*p[2]),v=p[1]/(4*p[2]);
-            if (!(u>=0 && u<out.width && v>=0 && v<out.height)) continue;
-            const auto& s=grid[int(v)*out.width+int(u)];
-            if (std::abs(s.camera_z-p[2])>.025f*p[2]) continue;
-            const float edge=std::min({u,out.width-u,v,out.height-v});
-            const float weight=std::min(edge/45.f,1.f);
-            const auto& cam=cameras[k];
-            const auto* rgb=cam.rgb+3*(int(v*4)*cam.width+int(u*4));
-            sums(y,x)+=cv::Vec4f(rgb[2],rgb[1],rgb[0],1)*weight;
+    // Split by output row so overlapping cameras still accumulate in
+    // the same order without locks or floating-point reductions.
+    cv::parallel_for_(cv::Range(0,h), [&](const cv::Range& rows) {
+        for (size_t k=0;k<cameras.size();++k) {
+            const auto& grid=out.grids[k];
+            const auto homography=cv::Matx34f(cameras[k].projection.data())*local;
+            for (int y=rows.start;y<rows.end;++y) for (int x=0;x<w;++x) {
+                const auto p=homography*cv::Vec3f(x,y,1);
+                if (p[2]<1) continue;
+                const float u=p[0]/(4*p[2]),v=p[1]/(4*p[2]);
+                if (!(u>=0 && u<out.width && v>=0 && v<out.height)) continue;
+                const auto& s=grid[int(v)*out.width+int(u)];
+                if (std::abs(s.camera_z-p[2])>.025f*p[2]) continue;
+                const float edge=std::min({u,out.width-u,v,out.height-v});
+                const float weight=std::min(edge/45.f,1.f);
+                const auto& cam=cameras[k];
+                const auto* rgb=cam.rgb+3*(int(v*4)*cam.width+int(u*4));
+                sums(y,x)+=cv::Vec4f(rgb[2],rgb[1],rgb[0],1)*weight;
+            }
         }
-    }
+    }, 4);
     cv::Mat4f cache(h,w,cv::Vec4f::all(0));
     if (!previous_.empty() && frame>last_ && frame-last_<uint64_t(history)) {
         const auto warp=from_world_*world;

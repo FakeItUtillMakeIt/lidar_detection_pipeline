@@ -16,6 +16,7 @@ struct Scene {
     std::chrono::steady_clock::time_point sample_time{};
     // These belong to the selected geometry, even when sample_time is interpolated.
     std::chrono::steady_clock::time_point dispatch_time{},build_start{},queued{};
+    cv::Mat inset;
     bool reset_map=false;
     // Only immutable snapshots in the render queue can reuse device geometry.
     std::uint64_t upload_id=0;

@@ -1,4 +1,5 @@
 #include "timeline.h"
+#include "local_map.h"
 #include <condition_variable>
 #include "raster.h"
 #include "nodes/registry/configured_node.h"
@@ -44,6 +45,11 @@ public:
         if (device!="auto" && device!="cuda" && device!="cpu")
             throw std::invalid_argument("invalid view3d_device");
         gaussian_ = renderer=="gaussian";
+        if (j.value("view3d_local_map",false)) {
+            inset_size_=std::min({200,initial_.lens.height/3,initial_.lens.width/3});
+            if (!gaussian_ || inset_size_<150)
+                throw std::invalid_argument("local map requires a Gaussian view at least 450x450");
+        }
         gpu_ = gaussian_ && device!="cpu" && cudaAvailable();
         if (device=="cuda" && !gpu_) throw std::invalid_argument("CUDA unavailable or non-Gaussian renderer");
         if (!std::isfinite(fps_) || fps_ <= 0 || fps_ > 240 || history_<1 || history_>120)
@@ -80,6 +86,7 @@ public:
             }
         }
         perception_={};
+        local_={};
         received_ = false;
         LOG_INFO_FMT("[FreeView] renderer={} device={}", gaussian_?"gaussian":"raycast", gpu_?"cuda":"cpu");
         recording_ = initial_;
@@ -124,11 +131,16 @@ public:
         if (initial_.layers!=Layers::Off && perception_.push(data)) return;
         auto scene = std::make_shared<Scene>();
         if (auto map = std::dynamic_pointer_cast<core::TemporalOccupancyPacket>(data)) {
-            if (!map->snapshot) return;
-            scene->pose = *map;
-            if (gaussian_) {
-                scene->points = surfacePoints(*map->snapshot);
-                scene->pose.snapshot.reset();
+            if (inset_size_) {
+                scene=local_.pair(data->frame_id,nullptr,map,inset_size_);
+                if (!scene) return;
+            } else {
+                if (!map->snapshot) return;
+                scene->pose = *map;
+                if (gaussian_) {
+                    scene->points = surfacePoints(*map->snapshot);
+                    scene->pose.snapshot.reset();
+                }
             }
         } else if (auto packet = std::dynamic_pointer_cast<GaussianPacket>(data)) {
             if (!gaussian_ || !packet->points) {
@@ -150,6 +162,10 @@ public:
                              info.moving.size()+info.trails,info.instances.size(),info.speeds,
                              info.predictions ? info.predictions->moving.size() : 0);
             }
+            if (inset_size_) {
+                scene=local_.pair(data->frame_id,scene,nullptr,inset_size_);
+                if (!scene) return;
+            }
         } else {
             // Disabling the layers in a planning config keeps the same edges.
             if (std::dynamic_pointer_cast<core::OccupancyPacket>(data) ||
@@ -159,6 +175,7 @@ public:
             LOG_ERROR_FMT("[FreeView] Expected a temporal or Gaussian map");
             return;
         }
+        if (inset_size_) LOG_INFO_FMT("[LocalMap] paired frame={}",data->frame_id);
         if (open_ || paced_) {
             std::lock_guard<std::mutex> guard(queue_);
             if (!accepting_) return;
@@ -346,6 +363,8 @@ private:
     std::thread worker_;
     std::atomic<bool> open_{false}, received_{false};
     History frames_;
+    LocalMap local_;
+    int inset_size_=0;
     PerceptionHistory perception_;
     bool paced_=false, accepting_=false;
     std::condition_variable changed_;

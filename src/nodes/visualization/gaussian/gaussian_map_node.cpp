@@ -215,7 +215,10 @@ public:
         if (period_!=Clock::duration::zero()) {
             if (sample>=next_+period_) next_=sample;
             std::this_thread::sleep_until(next_);
-            sample=next_;
+            // Backdating a late input consumes the renderer's interpolation
+            // buffer before the map has even started. Keep the producer clock
+            // paced, but never timestamp a snapshot before its inputs arrive.
+            sample=std::max(sample,next_);
             next_+=period_;
         }
         const auto started=Clock::now();

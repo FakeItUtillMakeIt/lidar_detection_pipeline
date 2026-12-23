@@ -5,6 +5,7 @@
 #include "nodes/visualization/free_view/controls.h"
 #include "nodes/visualization/free_view/scene.h"
 #include "nodes/visualization/free_view/timeline.h"
+#include "nodes/visualization/free_view/local_map.h"
 #include "nodes/visualization/free_view/raster.h"
 #include "nodes/visualization/gaussian/gaussian_map.h"
 #include "lidar_core/core/node_factory.h"
@@ -485,6 +486,26 @@ TEST(FreeView, LayerSwitchAndPathPixels) {
     overlay->state=PlanState::Infeasible;
     const auto blocked=scene.render(cam,false);
     EXPECT_EQ(cv::norm(plain.rowRange(50,180),blocked.rowRange(50,180),cv::NORM_INF),0);
+}
+
+TEST(FreeView, LocalMapPairsInEitherOrderAndRejectsWrongTime) {
+    LocalMap overlay;
+    auto scene=std::make_shared<Scene>(example());
+    auto grid=std::make_shared<core::TemporalOccupancySnapshot>();
+    grid->width=grid->height=grid->depth=1;
+    grid->classes={9};
+    auto map=std::make_shared<core::TemporalOccupancyPacket>();
+    map->snapshot=grid;
+    map->timestamp_ns=scene->pose.timestamp_ns=100;
+    EXPECT_FALSE(overlay.pair(0,scene,nullptr,160));
+    auto paired=overlay.pair(0,nullptr,map,160);
+    ASSERT_TRUE(paired);
+    EXPECT_EQ(paired->inset.size(),cv::Size(160,184));
+    EXPECT_FALSE(overlay.pair(1,nullptr,map,160));
+    EXPECT_TRUE(overlay.pair(1,scene,nullptr,160));
+    map->timestamp_ns++;
+    EXPECT_FALSE(overlay.pair(2,scene,nullptr,160));
+    EXPECT_THROW(overlay.pair(2,nullptr,map,160),std::runtime_error);
 }
 
 TEST(FreeView, InvalidRatesRejected) {

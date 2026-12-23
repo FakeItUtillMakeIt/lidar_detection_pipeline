@@ -495,3 +495,58 @@ TEST(TemporalOccupancyMapNodeTest, ColorsSnapshotWhenCameraConfigured) {
     node->stop();
 }
 #endif
+
+TEST(TemporalMapNodeTest, AsyncFusedMapRetainsOnlyStaticObservationsAndDrainsOnStop) {
+    auto cfg = makeConfig();
+    cfg.async_updates = cfg.fused_static = true;
+    cfg.miss_alpha = 1.f;
+    cfg.recenter_threshold_cells = 2;
+    lidar_core::nodes::TemporalOccupancyMapNode node;
+    node.setTemporalMapConfig(cfg);
+    auto sink = std::make_shared<CaptureNode<TemporalOccupancyPacket>>();
+    node.addDownstream(sink);
+    ASSERT_TRUE(node.start());
+    for (int frame=1; frame<=4; ++frame) {
+        auto pose = makePose(frame,frame==1 ? 0.f : 1.f,0,0,true,frame==4);
+        auto grid = std::make_shared<OccupancyPacket>();
+        grid->producer = OccupancyPacket::Producer::Fusion;
+        grid->frame_id = frame;
+        pose->timestamp_ns = grid->timestamp_ns = frame*100000000ULL;
+        grid->width = 16;
+        grid->height = grid->depth = 1;
+        grid->voxel_size = cfg.resolution;
+        grid->origin_x = grid->origin_y = grid->origin_z = 0;
+        grid->classes.resize(16);
+        grid->evidence.resize(16);
+        if (frame==1) {
+            grid->classes[6] = grid->classes[10] = 13;
+            grid->classes[7] = 1;
+            grid->classes[8] = 6;
+            grid->classes[9] = 9;
+            grid->evidence[6] = grid->evidence[7] = grid->evidence[8] = OccupancyPacket::LidarHit;
+        }
+        if (frame==3) {
+            grid->evidence[1] = grid->evidence[5] = OccupancyPacket::LidarFree;
+            grid->classes[5] = 9;
+        }
+        node.pushData(grid);
+        node.pushData(pose);
+    }
+    node.stop();
+    EXPECT_FALSE(node.keepOpen());
+    ASSERT_EQ(sink->packets.size(),4u);
+    auto at = [&](int frame,float x) {
+        const auto& packet = *sink->packets.at(frame-1);
+        EXPECT_EQ(packet.frame_id,frame);
+        return snapshotClassAtWorld(*packet.snapshot,x,.1f,.1f);
+    };
+    EXPECT_EQ(at(1,1.3f),13);
+    EXPECT_EQ(at(1,1.5f),0);
+    EXPECT_EQ(at(1,1.7f),0);
+    EXPECT_EQ(at(2,1.3f),13);
+    EXPECT_NE(sink->packets[0]->snapshot->origin_x,sink->packets[1]->snapshot->origin_x);
+    EXPECT_EQ(at(3,1.3f),0);
+    EXPECT_EQ(at(3,1.9f),9);
+    EXPECT_EQ(at(3,2.1f),9);
+    EXPECT_EQ(at(4,1.9f),0);
+}

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <future>
 #include <memory>
 #include <mutex>
 
@@ -27,6 +28,7 @@ public:
 
     bool start() override;
     void stop() override;
+    bool keepOpen() const override;
     void pushData(std::shared_ptr<core::BasePacket> packet) override;
 
 private:
@@ -43,7 +45,9 @@ private:
     std::map<uint64_t, PendingFrame> pending_;
     bool has_last_processed_ = false;
     uint64_t last_processed_frame_ = 0;
-    std::mutex mutex_;
+    std::shared_ptr<core::TemporalOccupancyPacket> integrate(const PendingFrame& frame);
+    mutable std::mutex mutex_;
+    mutable std::future<void> worker_;
 };
 
 }  // namespace nodes

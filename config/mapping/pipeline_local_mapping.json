@@ -1,0 +1,340 @@
+{
+  "pipeline": {
+    "id": "nuscenes_local_mapping"
+  },
+  "nodes": [
+    {
+      "id": "source",
+      "type": "bin_source",
+      "params": {
+        "input_path": "./out/fusion/scene-0103/pointcloud",
+        "input_type": "bin"
+      }
+    },
+    {
+      "id": "infer",
+      "type": "cloud_fanout",
+      "params": {
+        "timestamp_manifest": "./out/fusion/scene-0103/cameras.json"
+      }
+    },
+    {
+      "id": "pillar",
+      "type": "detection_infer",
+      "params": {
+        "model_path": "../model/pointpillar/pointpillar_7728.engine",
+        "score_thresh": 0.1,
+        "nms_thresh": 0.01,
+        "intensity_divisor": 255,
+        "rear_pass": true
+      }
+    },
+    {
+      "id": "occ_infer",
+      "type": "flashocc_trt_infer",
+      "params": {
+        "model_path": "../model/flashocc/occupancy.plan",
+        "camera_engine": "../model/flashocc/camera.plan",
+        "camera_manifest": "./out/fusion/scene-0103/cameras.json",
+        "prefetch_images": true,
+        "share_images": true,
+        "max_camera_skew_ms": 60
+      }
+    },
+    {
+      "id": "sscrs",
+      "type": "occupancy_infer",
+      "params": {
+        "model_path": "../model/sscrs/dense_head.engine",
+        "weights_path": "../model/sscrs/sscrs_weights.bin"
+      }
+    },
+    {
+      "id": "fusion",
+      "type": "occupancy_fusion",
+      "params": {
+        "require_sscrs": true,
+        "overlap_sscrs": true,
+        "sensor_height_m": 1.84,
+        "ground_clearance_m": 0.25,
+        "min_free_rays": 4,
+        "vision_threshold": 0.65
+      }
+    },
+    {
+      "id": "pose_estimator",
+      "type": "pose_estimator",
+      "params": {
+        "pose_source": "external",
+        "pose_file": "./out/fusion/scene-0103/poses.csv",
+        "pose_format": "csv"
+      }
+    },
+    {
+      "id": "instances",
+      "type": "occupancy_instance_extractor",
+      "params": {
+        "range_m": 40,
+        "max_instances": 96,
+        "adaptive": true
+      }
+    },
+    {
+      "id": "objects",
+      "type": "instance_fusion",
+      "params": {
+        "min_scores": [
+          0.65,
+          0.2,
+          0.45
+        ],
+        "range_m": 40,
+        "max_instances": 96
+      }
+    },
+    {
+      "id": "instance_tracks",
+      "type": "occupancy_instance_tracker",
+      "params": {
+        "iou_threshold": 0.12,
+        "max_missed": 2,
+        "motion_association": true
+      }
+    },
+    {
+      "id": "prediction",
+      "type": "motion_predictor",
+      "params": {
+        "steps": 15,
+        "dt": 0.2,
+        "coast_seconds": 0.6,
+        "confirm_motion": true,
+        "stable_motion": true
+      }
+    },
+    {
+      "id": "static",
+      "type": "static_occupancy",
+      "params": {
+        "history_seconds": 0.75
+      }
+    },
+    {
+      "id": "costmap",
+      "type": "occupancy_costmap",
+      "params": {
+        "resolution": 0.4,
+        "inflation_radius": 0.2,
+        "influence_dist": 1.2,
+        "min_obstacle_z": -1.8,
+        "max_obstacle_z": 1.0
+      }
+    },
+    {
+      "id": "planner",
+      "type": "spacetime_planner",
+      "params": {
+        "vehicle_length": 4.5,
+        "vehicle_width": 1.9,
+        "min_turn_radius": 5.0,
+        "half_corridor": 4.5,
+        "cruise_speed": 8.0,
+        "max_accel": 2.5,
+        "max_decel": 4.0,
+        "max_lateral_accel": 2.5
+      }
+    },
+    {
+      "id": "map",
+      "type": "gaussian_map",
+      "params": {
+        "camera_manifest": "./out/fusion/scene-0103/cameras.json",
+        "voxel_m": 0.05,
+        "radius_m": 0.085,
+        "range_m": 60,
+        "history_frames": 3,
+        "max_points": 800000,
+        "use_tracks": true,
+        "depth_engine": "../model/depth_anything_v2/depth_v2_small_294.plan",
+        "textured_surfaces": true,
+        "sensor_height_m": 1.84,
+        "map_hz": 10,
+        "depth_in_map_worker": true
+      }
+    },
+    {
+      "id": "rolling",
+      "type": "temporal_occupancy_map",
+      "params": {
+        "async_updates": true,
+        "fused_static": true,
+        "resolution": 0.4,
+        "map_width": 320,
+        "map_height": 320,
+        "map_depth": 16,
+        "recenter_threshold_cells": 24,
+        "z_recenter_threshold_cells": 2,
+        "decay_half_life_s": 12,
+        "decay_sweep_interval_frames": 10,
+        "miss_alpha": 1.0
+      }
+    },
+    {
+      "id": "map_vis",
+      "type": "free_view_visualizer",
+      "params": {
+        "view3d_mode": "follow",
+        "view3d_target": [
+          1.5,
+          0,
+          -0.18
+        ],
+        "view3d_distance": 9.6,
+        "view3d_elevation": 15,
+        "view3d_azimuth": 180,
+        "view3d_orbit_dps": 36,
+        "view3d_interactive": false,
+        "view3d_history": 6,
+        "render3d_width": 960,
+        "render3d_height": 540,
+        "video_fps": 30,
+        "video_path_3d": "./out/local_mapping/local_mapping.mp4",
+        "view3d_renderer": "gaussian",
+        "view3d_device": "auto",
+        "view3d_fov": 48,
+        "view3d_supersample": 1,
+        "view3d_ego_vehicle": true,
+        "view3d_render_hz": 30,
+        "view3d_delay_ms": 225,
+        "view3d_perception": true,
+        "view3d_local_map": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "source",
+      "to": "infer"
+    },
+    {
+      "from": "infer",
+      "to": "pillar"
+    },
+    {
+      "from": "pillar",
+      "to": "objects"
+    },
+    {
+      "from": "infer",
+      "to": "occ_infer"
+    },
+    {
+      "from": "occ_infer",
+      "to": "fusion"
+    },
+    {
+      "from": "infer",
+      "to": "fusion"
+    },
+    {
+      "from": "infer",
+      "to": "sscrs"
+    },
+    {
+      "from": "sscrs",
+      "to": "fusion"
+    },
+    {
+      "from": "fusion",
+      "to": "map_vis"
+    },
+    {
+      "from": "fusion",
+      "to": "static"
+    },
+    {
+      "from": "fusion",
+      "to": "instances"
+    },
+    {
+      "from": "instances",
+      "to": "objects"
+    },
+    {
+      "from": "objects",
+      "to": "instance_tracks"
+    },
+    {
+      "from": "fusion",
+      "to": "pose_estimator"
+    },
+    {
+      "from": "pose_estimator",
+      "to": "prediction"
+    },
+    {
+      "from": "pose_estimator",
+      "to": "instance_tracks"
+    },
+    {
+      "from": "instance_tracks",
+      "to": "prediction"
+    },
+    {
+      "from": "prediction",
+      "to": "map_vis"
+    },
+    {
+      "from": "prediction",
+      "to": "planner"
+    },
+    {
+      "from": "prediction",
+      "to": "static"
+    },
+    {
+      "from": "static",
+      "to": "costmap"
+    },
+    {
+      "from": "costmap",
+      "to": "planner"
+    },
+    {
+      "from": "planner",
+      "to": "map_vis"
+    },
+    {
+      "from": "instance_tracks",
+      "to": "map_vis"
+    },
+    {
+      "from": "instance_tracks",
+      "to": "map"
+    },
+    {
+      "from": "pose_estimator",
+      "to": "map"
+    },
+    {
+      "from": "infer",
+      "to": "map"
+    },
+    {
+      "from": "map",
+      "to": "map_vis"
+    },
+    {
+      "from": "fusion",
+      "to": "rolling"
+    },
+    {
+      "from": "pose_estimator",
+      "to": "rolling"
+    },
+    {
+      "from": "rolling",
+      "to": "map_vis"
+    }
+  ]
+}

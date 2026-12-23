@@ -37,6 +37,7 @@ option(BUILD_BENCHMARKS "Build inference benchmarks" ON)
 include(cmake/Dependencies.cmake)
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wall>
                     $<$<COMPILE_LANGUAGE:CXX>:-Wno-deprecated-declarations>)
+find_package(SQLite3 QUIET)
 add_subdirectory(src/core)
 add_subdirectory(src/nodes)
 add_subdirectory(apps)

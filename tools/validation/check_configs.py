@@ -122,6 +122,26 @@ def validate(config, work_dir, models_only=False):
         'spacetime_planner': ['motion_predictor', 'occupancy_costmap'],
     }
     for name, kind in nodes.items():
+        if kind == "temporal_occupancy_map" and "global_map_path" in params[name]:
+            cfg = params[name]
+            poses = [e["from"] for e in config["edges"] if e["to"] == name
+                     and nodes[e["from"]] == "pose_estimator"]
+            if (not all(isinstance(cfg.get(k), str) and cfg[k].strip()
+                        for k in ("global_map_path", "map_frame"))
+                    or not cfg.get("fused_static") or cfg.get("enable_color")
+                    or not cfg.get("resolution", 0) > 0 or len(poses) != 1
+                    or params[poses[0]].get("pose_source") != "external"):
+                raise ValueError(f"{name} requires global map path, frame, positive resolution, "
+                                 "static fusion without color and external poses")
+        if kind == "temporal_occupancy_map" and params[name].get("fused_static"):
+            inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
+            if inputs != ["occupancy_fusion", "pose_estimator"]:
+                raise ValueError(f"{name} needs raw fusion evidence and the same frame's pose")
+        if kind == "free_view_visualizer" and params[name].get("view3d_local_map"):
+            inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]
+            if (inputs.count("gaussian_map") != 1 or inputs.count("temporal_occupancy_map") != 1
+                    or params[name].get("view3d_renderer") != "gaussian"):
+                raise ValueError(f"{name} needs one Gaussian and one temporal map for the inset")
         if kind == "occupancy_instance_tracker":
             inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
             if inputs not in (["occupancy_instance_extractor", "pose_estimator"],

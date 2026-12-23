@@ -6,10 +6,15 @@ add_library(lidar_nodes SHARED
     localization/pose_estimator_node.cpp localization/lidar_odometry.cpp
     mapping/color/camera_color_projector.cpp mapping/color/multi_camera_color_projector.cpp
     mapping/temporal_occupancy/temporal_occupancy_map.cpp
+    mapping/storage/global_map_store.cpp
     mapping/temporal_occupancy/temporal_occupancy_map_node.cpp
     output/output.cpp output/file_writer.cpp output/file_output_node.cpp)
 target_include_directories(lidar_nodes PUBLIC ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(lidar_nodes PUBLIC lidar_core)
+if(SQLite3_FOUND)
+    target_compile_definitions(lidar_nodes PRIVATE LIDAR_SQLITE)
+    target_link_libraries(lidar_nodes PRIVATE SQLite::SQLite3)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # The application discovers nodes through registration at library load time.
     target_link_options(lidar_nodes PRIVATE "LINKER:--no-undefined" INTERFACE "LINKER:--no-as-needed")

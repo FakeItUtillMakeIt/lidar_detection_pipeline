@@ -19,6 +19,9 @@ mode.add_argument('--online', type=int, choices=[294, 518], help='TensorRT input
 mode.add_argument('--planning', action='store_true', help='native FlashOCC, tracks, A* and online depth')
 mode.add_argument('--vision', action='store_true', help='six cameras only, no LiDAR or tracks')
 mode.add_argument('--detection', choices=['fast', 'full'], help='dynamic planning with PointPillars')
+mode.add_argument('--local-map', nargs='?', choices=['full','fast'], const='full', help='rolling static occupancy and Gaussian inset')
+mode.add_argument('--global-map', action='store_true', help='persist static tiles in a temporary database')
+parser.add_argument('--loops', type=int, choices=[1, 10], default=1, help='repeat local mapping in one process')
 mode.add_argument('--dynamic', action='store_true', help='space-time planning and forecasts')
 mode.add_argument('--fusion', choices=['raw', 'sscrs'], help='FlashOCC with LiDAR evidence and optional SSC-RS')
 mode.add_argument('--raw', action='store_true', help='skip depth caches and annotations')
@@ -34,6 +37,15 @@ if args.dynamic or args.detection:
     preset = {None: 'planning', 'fast': 'detection_fast', 'full': 'detection'}[args.detection]
     path = Path(f'../config/integrated/pipeline_dynamic_{preset}.json')
     (args.work / 'fusion').touch()
+if args.global_map:
+    path = Path('../config/mapping/pipeline_global_mapping.json')
+    (args.work / 'fusion').touch()
+elif args.local_map:
+    suffix = '_fast' if args.local_map == 'fast' else ''
+    path = Path(f'../config/mapping/pipeline_local_mapping{suffix}.json')
+    (args.work / 'fusion').touch()
+elif args.loops != 1:
+    parser.error('--loops requires --local-map or --global-map')
 if args.vision:
     path = Path('../config/integrated/pipeline_vision_gaussian_planning.json')
     # Isolated working directory with no point clouds, annotations or cached predictions.
@@ -47,6 +59,38 @@ if args.vision:
         dest.symlink_to(source.resolve(strict=True))
 config = json.loads(path.read_text())
 nodes = {n['type']: n['params'] for n in config['nodes']}
+if args.global_map:
+    nodes['temporal_occupancy_map']['global_map_path'] = str(args.work/'map.sqlite3')
+if args.loops > 1:
+    # Reuse the actual camera and LiDAR files. The pose jumps at scene
+    # boundaries are for load testing only, not trajectory evaluation.
+    import copy
+    source = Path('out/fusion/scene-0103').resolve()
+    replay = args.work / 'repeat'
+    (replay/'pointcloud').mkdir(parents=True)
+    (replay/'images').symlink_to(source/'images')
+    manifest = json.loads((source/'cameras.json').read_text())
+    poses = (source/'poses.csv').read_text().splitlines()
+    frames, lines = [], [poses[0]]
+    for loop in range(args.loops):
+        for original in manifest['frames']:
+            frame = copy.deepcopy(original)
+            i, j = frame['frame_id'], len(frames)
+            (replay/'pointcloud'/f'{j:06}.bin').symlink_to(source/'pointcloud'/f'{i:06}.bin')
+            lines.append(f"{j} {poses[i+1].split(maxsplit=1)[1]}")
+            frame['frame_id'] = j
+            for key in ('timestamp','lidar_timestamp'):
+                frame[key] += loop*20_000_000
+            for camera in frame['cameras']:
+                camera['timestamp'] += loop*20_000_000
+            frames.append(frame)
+    manifest.update(frames=frames,num_frames=len(frames))
+    (replay/'cameras.json').write_text(json.dumps(manifest))
+    (replay/'poses.csv').write_text('\n'.join(lines)+'\n')
+    for params in nodes.values():
+        for key,value in params.items():
+            if isinstance(value,str) and value.startswith('./out/fusion/scene-0103/'):
+                params[key] = str(replay / Path(value).name)
 mapping = nodes['gaussian_map']
 if args.vision or args.fusion:
     kinds = {n['id']: n['type'] for n in config['nodes']}
@@ -60,7 +104,7 @@ if args.vision or args.fusion:
             not nodes['astar_planner'].get('costmap_only') or mapping.get('use_tracks') or
             mapping.get('tracks_file') or 'track_replay' in nodes or 'detection_infer' in nodes):
         raise SystemExit('Instance tracks should only feed the free-view overlay')
-if args.online or args.planning or args.vision or args.fusion or args.dynamic or args.detection:
+if args.online or args.planning or args.vision or args.fusion or args.dynamic or args.detection or args.local_map or args.global_map:
     if mapping.get('depth_dir') or mapping.get('surface_dir'):
         raise SystemExit('Online configuration must not use cached depth')
     if args.online == 294:
@@ -91,7 +135,7 @@ elif [[ -f "$work/fusion" ]]; then
 else
     command=(./lidar_app)
 fi
-timeout 60 "${command[@]}" --config "$work/config.json" > "$work/log" 2>&1 ||
+timeout 90 "${command[@]}" --config "$work/config.json" > "$work/log" 2>&1 ||
     { tail -30 "$work/log"; exit 1; }
 python3 - "$work" <<'PY'
 import json
@@ -102,6 +146,9 @@ import sys
 from fractions import Fraction
 
 work = Path(sys.argv[1])
+loops = 10 if (work/'repeat').exists() else 1
+count = 40 * loops
+p95 = 38 * loops - 1
 log = (work/'log').read_text()
 stats = [line for line in log.splitlines() if '[FreeView] maps=' in line]
 if not stats or 'Render worker stopped' in log:
@@ -120,57 +167,76 @@ if rows:
         print(f'Latency {name}_ms n={len(values)} mean={sum(values)/len(values):.2f} '
               f'p95={values[ceil(.95*len(values))-1]:.2f} max={values[-1]:.2f}')
 params = json.loads((work/'config.json').read_text())['nodes']
+if any(n['params'].get('view3d_local_map') for n in params if n['type']=='free_view_visualizer'):
+    updates = re.findall(r'\[TemporalOccupancyMapNode\] frame_id=(\d+) .*?retained_occupied=(\d+) '
+                         r'recenter_count=(\d+) .*?update_ms=([\d.]+)', log)
+    paired = re.findall(r'\[LocalMap\] paired frame=(\d+)', log)
+    if ([int(x[0]) for x in updates] != list(range(count)) or paired != [x[0] for x in updates]
+            or int(updates[-1][2]) == 0 or not any(int(x[1]) for x in updates)):
+        raise SystemExit('Missing rolling updates, history, recentering or synchronized display')
+    elapsed = sorted(float(x[3]) for x in updates)
+    print(f'Local map paired={count} recentered={updates[-1][2]} '
+          f'update_ms mean={sum(elapsed)/count:.2f} p95={elapsed[p95]:.2f}')
+if (work/'map.sqlite3').exists() or any('global_map_path' in n['params'] for n in params):
+    import sqlite3
+    with sqlite3.connect(work/'map.sqlite3') as db:
+        poses = db.execute('SELECT count(*) FROM poses').fetchone()[0]
+        tiles = db.execute('SELECT count(*) FROM tiles').fetchone()[0]
+    restored = re.findall(r'\[GlobalMap\] frame=\d+ restored=([1-9]\d*)', log)
+    if poses != count or not tiles or (count > 40 and not restored):
+        raise SystemExit('Incomplete global map or missing tile reloads')
+    print(f'Global map poses={poses} tiles={tiles} reloads={len(restored)}')
 if any(n['type'] == 'detection_infer' for n in params):
     plans_ms = re.findall(r'\[PlanningLatency\] frame=(\d+) upstream_ms=([\d.]+) plan_ms=([\d.]+) '
                           r'total_ms=([\d.]+)', log)
-    if [int(row[0]) for row in plans_ms] != list(range(40)):
-        raise SystemExit('Expected dispatch-to-plan timing for all 40 frames')
+    if [int(row[0]) for row in plans_ms] != list(range(count)):
+        raise SystemExit('Expected dispatch-to-plan timing for all frames')
     if any(abs(float(a)+float(b)-float(t)) > .02 for _,a,b,t in plans_ms):
         raise SystemExit('Inconsistent planning latency')
     totals = sorted(float(t) for _,_,_,t in plans_ms)
-    print(f'Dispatch to plan ms mean={sum(totals)/40:.2f} p95={totals[37]:.2f} '
+    print(f'Dispatch to plan ms mean={sum(totals)/count:.2f} p95={totals[p95]:.2f} '
           f'max={totals[-1]:.2f} over_100ms={sum(t > 100 for t in totals)}')
-    if [int(row[0]) for row in rows] != list(range(40)):
-        raise SystemExit('Expected first rendered output for each of the 40 detection snapshots')
+    if [int(row[0]) for row in rows] != list(range(count)):
+        raise SystemExit('Expected first rendered output for each of the detection snapshots')
 mapping = next(n['params'] for n in params if n['type'] == 'gaussian_map')
 if 'depth_engine' in mapping:
     estimated = re.findall(r'\[DepthTRT\] frame=(\d+) fitted=6 ', log)
     consumed = re.findall(r'\[GaussianMap\] frame=(\d+) cameras=6 raw=\d+ depth=[1-9]\d* ', log)
-    if estimated != list(map(str, range(40))) or estimated != consumed:
+    if estimated != list(map(str, range(count))) or estimated != consumed:
         raise SystemExit('Depth or map frames missing, out of order, or using geometry fallback')
     for metric in ('depth_ms', 'build_ms'):
         times = sorted(map(float, re.findall(rf'\b{metric}=([\d.]+)', log)))
-        if len(times) != 40:
+        if len(times) != count:
             raise SystemExit(f'Missing measurements for {metric}')
-        print(f'{metric} mean={sum(times)/len(times):.2f} p95={times[37]:.2f}')
+        print(f'{metric} mean={sum(times)/len(times):.2f} p95={times[p95]:.2f}')
 dynamic = any(n['type'] == 'spacetime_planner' for n in params)
 if dynamic or any(n['type'] == 'astar_planner' for n in params):
     occ = re.findall(r'\[FlashOCC\] frame=(\d+) cameras=6 inference_ms=([\d.]+) total_ms=([\d.]+)', log)
-    if [i for i, _, _ in occ] != list(map(str, range(40))):
+    if [i for i, _, _ in occ] != list(map(str, range(count))):
         raise SystemExit('Missing online FlashOCC outputs or unexpected frame order')
     for idx, label in [(1, 'inference_ms'), (2, 'total_ms')]:
         times = sorted(float(row[idx]) for row in occ)
-        print(f'FlashOCC {label} mean={sum(times)/len(times):.2f} p95={times[37]:.2f}')
+        print(f'FlashOCC {label} mean={sum(times)/len(times):.2f} p95={times[p95]:.2f}')
     vision = (work/'headless.log').exists()
     if vision:
         anchors = re.findall(r'\[GaussianMap\] frame=(\d+) occupancy_anchors=[1-9]\d*', log)
-        if anchors != list(map(str, range(40))) or '[CameraSource] frames=40 views=6' not in log:
+        if anchors != list(map(str, range(count))) or '[CameraSource] frames=40 views=6' not in log:
             raise SystemExit('Missing camera frames or predicted occupancy geometry')
         print('Vision headless and Gaussian planning ran without LiDAR or annotation inputs')
     fusion = next((n['params'] for n in params if n['type'] == 'occupancy_fusion'), None)
     if fusion is not None:
         rows = re.findall(r'\[Fusion\] frame=(\d+) hits=(\d+) added=(\d+) cleared=(\d+) '
                           r'ssc_labels=(\d+) ssc_added=(\d+) fusion_ms=([\d.]+)', log)
-        if [int(row[0]) for row in rows] != list(range(40)):
+        if [int(row[0]) for row in rows] != list(range(count)):
             raise SystemExit('Expected one fusion result per frame')
-        means = [sum(map(float, values))/40 for values in list(zip(*rows))[1:]]
+        means = [sum(map(float, values))/count for values in list(zip(*rows))[1:]]
         if min(means[:3]) <= 0 or any((v > 0) != fusion['require_sscrs'] for v in means[3:5]):
             raise SystemExit(f'Unexpected fusion evidence {means}')
         print('Mean hits=%.1f added=%.1f cleared=%.1f ssc_labels=%.1f ssc_added=%.1f fusion_ms=%.2f' % tuple(means))
     overlays = re.findall(r'\[Perception\] frame=(\d+) occ=true path_points=(\d+) moving=(\d+)', log)
     plans = re.findall(r'Generated trajectory: points=(\d+), feasible=(\w+), .*costmap_used=true', log)
     if dynamic:
-        expected = list(map(str, range(40)))
+        expected = list(map(str, range(count)))
         preds = re.findall(r'\[Prediction\] frame=(\d+) moving=(\d+)', log)
         forecasts = re.findall(r'\[Perception\] frame=(\d+) .* forecasts=(\d+)', log)
         static = re.findall(r'\[StaticOccupancy\] frame=(\d+) dynamic_voxels=(\d+) retained=(\d+)', log)
@@ -190,8 +256,8 @@ if dynamic or any(n['type'] == 'astar_planner' for n in params):
         observations = [x[:2] for x in extracted]
         detector = any(n['type'] == 'instance_fusion' for n in params)
         if detector:
-            count = 2 if fusion['require_sscrs'] else 1
-            passes = re.findall(rf'\[PointPillars\] frame=(\d+) passes={count} boxes=\d+ detect_ms=([\d.]+)', log)
+            pass_count = 2 if fusion['require_sscrs'] else 1
+            passes = re.findall(rf'\[PointPillars\] frame=(\d+) passes={pass_count} boxes=\d+ detect_ms=([\d.]+)', log)
             merged = re.findall(r'\[InstanceFusion\] frame=(\d+) occupancy=(\d+) matched=(\d+) '
                                 r'added=(\d+) boxes=(\d+) merge_ms=([\d.]+)', log)
             if (not dynamic or [x[0] for x in passes] != expected or
@@ -199,43 +265,43 @@ if dynamic or any(n['type'] == 'astar_planner' for n in params):
                     not all(any(int(x[i]) > 0 for x in merged) for i in (2, 3))):
                 raise SystemExit('Missing PointPillars results or misaligned fusion')
             observations = [(x[0], x[4]) for x in merged]
-            print(f'PointPillars mean={sum(float(x[1]) for x in passes)/40:.2f} ms, '
-                  f'merge mean={sum(float(x[5]) for x in merged)/40:.3f} ms')
-        if ([x[0] for x in extracted] != list(map(str, range(40))) or
+            print(f'PointPillars mean={sum(float(x[1]) for x in passes)/count:.2f} ms, '
+                  f'merge mean={sum(float(x[5]) for x in merged)/count:.3f} ms')
+        if ([x[0] for x in extracted] != list(map(str, range(count))) or
                 [x[:2] for x in tracked] != observations or
                 [x[:3] for x in tracked] != displayed or int(tracked[0][2]) != 0 or
                 not any(int(x[2]) > 0 for x in tracked) or
                 bool(re.search(r'\[GaussianMap\] frame=.* boxes=[1-9]',log)) != dynamic or
                 'track_replay' in log or ('DetectionInferNode' in log) != detector):
             raise SystemExit('Missing or mismatched occupancy tracks')
-        elapsed = sum(float(a[2])+float(b[3]) for a,b in zip(extracted,tracked))/40
+        elapsed = sum(float(a[2])+float(b[3]) for a,b in zip(extracted,tracked))/count
         print(f'Instance tracking: {sum(int(x[1]) for x in tracked)} observations, '
               f'{sum(int(x[2]) for x in tracked)} with speed, extraction + tracking mean={elapsed:.2f} ms')
     moving = any(int(count) for _, _, count in overlays)
-    if ([f for f, _, _ in overlays] != list(map(str, range(40))) or len(plans) != 40
+    if ([f for f, _, _ in overlays] != list(map(str, range(count))) or len(plans) != count
             or not moving):
         raise SystemExit('Missing or misaligned occupancy, plans or unexpected track state')
     for (frame, shown, _), (points, valid) in zip(overlays, plans):
         if int(shown) != (int(points) if valid == 'true' else 0):
             raise SystemExit(f'Trajectory mismatch on frame {frame}')
     valid = sum(int(shown) > 0 for _, shown, _ in overlays)
-    if not 0 < valid < 40:
+    if not 0 < valid < count:
         raise SystemExit('Expected both valid and blocked paths on scene-0103')
-    print(f'Overlays matched planner output on 40 frames, {valid} with a route')
+    print(f'Overlays matched planner output on {count} frames, {valid} with a route')
 m = dict(re.findall(r'(\w+)=([\d.]+)', stats[-1]))
 video = json.loads(subprocess.check_output([
     'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-count_frames',
     '-show_entries', 'stream=nb_read_frames,avg_frame_rate,width,height',
     '-of', 'json', str(work/'replay.mp4')
 ]))['streams'][0]
-if (int(m['maps']) != 40 or int(m['rendered']) != int(video['nb_read_frames'])
+if (int(m['maps']) != count or int(m['rendered']) != int(video['nb_read_frames'])
         or int(m['interpolated']) == 0 or Fraction(video['avg_frame_rate']) != 30
         or (video['width'], video['height']) != (960, 540)):
     raise SystemExit(f'Invalid replay: {video}')
 # Allow 5% scheduling variation. Also require delivered frames, since an MP4
 # can report the nominal 30 fps even if the renderer missed its deadlines.
 if (float(m['map_hz']) < 9.5 or float(m['render_hz']) < 28.5
-        or int(m['rendered']) < 113 or int(m['missed']) > 5):
+        or int(m['rendered']) < 113*loops or int(m['missed']) > 5*loops):
     raise SystemExit('10/30 Hz replay target missed')
 print('PASS: real-time free view')
 PY

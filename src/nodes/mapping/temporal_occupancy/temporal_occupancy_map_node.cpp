@@ -22,6 +22,8 @@ TemporalOccupancyMapNode::~TemporalOccupancyMapNode() {
 
 void TemporalOccupancyMapNode::setTemporalMapConfig(const core::TemporalMapConfig& config) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (worker_.valid()) worker_.get();
+    if (map_) map_->flush();
     config_ = config;
     if (config_.max_pending_frames <= 0) {
         config_.max_pending_frames = 8;
@@ -93,10 +95,32 @@ void TemporalOccupancyMapNode::stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!running_) return;
     running_ = false;
+    if (worker_.valid()) {
+        try { worker_.get(); }
+        catch (const std::exception& e) {
+            LOG_ERROR_FMT("[TemporalOccupancyMapNode] Update failed: {}", e.what());
+        }
+    }
+    try { map_->flush(); }
+    catch (const std::exception& e) {
+        LOG_ERROR_FMT("[TemporalOccupancyMapNode] Save failed: {}", e.what());
+    }
     pending_.clear();
     camera_projector_.reset();
     multi_camera_projector_.reset();
     LOG_INFO_FMT("[TemporalOccupancyMapNode] Stopped");
+}
+
+bool TemporalOccupancyMapNode::keepOpen() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!worker_.valid()) {
+        if (map_) map_->flush();
+        return false;
+    }
+    // A final broadcast may have woken a sink already polled this round.
+    if (worker_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        worker_.get();
+    return true;
 }
 
 void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
@@ -152,79 +176,93 @@ void TemporalOccupancyMapNode::pushData(std::shared_ptr<core::BasePacket> packet
                 continue;
             }
             const uint64_t fid = it->first;
-            auto occupancy = it->second.occupancy;
-            core::EgoPosePacket pose = it->second.pose;
+            auto frame = std::move(it->second);
             it = pending_.erase(it);
-
-            if (has_last_processed_ && fid <= last_processed_frame_) {
-                continue;
-            }
+            if (has_last_processed_ && fid <= last_processed_frame_) continue;
+            if (config_.fused_static && (!frame.pose.timestamp_ns ||
+                frame.pose.timestamp_ns != frame.occupancy->timestamp_ns))
+                throw std::invalid_argument("rolling map timestamp mismatch");
             has_last_processed_ = true;
             last_processed_frame_ = fid;
-
-            core::TemporalMapStats stats;
-            core::CameraColorObservation camera_observation;
-            const core::CameraColorObservation* camera_ptr = nullptr;
-            std::vector<core::CameraColorObservation> multi_views;
-            const std::vector<core::CameraColorObservation>* multi_ptr = nullptr;
-            if (multi_camera_projector_ && multi_camera_projector_->loaded()) {
-                if (multi_camera_projector_->loadFrame(fid, multi_views)) {
-                    multi_ptr = &multi_views;
-                } else {
-                    LOG_WARN_FMT("[TemporalOccupancyMapNode] Missing multi-camera frame {}; "
-                                 "keeping semantic colors", fid);
-                }
-            } else if (camera_projector_ && camera_projector_->calibrated()) {
-                if (camera_projector_->loadFrame(fid, camera_observation)) {
-                    camera_ptr = &camera_observation;
-                } else {
-                    LOG_WARN_FMT("[TemporalOccupancyMapNode] Missing camera image for frame {}; "
-                                 "keeping semantic colors", fid);
-                }
+            if (config_.async_updates) {
+                // One writer owns the map. Bound backlog and keep update order.
+                if (worker_.valid()) worker_.get();
+                worker_ = std::async(std::launch::async, [this, frame=std::move(frame)] {
+                    if (auto out = integrate(frame)) broadcast(out);
+                });
+            } else if (auto out = integrate(frame)) {
+                outputs.push_back(out);
             }
-            auto snapshot = multi_ptr
-                                ? map_->updateWithCameras(*occupancy, pose, &stats, *multi_ptr)
-                                : map_->update(*occupancy, pose, &stats, camera_ptr);
-            if (!snapshot) {
-                LOG_WARN_FMT("[TemporalOccupancyMapNode] Skipping frame {} (invalid input)",
-                             fid);
-                continue;
-            }
-
-            auto out = std::make_shared<core::TemporalOccupancyPacket>();
-            out->frame_id = fid;
-            out->timestamp_ns = occupancy->timestamp_ns;
-            out->snapshot = snapshot;
-            out->ego_x = pose.transform[3];
-            out->ego_y = pose.transform[7];
-            out->ego_z = pose.transform[11];
-            out->ego_yaw = core::yawFromTransform(pose.transform);
-            out->pose_source = pose.source;
-
-            LOG_INFO_FMT(
-                "[TemporalOccupancyMapNode] frame_id={} pose_source={} degraded={} "
-                "reset_map={} ego_x={:.3f} ego_y={:.3f} ego_z={:.3f} "
-                "observed_occupied={} observed_empty={} map_occupied={} "
-                "retained_occupied={} recenter_count={} color_views={} color_updated={} "
-                "update_ms={:.2f}",
-                fid, pose.source == core::PoseSource::External ? "external" : "lidar_odometry",
-                pose.degraded ? 1 : 0, pose.reset_map ? 1 : 0, out->ego_x, out->ego_y,
-                out->ego_z, stats.observed_occupied, stats.observed_empty,
-                stats.map_occupied, stats.retained_occupied, stats.recenter_count,
-                multi_ptr ? multi_views.size() : (camera_ptr ? 1u : 0u),
-                stats.color_updated, stats.update_ms);
-            outputs.push_back(out);
         }
     }
-
-    for (auto& out : outputs) {
-        broadcast(out);
-    }
+    for (auto& out : outputs) broadcast(out);
 }
 
+std::shared_ptr<core::TemporalOccupancyPacket> TemporalOccupancyMapNode::integrate(
+    const PendingFrame& frame) {
+    const auto& occupancy = frame.occupancy;
+    const auto& pose = frame.pose;
+    const auto fid = occupancy->frame_id;
+    core::TemporalMapStats stats;
+    core::CameraColorObservation camera_observation;
+    const core::CameraColorObservation* camera_ptr = nullptr;
+    std::vector<core::CameraColorObservation> multi_views;
+    const std::vector<core::CameraColorObservation>* multi_ptr = nullptr;
+    if (multi_camera_projector_ && multi_camera_projector_->loaded()) {
+        if (multi_camera_projector_->loadFrame(fid, multi_views)) {
+            multi_ptr = &multi_views;
+        } else {
+            LOG_WARN_FMT("[TemporalOccupancyMapNode] Missing multi-camera frame {}; "
+                         "keeping semantic colors", fid);
+        }
+    } else if (camera_projector_ && camera_projector_->calibrated()) {
+        if (camera_projector_->loadFrame(fid, camera_observation)) {
+            camera_ptr = &camera_observation;
+        } else {
+            LOG_WARN_FMT("[TemporalOccupancyMapNode] Missing camera image for frame {}; "
+                         "keeping semantic colors", fid);
+        }
+    }
+    auto snapshot = multi_ptr
+                        ? map_->updateWithCameras(*occupancy, pose, &stats, *multi_ptr)
+                        : map_->update(*occupancy, pose, &stats, camera_ptr);
+    if (!snapshot) {
+        LOG_WARN_FMT("[TemporalOccupancyMapNode] Skipping frame {} (invalid input)",
+                     fid);
+        return nullptr;
+    }
+
+    auto out = std::make_shared<core::TemporalOccupancyPacket>();
+    out->frame_id = fid;
+    out->timestamp_ns = occupancy->timestamp_ns;
+    out->snapshot = snapshot;
+    out->ego_x = pose.transform[3];
+    out->ego_y = pose.transform[7];
+    out->ego_z = pose.transform[11];
+    out->ego_yaw = core::yawFromTransform(pose.transform);
+    out->pose_source = pose.source;
+
+    LOG_INFO_FMT(
+        "[TemporalOccupancyMapNode] frame_id={} pose_source={} degraded={} "
+        "reset_map={} ego_x={:.3f} ego_y={:.3f} ego_z={:.3f} "
+        "observed_occupied={} observed_empty={} map_occupied={} "
+        "retained_occupied={} recenter_count={} color_views={} color_updated={} "
+        "update_ms={:.2f}",
+        fid, pose.source == core::PoseSource::External ? "external" : "lidar_odometry",
+        pose.degraded ? 1 : 0, pose.reset_map ? 1 : 0, out->ego_x, out->ego_y,
+        out->ego_z, stats.observed_occupied, stats.observed_empty,
+        stats.map_occupied, stats.retained_occupied, stats.recenter_count,
+        multi_ptr ? multi_views.size() : (camera_ptr ? 1u : 0u),
+        stats.color_updated, stats.update_ms);
+    return out;
+}
 
 void configureNode(TemporalOccupancyMapNode& node, const nlohmann::json& params) {
     core::TemporalMapConfig map_cfg;
+    map_cfg.async_updates = params.value("async_updates", false);
+    map_cfg.global_map_path = params.value("global_map_path", "");
+    map_cfg.map_frame = params.value("map_frame", "");
+    map_cfg.fused_static = params.value("fused_static", false);
     map_cfg.resolution = params.value("resolution", map_cfg.resolution);
     map_cfg.map_width = params.value("map_width", map_cfg.map_width);
     map_cfg.map_height = params.value("map_height", map_cfg.map_height);

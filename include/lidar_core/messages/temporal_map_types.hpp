@@ -33,6 +33,10 @@ struct TemporalMapConfig {
     bool color_surface_only = false;
     bool reject_sky_colors = false;
     int max_pending_frames = 8;
+    bool async_updates = false;
+    bool fused_static = false;
+    std::string global_map_path;
+    std::string map_frame;
 
     // Camera color projection (Phase 2/3)
     std::string camera_image_dir;

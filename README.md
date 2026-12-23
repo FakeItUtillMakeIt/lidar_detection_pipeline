@@ -78,6 +78,8 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | 激光与视觉融合占用 | `full` | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) · [加入 SSC-RS](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | nuScenes 六相机、点云、位姿、FlashOCC 双引擎和深度引擎，后者另需 SSC-RS |
 | 动态避障与速度规划 | `full` | [动态规划](config/integrated/pipeline_dynamic_planning.json) | 与 SSC-RS 融合共用场景、位姿和模型 |
 | 检测与占用联合规划 | `full` | [轻量版](config/integrated/pipeline_dynamic_detection_fast.json) · [完整版](config/integrated/pipeline_dynamic_detection.json) | 基础融合加 PointPillars，完整版另需 SSC-RS |
+| 随车滚动建图 | `full` | [轻量版](config/mapping/pipeline_local_mapping_fast.json) · [完整版](config/mapping/pipeline_local_mapping.json) | 与对应的检测融合配置共用输入和模型 |
+| 全局增量建图 | `full` | [分块持久化](config/mapping/pipeline_global_mapping.json) | 轻量版输入、固定坐标系外部位姿、SQLite3 开发库 |
 | 激光辅助建图与规划叠加 | `full` | [高斯地图与 A*](config/integrated/pipeline_gaussian_planning.json) | nuScenes 场景、深度引擎、FlashOCC 双引擎和标注轨迹 |
 
 下文的命令均从仓库根目录开始执行。`lidar_app` 按**进程工作目录**解析配置内的相对路径。命令中的 `(cd build && …)` 只在括号内切换目录，执行完会自动回到仓库根目录。
@@ -91,7 +93,7 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | `src/core/` | 节点调度、工厂和管线实现 |
 | `src/common/` | CUDA 和 TensorRT 公共代码 |
 | `src/nodes/` | 输入、感知、定位、建图、规划、控制、可视化、文件输出和节点注册 |
-| `config/` | `detection/` 检测、`occupancy/` 占用、`planning/` 规划、`visualization/` 回放、`integrated/` 联合示例 |
+| `config/` | `detection/` 检测、`occupancy/` 占用、`mapping/` 建图、`planning/` 规划、`visualization/` 回放、`integrated/` 联合示例 |
 | `model/`、`assets/` | 模型和引擎、来源与许可说明、Git LFS 文件校验清单 |
 | `resource/` | 规划演示视频和参考图 |
 | `data/` | 仓库示例点云。额外的 `test_1/` 序列由本地准备 |
@@ -412,6 +414,35 @@ bash tests/acceptance/verify_free_view_realtime.sh --detection full
 在 RTX 5060 上开启在线深度和高斯录制，点云分发到规划完成的平均耗时在完整版从 96.09 ms 降至 89.34 ms，轻量版从 63.17 ms 降至 55.87 ms。完整版仍有部分帧超过 100 ms。详见[感知与规划延迟](docs/algorithms/dynamic_planning.md#感知与规划延迟)。
 
 在 RTX 5060 上回放 `scene-0103`，显示缓冲从 250 ms 缩短至 175 ms 后，点云分发到地图首次写入视频的平均延迟在完整版从 340 ms 降至 262 ms，轻量版从 333 ms 降至 257 ms。完整版循环回放 400 帧，实测建图 10.00 Hz、渲染 30.01 Hz，未漏渲染。以上是文件回放数据，详见[测试条件与分段延迟](docs/algorithms/dynamic_planning.md#点云分发到首次输出的延迟)。
+
+### 随车滚动局部地图
+
+[轻量版](config/mapping/pipeline_local_mapping_fast.json)和[完整版](config/mapping/pipeline_local_mapping.json)分别沿用对应的检测融合配置，把本帧融合占用和自车位姿送入独立建图任务。完整版额外运行 SSC-RS 和后向 PointPillars 检测。左下角显示 128 m × 128 m 的局部鸟瞰图，蓝线记录自车行驶轨迹，箭头指示车头朝向。高斯画面和鸟瞰图使用相同帧号、时间戳及位姿来源。
+
+```bash
+(cd build && ./lidar_app --async --config ../config/mapping/pipeline_local_mapping_fast.json)
+(cd build && ./lidar_app --async --config ../config/mapping/pipeline_local_mapping.json)
+bash tests/acceptance/verify_free_view_realtime.sh --local-map fast
+bash tests/acceptance/verify_free_view_realtime.sh --local-map fast --loops 10
+bash tests/acceptance/verify_free_view_realtime.sh --local-map full --loops 10
+```
+
+RTX 5060 上的 400 帧循环回放中，轻量版建图 9.98 Hz、渲染 29.87 Hz。完整版建图 9.21 Hz，低于 9.5 Hz 验收门槛。实时回放建议优先使用轻量版。
+
+视频写入 `build/out/local_mapping/` 下的 `local_mapping_fast.mp4` 和 `local_mapping.mp4`。两份配置使用外部位姿，保留滚动窗口内的静态观测，规划继续使用原有静态占用、动态预测和代价地图。窗口之外的体素会被丢弃。详见[地图更新、显示与验收](docs/algorithms/local_mapping.md)。
+
+### 全局增量建图
+
+[全局配置](config/mapping/pipeline_global_mapping.json)在轻量版上增加静态语义地图持久化。车辆驶离时保存地图块，返回或重启时自动恢复。视频继续显示局部窗口和规划结果，全局俯视图由导出工具生成。
+
+安装 SQLite3 开发库后重新配置和编译 `full`，并[准备 nuScenes 场景](#nuscenes-场景准备)。从仓库根目录执行以下命令。
+
+```bash
+(cd build && ./lidar_app --async --config ../config/mapping/pipeline_global_mapping.json)
+python3 tools/visualization/export_global_map.py build/out/global_mapping/scene-0103.sqlite3 --output build/out/global_mapping/export
+```
+
+视频位于 `build/out/global_mapping/global_mapping.mp4`。导出目录包含 `global_map.png`、带语义标签的 `global_map.ply` 和历次行驶轨迹 `trajectory.csv`。更换场景或位姿原点时请同时修改 `map_frame` 和 `global_map_path`。详见[分块存储与验收](docs/algorithms/global_mapping.md)。
 
 ### 自由视角与规划叠加
 

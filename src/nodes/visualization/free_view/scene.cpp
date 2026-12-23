@@ -111,6 +111,7 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
         if (camera.supersample>1)
             cv::resize(img,img,{camera.lens.width,camera.lens.height},0,0,cv::INTER_AREA);
         if (perception) paintLegend(*perception,camera.layers,img);
+        if (!inset.empty()) inset.copyTo(img(cv::Rect(14,img.rows-inset.rows-26,inset.cols,inset.rows)));
         return img;
     }
     // The camera has already been transformed into the world frame.

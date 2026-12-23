@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "lidar_core/messages/packet.h"
+#include "nodes/mapping/storage/global_map_store.h"
 #include "lidar_core/messages/temporal_map_types.hpp"
 
 namespace lidar_core {
@@ -29,6 +30,7 @@ public:
         const std::vector<core::CameraColorObservation>& cameras);
 
     void reset();
+    void flush() { if (store_) store_->flush(); }
 
     const core::TemporalMapConfig& config() const { return config_; }
     bool initialized() const { return initialized_; }
@@ -53,6 +55,7 @@ private:
                          core::TemporalMapStats& stats);
 
     core::TemporalMapConfig config_;
+    std::unique_ptr<GlobalMapStore> store_;
     bool initialized_ = false;
     int width_ = 0;
     int height_ = 0;
