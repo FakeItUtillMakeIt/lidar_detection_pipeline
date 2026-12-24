@@ -228,7 +228,11 @@
         "view3d_render_hz": 30,
         "view3d_delay_ms": 225,
         "view3d_perception": true,
-        "view3d_local_map": true
+        "view3d_local_map": true,
+        "view3d_navigation_overlay": true,
+        "view3d_navigation_route": "",
+        "view3d_navigation_trajectory": "",
+        "view3d_navigation_summary": ""
       }
     }
   ],

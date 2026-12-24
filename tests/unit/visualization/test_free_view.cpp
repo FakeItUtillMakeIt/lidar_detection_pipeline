@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
+#include <filesystem>
+#include <fstream>
 #include "nodes/visualization/gaussian/camera_surface.h"
 #include "nodes/visualization/gaussian/dense_splats.h"
 #include "nodes/visualization/gaussian/vehicle_texture.h"
@@ -9,6 +11,7 @@
 #include "nodes/visualization/free_view/scene.h"
 #include "nodes/visualization/free_view/timeline.h"
 #include "nodes/visualization/free_view/local_map.h"
+#include "nodes/visualization/free_view/navigation_overlay.h"
 #include "nodes/visualization/free_view/raster.h"
 #include "nodes/visualization/gaussian/gaussian_map.h"
 #include "lidar_core/core/node_factory.h"
@@ -448,6 +451,61 @@ TEST(FreeView, DepthHistoryReprojectsAndRejectsOcclusionsTracksAndResets) {
     pose.reset_map=false;
     ++cloud.frame_id;
     EXPECT_EQ(update(),0u);
+}
+
+TEST(FreeView, LoadsAndProjectsGlobalNavigationOverlay) {
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "lidar-navigation-overlay-test";
+    std::filesystem::create_directories(directory);
+    const auto route = directory / "route.csv";
+    const auto trajectory = directory / "trajectory.csv";
+    const auto summary = directory / "summary.json";
+    {
+        std::ofstream out(route);
+        out << "index,x,y,z,clearance_m,heading_rad,arc_length_m\n"
+            << "0,0,0,0,1.5,0,0\n"
+            << "1,10,0,0,1.5,0,10\n";
+    }
+    {
+        std::ofstream out(trajectory);
+        out << "step,time_s,x,y,yaw_rad,speed_mps,steering_rad,throttle,brake,"
+               "route_s,cross_track_m,remaining_m,route_segment\n"
+            << "0,0,0,0,0,0,0,0,0,0,0,10,0\n"
+            << "1,1,5,.2,0,3,.1,1,0,5,.2,5,0\n"
+            << "2,2,10,0,0,0,0,0,1,10,0,0,0\n";
+    }
+    {
+        std::ofstream out(summary);
+        out << R"({"vehicle":{"length_m":4.2,"width_m":1.8}})";
+    }
+    const auto navigation = NavigationOverlay::load(
+        route.string(), trajectory.string(), summary.string());
+    EXPECT_FLOAT_EQ(navigation->length(), 10);
+    EXPECT_FLOAT_EQ(navigation->vehicle_length(), 4.2f);
+    EXPECT_FLOAT_EQ(navigation->vehicle_width(), 1.8f);
+    EXPECT_NEAR(navigation->progress_at(2.5f, .4f), 2.5f, 1e-5f);
+    const auto pose = navigation->pose_at_progress(5.0f);
+    EXPECT_NEAR(pose.x, 5.0f, 1e-5f);
+    EXPECT_NEAR(pose.y, .2f, 1e-5f);
+    EXPECT_NEAR(pose.speed, 3.0f, 1e-5f);
+    EXPECT_NEAR(pose.cross_track, .2f, 1e-5f);
+
+    Render3DConfig view;
+    view.width = 320;
+    view.height = 180;
+    view.fov_deg = 60;
+    view.max_distance = 80;
+    view.view_pos = {-5, 0, 5};
+    view.view_target = {5, 0, 0};
+    core::TemporalOccupancyPacket ego;
+    ego.ego_x = 2;
+    ego.ego_y = 0;
+    ego.ego_z = 1.84f;
+    cv::Mat image(180, 320, CV_8UC3, cv::Scalar(0, 0, 0));
+    cv::Mat1f depth;
+    paintNavigationOverlay(*navigation, ego, view, depth, image);
+    EXPECT_GT(cv::countNonZero(image.reshape(1)), 1000);
+    std::filesystem::remove_all(directory);
 }
 
 TEST(FreeView, RoadHistoryReprojectsAndExpires) {

@@ -55,7 +55,8 @@ if(WITH_PLANNER)
         planning/dynamic/motion_predictor.cpp
         mapping/temporal_occupancy/static_cloud.cpp
         planning/dynamic/static_occupancy.cpp planning/dynamic/spacetime_planner.cpp
-        planning/astar/astar_planner.cpp planning/potential_field/potential_field_planner.cpp)
+        planning/astar/astar_planner.cpp planning/potential_field/potential_field_planner.cpp
+        planning/navigation/global_navigation.cpp)
 endif()
 if(WITH_CONTROL)
     target_sources(lidar_nodes PRIVATE control/pid/pid_controller.cpp)

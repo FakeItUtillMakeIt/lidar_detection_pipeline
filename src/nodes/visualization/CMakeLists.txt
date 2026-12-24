@@ -8,6 +8,7 @@ if(WITH_FREE_VIEW)
     target_sources(lidar_nodes PRIVATE
         free_view/camera.cpp free_view/scene.cpp free_view/raster.cu
         free_view/composite.cpp free_view/perception.cpp free_view/visualizer.cpp
+        free_view/navigation_overlay.cpp
         gaussian/camera_surface.cpp gaussian/gaussian_map.cpp gaussian/gaussian_map_node.cpp
         depth/depth_alignment.cpp)
     target_link_libraries(lidar_nodes PUBLIC CUDA::cudart)

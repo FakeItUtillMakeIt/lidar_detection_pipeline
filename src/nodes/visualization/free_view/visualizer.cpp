@@ -27,7 +27,13 @@ public:
           interactive_(j.value("view3d_interactive", false)),
           history_(j.value("view3d_history", 12)),
           fps_(j.value("video_fps", 10.)), path_(j.value("video_path_3d", "")),
-          dir_(j.value("output_dir_3d", "")) {
+          dir_(j.value("output_dir_3d", "")),
+          navigation_route_(j.value("view3d_navigation_route", "")),
+          navigation_trajectory_(j.value("view3d_navigation_trajectory", "")),
+          navigation_summary_(j.value("view3d_navigation_summary", "")),
+          navigation_enabled_(j.value("view3d_navigation_overlay", true)) {
+        if (navigation_route_.empty() != navigation_trajectory_.empty())
+            throw std::invalid_argument("navigation overlay requires route and trajectory CSV");
         const double hz=j.value("view3d_render_hz",0.);
         const int delay=j.value("view3d_delay_ms",200);
         if (hz!=0 && (!(hz>=1 && hz<=240) || delay<0 || delay>2000 || history_<2))
@@ -89,6 +95,15 @@ public:
         perception_={};
         local_={};
         local_.measured_only=measured_only_;
+        navigation_.reset();
+        if (navigation_enabled_ && !navigation_route_.empty()) {
+            navigation_=NavigationOverlay::load(
+                navigation_route_,navigation_trajectory_,navigation_summary_);
+            LOG_INFO_FMT("[FreeView] navigation overlay route={} length={:.1f} m trajectory={} vehicle={}x{}",
+                         navigation_route_,navigation_->length(),
+                         navigation_trajectory_.substr(navigation_trajectory_.find_last_of('/')+1),
+                         navigation_->vehicle_length(),navigation_->vehicle_width());
+        }
         received_ = false;
         LOG_INFO_FMT("[FreeView] renderer={} device={}", gaussian_?"gaussian":"raycast", gpu_?"cuda":"cpu");
         recording_ = initial_;
@@ -178,6 +193,7 @@ public:
             LOG_ERROR_FMT("[FreeView] Expected a temporal or Gaussian map");
             return;
         }
+        scene->navigation=navigation_;
         if (inset_size_) LOG_INFO_FMT("[LocalMap] paired frame={}",data->frame_id);
         if (open_ || paced_) {
             std::lock_guard<std::mutex> guard(queue_);
@@ -375,6 +391,9 @@ private:
     std::atomic<bool> open_{false}, received_{false};
     History frames_;
     LocalMap local_;
+    std::shared_ptr<const NavigationOverlay> navigation_;
+    std::string navigation_route_,navigation_trajectory_,navigation_summary_;
+    bool navigation_enabled_=true;
     bool measured_only_=false;
     int inset_size_=0;
     PerceptionHistory perception_;

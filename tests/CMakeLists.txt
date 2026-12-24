@@ -41,6 +41,9 @@ if(WITH_PLANNER)
     if(WITH_CONTROL)
         target_compile_definitions(test_dynamic_planning PRIVATE TEST_CONTROL)
     endif()
+    if(SQLite3_FOUND)
+        lidar_test(planning global_navigation SQLite::SQLite3)
+    endif()
 endif()
 if(WITH_OPENCV)
     lidar_test(mapping camera_color_projector)
@@ -65,7 +68,10 @@ if(Python3_Interpreter_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/localization/test_pose_graph.py)
     add_test(NAME surface_rgb
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/mapping/test_surface_rgb.py)
-    set_tests_properties(dynamic_metrics pose_graph surface_rgb PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME navigation_render
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/visualization/test_navigation_render.py)
+    set_tests_properties(dynamic_metrics pose_graph surface_rgb navigation_render
+        PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # Exercise the pipeline with stand-in nodes, without loading lidar_nodes or CUDA.

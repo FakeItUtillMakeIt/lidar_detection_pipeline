@@ -477,6 +477,39 @@ python3 tools/visualization/export_global_map.py output/global_mapping/scene-010
 
 查看几何细节优先打开 `semantic_surface.ply`。需要减少单次回波时，在导出命令后加 `--min-observations 2` 并选择另一输出目录。旧数据库没有激光层时仍按原格式导出，重新回放后才有实测点。详见[分块存储与验收](docs/algorithms/global_mapping.md)。
 
+### 全局地图离线导航模拟
+
+[离线导航程序](apps/navigation_sim/main.cpp)直接读取全局地图 SQLite，在持久化的类别 9 道路上按车辆宽度和安全余量规划全局 A* 路线，再用纯追踪控制器和自行车运动学模型闭环更新已知初始位姿。未知区域和非道路格禁止通过，路线会避开阻断路段并检查完整车身是否留在道路内。该模型用于验证全局规划和车辆反馈，不包含动态障碍、交通规则、实时重定位或实车控制接口。
+
+```bash
+cmake --build build --target navigation_sim -j4
+./build/navigation_sim \
+  --database output/continuous-80uodd3r/aligned/scene-0796/map.sqlite3 \
+  --map-frame scene-0796/continuous --start 0,0,0 --goal 236.03,-8.80 \
+  --output output/navigation/offline-scene-0796 \
+  --vehicle-width 1.9 --vehicle-length 4.5 --wheelbase 2.7 --safety-margin 0.25 \
+  --snap-radius 2.5 --max-speed 6 --max-accel 1.5 --max-decel 2.5 \
+  --max-lateral-accel 1.2 --max-steer 0.5 --steering-rate 1 --dt 0.1 \
+  --goal-tolerance 1 --max-steps 3000 --lookahead-min 2 --lookahead-gain 0.8 \
+  --lookahead-max 8 --speed-gain 1.2 --max-cross-track 2
+```
+
+程序输出 `route.csv`、`trajectory.csv` 和 `summary.json`。本机示例中，两段约 236 m 和 252 m 的地图路线分别以 42.8 s 和 45.4 s 闭环到达，最大横向偏差为 0.21 m 和 0.43 m。参数、地图假设和限制见[全局地图离线导航模拟](docs/algorithms/offline_navigation.md)。
+
+离线导航结果可生成 1440 × 900 双视图 MP4、静态预览和无需网络的交互式 HTML：
+
+```bash
+python3 tools/visualization/render_navigation.py \
+  --database output/continuous-80uodd3r/aligned/scene-0796/map.sqlite3 \
+  --route output/navigation/offline-scene-0796/route.csv \
+  --trajectory output/navigation/offline-scene-0796/trajectory.csv \
+  --output output/navigation/offline-scene-0796/visualization
+```
+
+输出为 `navigation.mp4`、`navigation.html`、`preview.png` 和 `visualization.json`。页面支持播放、暂停、时间轴和倍速，并同时显示全图路线、车辆跟随区域及遥测数据。详见[全局导航离线可视化](docs/visualization/navigation_replay.md)。
+
+自由视角节点还可把同一份 `route.csv`、`trajectory.csv` 和 `summary.json` 叠加到实际 3DGS 视频：青色贴地路线、橙色闭环轨迹、三维仿真车辆线框和路线进度状态条均按世界坐标投影。在 [全局建图配置](config/mapping/pipeline_global_mapping.json) 的 `map_vis` 中填写 `view3d_navigation_route`、`view3d_navigation_trajectory` 和可选的 `view3d_navigation_summary`。叠加使用当前记录车辆在全局路线上的空间进度选择仿真车辆状态，不改变规划或控制。详见[3DGS 全局导航叠加](docs/visualization/navigation_3d_overlay.md)。
+
 ### 激光自主定位建图
 
 [激光定位配置](config/mapping/pipeline_lidar_mapping.json)从原始激光点云估计自车位姿，供语义建图、跟踪、预测和高斯显示使用。相机仍参与占用推理和可视化。此配置以首帧激光坐标为原点，每次启动创建独立数据库，适用于单次行驶回放。

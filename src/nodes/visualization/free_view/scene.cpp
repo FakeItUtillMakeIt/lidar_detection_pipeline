@@ -104,8 +104,9 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
                 if (projectSplat(p,mesh,textured,footprint)) pts.push_back(footprint);
             if (!pts.empty()) rasterCpu(pts,img,depth);
         }
-        if (surfaces || camera.ego_vehicle || perception)
-            composite(view,pose,surfaces.get(),camera.ego_vehicle,from_map,img,depth,perception.get(),camera.layers,texture_tiles);
+        if (surfaces || camera.ego_vehicle || perception || navigation)
+            composite(view,pose,surfaces.get(),camera.ego_vehicle,from_map,img,depth,
+                      perception.get(),camera.layers,texture_tiles,navigation.get());
         else cv::putText(img,"Gaussian frame "+std::to_string(pose.frame_id),{8,18},
                     cv::FONT_HERSHEY_SIMPLEX,.5,{230,230,235},1,cv::LINE_AA);
         if (camera.supersample>1)

@@ -1,4 +1,5 @@
 #include "composite.h"
+#include "navigation_overlay.h"
 #include "raster.h"
 #include "3rd_party/log_mgr/log_mgr.h"
 #include <opencv2/imgproc.hpp>
@@ -483,10 +484,188 @@ MeshView meshView(const Render3DConfig& view) {
     return mesh;
 }
 
+void paintNavigationOverlay(const NavigationOverlay& navigation,
+                            const core::TemporalOccupancyPacket& pose,
+                            const Render3DConfig& view, const cv::Mat1f& depth,
+                            cv::Mat& image) {
+    if (!(view.width > 0 && view.height > 0 && view.fov_deg > 0.0f) ||
+        image.empty() || navigation.route().size() < 2)
+        return;
+    const Lens lens(view);
+    cv::Mat1f limit = depth.empty() ? cv::Mat1f(image.size(), 1.0e30f) : depth.clone();
+    const float progress = navigation.progress_at(pose.ego_x, pose.ego_y);
+    const auto simulated = navigation.pose_at_progress(progress);
+    // Route elevations come from semantic road voxels. Align their vertical
+    // offset to the recorded vehicle's road plane, preserving route slope.
+    const float ground_bias =
+        pose.ego_z - 1.84f - simulated.z;
+    const cv::Vec3f planned(207, 198, 86);   // cyan: not yet travelled
+    const cv::Vec3f travelled(78, 84, 80);   // muted warm grey
+    const cv::Vec3f closed_loop(72, 168, 242);  // amber: simulated path
+    struct RouteEdge {
+        Vertex left, right;
+        float arc = 0.0f;
+    };
+    const auto& route = navigation.route();
+    std::vector<RouteEdge> edges(route.size());
+    for (size_t i = 0; i < route.size(); ++i) {
+        const auto& point = route[i];
+        const auto& prev = route[i ? i - 1 : i];
+        const auto& next = route[i + 1 < route.size() ? i + 1 : i];
+        cv::Vec2f tangent(next.x - prev.x, next.y - prev.y);
+        const float tangent_length = std::hypot(tangent[0], tangent[1]);
+        tangent = tangent_length > 1e-5f ? tangent * (1.0f / tangent_length)
+                                        : cv::Vec2f(1.0f, 0.0f);
+        const cv::Vec2f side(-tangent[1], tangent[0]);
+        const float z = point.z + ground_bias + 0.07f;
+        const float half_width = std::clamp(0.17f + 0.08f * point.clearance, 0.24f, 0.42f);
+        edges[i].arc = point.arc;
+        edges[i].left = lens.project(
+            {point.x + side[0] * half_width, point.y + side[1] * half_width, z}, {});
+        edges[i].right = lens.project(
+            {point.x - side[0] * half_width, point.y - side[1] * half_width, z}, {});
+    }
+    Canvas route_canvas{image, limit, nullptr};
+    for (size_t i = 1; i < edges.size(); ++i) {
+        const auto& a = edges[i - 1];
+        const auto& b = edges[i];
+        if (!(a.left.z > 0.0f && a.right.z > 0.0f && b.left.z > 0.0f && b.right.z > 0.0f))
+            continue;
+        const float mid = 0.5f * (a.arc + b.arc);
+        const cv::Vec3f color = mid <= progress ? travelled : planned;
+        route_canvas.triangle({a.left.x, a.left.y, a.left.z, color},
+                              {a.right.x, a.right.y, a.right.z, color},
+                              {b.right.x, b.right.y, b.right.z, color});
+        route_canvas.triangle({a.left.x, a.left.y, a.left.z, color},
+                              {b.right.x, b.right.y, b.right.z, color},
+                              {b.left.x, b.left.y, b.left.z, color});
+    }
+
+    // The closed-loop path is sampled from its own trajectory up to the same
+    // spatial route progress. It is independent of the recorded ego path.
+    struct PathEdge {
+        Vertex left, right;
+    };
+    const float step = std::max(0.4f, navigation.length() / 600.0f);
+    std::vector<PathEdge> actual;
+    for (float s = 0.0f; s <= progress + 1e-5f; s += step) {
+        const auto sample = navigation.pose_at_progress(std::min(s, progress));
+        const auto before = navigation.pose_at_progress(std::max(0.0f, s - step * 0.25f));
+        const auto after =
+            navigation.pose_at_progress(std::min(progress, s + step * 0.25f));
+        cv::Vec2f tangent(after.x - before.x, after.y - before.y);
+        const float length = std::hypot(tangent[0], tangent[1]);
+        tangent = length > 1e-5f ? tangent * (1.0f / length) : cv::Vec2f(1.0f, 0.0f);
+        const cv::Vec2f side(-tangent[1], tangent[0]);
+        const float z = sample.z + ground_bias + 0.115f;
+        PathEdge edge;
+        edge.left = lens.project({sample.x + side[0] * 0.10f,
+                                  sample.y + side[1] * 0.10f, z}, closed_loop);
+        edge.right = lens.project({sample.x - side[0] * 0.10f,
+                                   sample.y - side[1] * 0.10f, z}, closed_loop);
+        actual.push_back(edge);
+    }
+    for (size_t i = 1; i < actual.size(); ++i) {
+        const auto& a = actual[i - 1];
+        const auto& b = actual[i];
+        if (!(a.left.z > 0.0f && a.right.z > 0.0f && b.left.z > 0.0f && b.right.z > 0.0f))
+            continue;
+        route_canvas.triangle(a.left, a.right, b.right);
+        route_canvas.triangle(a.left, b.right, b.left);
+    }
+
+    auto visible = [&](const Vertex& p, float tolerance = 0.8f) {
+        if (!(p.z > 0.0f) || p.x < 0.0f || p.y < 0.0f ||
+            p.x >= image.cols || p.y >= image.rows)
+            return false;
+        return p.z <= limit(int(p.y), int(p.x)) + tolerance;
+    };
+    auto marker = [&](float x, float y, float z, const cv::Vec3f& color,
+                      const char* label) {
+        const auto base = lens.project({x, y, z + ground_bias + 0.12f}, {});
+        const auto top = lens.project({x, y, z + ground_bias + 1.35f}, {});
+        if (!visible(base, 1.0f) || !(top.z > 0.0f)) return;
+        const cv::Point a(cvRound(base.x), cvRound(base.y));
+        const cv::Point b(cvRound(top.x), cvRound(top.y));
+        cv::line(image, a, b, cv::Scalar(15, 18, 16), 4, cv::LINE_AA);
+        cv::line(image, a, b, cv::Scalar(color[0], color[1], color[2]), 2, cv::LINE_AA);
+        cv::circle(image, b, 5, cv::Scalar(15, 18, 16), -1, cv::LINE_AA);
+        cv::circle(image, b, 3, cv::Scalar(color[0], color[1], color[2]), -1, cv::LINE_AA);
+        cv::putText(image, label, b + cv::Point(8, 4), cv::FONT_HERSHEY_SIMPLEX, .38,
+                    cv::Scalar(240, 242, 236), 1, cv::LINE_AA);
+    };
+    marker(route.front().x, route.front().y, route.front().z,
+           cv::Vec3f(108, 196, 134), "START");
+    marker(route.back().x, route.back().y, route.back().z,
+           cv::Vec3f(242, 168, 72), "GOAL");
+
+    // Draw closed-loop vehicle as a raised cyan wireframe. The recorded ego
+    // vehicle remains rendered by the existing solid model below this layer.
+    const float c = std::cos(simulated.yaw), s = std::sin(simulated.yaw);
+    const float half_l = navigation.vehicle_length() * 0.5f;
+    const float half_w = navigation.vehicle_width() * 0.5f;
+    const float base_z = simulated.z + ground_bias + 0.12f;
+    std::array<cv::Point, 8> projected;
+    bool vehicle_visible = true;
+    for (int corner = 0; corner < 8; ++corner) {
+        const float lx = corner & 1 ? half_l : -half_l;
+        const float ly = corner & 2 ? half_w : -half_w;
+        const float lz = corner & 4 ? 1.55f : 0.0f;
+        const cv::Vec3f world{simulated.x + c * lx - s * ly,
+                              simulated.y + s * lx + c * ly, base_z + lz};
+        const auto p = lens.project(world, {});
+        if (!(p.z > 0.0f) || p.x < 0.0f || p.y < 0.0f ||
+            p.x >= image.cols || p.y >= image.rows) {
+            vehicle_visible = false;
+            break;
+        }
+        projected[corner] = {cvRound(p.x), cvRound(p.y)};
+    }
+    if (vehicle_visible) {
+        const cv::Scalar ink(15, 18, 16), color(207, 198, 86);
+        for (int corner = 0; corner < 8; ++corner)
+            for (int bit : {1, 2, 4}) {
+                if (corner & bit) continue;
+                const int other = corner | bit;
+                cv::line(image, projected[corner], projected[other], ink, 4, cv::LINE_AA);
+                cv::line(image, projected[corner], projected[other], color, 2, cv::LINE_AA);
+            }
+        const auto label_anchor = projected[4 + 1];
+        const std::string tag = cv::format("SIM %.1f m/s", simulated.speed);
+        const int width = cv::getTextSize(tag, cv::FONT_HERSHEY_SIMPLEX, .38, 1,
+                                          nullptr).width + 12;
+        cv::Rect panel(label_anchor.x - width / 2, label_anchor.y - 22, width, 18);
+        panel &= cv::Rect({}, image.size());
+        if (panel.width == width && panel.height == 18) {
+            cv::rectangle(image, panel, ink, -1);
+            cv::putText(image, tag, panel.tl() + cv::Point(6, 13),
+                        cv::FONT_HERSHEY_SIMPLEX, .38, color, 1, cv::LINE_AA);
+        }
+    }
+
+    const std::string status = cv::format(
+        "GLOBAL ROUTE %.1f m  |  SIM PROGRESS %.1f m  |  SPEED %.1f km/h  |  CTE %.2f m",
+        navigation.length(), progress, simulated.speed * 3.6f,
+        std::abs(simulated.cross_track));
+    const int text_width =
+        cv::getTextSize(status, cv::FONT_HERSHEY_SIMPLEX, .39, 1, nullptr).width;
+    const cv::Rect panel(14, 52, std::min(image.cols - 28, text_width + 18), 26);
+    if (panel.x + panel.width <= image.cols && panel.y + panel.height < image.rows) {
+        auto region = image(panel);
+        cv::addWeighted(region, .24,
+                        cv::Mat(region.size(), region.type(), cv::Scalar(34, 25, 17)),
+                        .76, 0, region);
+        cv::putText(image, status, panel.tl() + cv::Point(9, 18),
+                    cv::FONT_HERSHEY_SIMPLEX, .39, cv::Scalar(242, 244, 238),
+                    1, cv::LINE_AA);
+    }
+}
+
 void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& pose,
                const CameraSurfaces* surfaces,bool vehicle,cv::Mat1b from_map,cv::Mat& img,cv::Mat1f& depth,
                const Perception* perception,Layers layers,
-               const std::vector<core::TextureViews>& tiles) {
+               const std::vector<core::TextureViews>& tiles,
+               const NavigationOverlay* navigation) {
     const Lens lens(view);
     if (surfaces && !surfaces->grids.empty()) {
         // Prefer current camera texture over nearby map samples. Keep closer
@@ -513,5 +692,6 @@ void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& p
     if (perception) paintPerception(*perception,layers,meshView(view),depth,img);
     if (vehicle) drawVehicle(pose,surfaces && !surfaces->grids.empty() ? -surfaces->plane[2] : 1.84f,
                              lens,{img,depth});
+    if (navigation) paintNavigationOverlay(*navigation,pose,view,depth,img);
 }
 } // namespace lidar_core::nodes::view
