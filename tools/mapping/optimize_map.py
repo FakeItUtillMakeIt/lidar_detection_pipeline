@@ -200,7 +200,7 @@ def prepare(database, scene, output, normal=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
-    parser.add_argument("--scene", type=Path, default=ROOT / "build/out/fusion/scene-0103")
+    parser.add_argument("--scene", type=Path, default=ROOT / "data/replay/fusion/scene-0103")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--plane-normal", type=float, nargs=3, help="Optional flat-road normal in first scan axes")
     args = parser.parse_args()

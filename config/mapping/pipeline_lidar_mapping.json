@@ -7,7 +7,7 @@
       "id": "source",
       "type": "bin_source",
       "params": {
-        "input_path": "./out/fusion/scene-0103/pointcloud",
+        "input_path": "../data/replay/fusion/scene-0103/pointcloud",
         "input_type": "bin"
       }
     },
@@ -15,7 +15,7 @@
       "id": "infer",
       "type": "cloud_fanout",
       "params": {
-        "timestamp_manifest": "./out/fusion/scene-0103/cameras.json"
+        "timestamp_manifest": "../data/replay/fusion/scene-0103/cameras.json"
       }
     },
     {
@@ -35,7 +35,7 @@
       "params": {
         "model_path": "../model/flashocc/occupancy.plan",
         "camera_engine": "../model/flashocc/camera.plan",
-        "camera_manifest": "./out/fusion/scene-0103/cameras.json",
+        "camera_manifest": "../data/replay/fusion/scene-0103/cameras.json",
         "prefetch_images": true,
         "share_images": true,
         "max_camera_skew_ms": 60
@@ -142,7 +142,7 @@
       "id": "map",
       "type": "gaussian_map",
       "params": {
-        "camera_manifest": "./out/fusion/scene-0103/cameras.json",
+        "camera_manifest": "../data/replay/fusion/scene-0103/cameras.json",
         "voxel_m": 0.05,
         "radius_m": 0.085,
         "range_m": 40,
@@ -180,7 +180,7 @@
         "fused_static": true,
         "lidar_geometry": true,
         "online_rgb": true,
-        "camera_manifest": "./out/fusion/scene-0103/cameras.json",
+        "camera_manifest": "../data/replay/fusion/scene-0103/cameras.json",
         "surface_budget": 65000,
         "texture_keyframes": 4,
         "resolution": 0.4,

@@ -35,4 +35,4 @@ if [[ "$app_rc" -ne 0 || "$png_count" -eq 0 || ! -f out/occupancy/occupancy_0000
     exit 1
 fi
 
-echo "PASS: SSC-RS pipeline wrote $png_count occupancy PNG file(s) to build/out/occupancy"
+echo "PASS: SSC-RS pipeline wrote $png_count occupancy PNG file(s) to output/occupancy"

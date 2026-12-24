@@ -193,9 +193,9 @@ TEST(WeightStore, LoadsRealWeights) {
     ASSERT_TRUE(fs::exists(path))
         << "Missing exported weights file: " << path
         << "\nGenerate it with:\n"
-        << "  build/sscrs_ref/venv/bin/python tools/export/sscrs_export.py \\\n"
-        << "    --weights build/sscrs_assets/weights/weights_epoch_035.pth \\\n"
-        << "    --out build/sscrs_assets/export/sscrs_weights.bin";
+        << "  external/sscrs_ref/venv/bin/python tools/export/sscrs_export.py \\\n"
+        << "    --weights assets/sscrs_assets/weights/weights_epoch_035.pth \\\n"
+        << "    --out assets/sscrs_assets/export/sscrs_weights.bin";
 
     sscrs::WeightStore& store = sscrs::WeightStore::global();
     ASSERT_TRUE(store.load(path)) << "Failed to load real weights: " << path;

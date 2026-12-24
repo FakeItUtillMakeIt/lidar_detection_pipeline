@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REF_DIR = REPO_ROOT / "build" / "sscrs_ref"
-ASSET_DIR = REPO_ROOT / "build" / "sscrs_assets"
+REF_DIR = REPO_ROOT / "external" / "sscrs_ref"
+ASSET_DIR = REPO_ROOT / "assets" / "sscrs_assets"
 SSCRS_ROOT = REF_DIR / "SSC-RS"
 VENV_PYTHON = REF_DIR / "venv" / "bin" / "python"
 ENV_VERSIONS = REF_DIR / "env_versions.txt"

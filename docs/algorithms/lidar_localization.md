@@ -17,8 +17,8 @@
 从仓库根目录导出最近一次运行结果。
 
 ```bash
-db=$(ls -t build/out/localization/scene-0103-*.sqlite3 | head -1)
-python3 tools/visualization/export_global_map.py "$db" --output build/out/localization/export
+db=$(ls -t output/localization/scene-0103-*.sqlite3 | head -1)
+python3 tools/visualization/export_global_map.py "$db" --output output/localization/export
 ```
 
 ## 验收范围
@@ -49,7 +49,7 @@ RTX 5060 回放中，40 帧均完成位姿估计、地图配对及规划计算�
 ## 回访验收
 
 ```bash
-python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0061 --output-dir build/out/dynamic_eval
+python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0061 --output-dir data/replay/dynamic_eval
 python3 tests/acceptance/verify_relocalization.py "$db"
 ```
 

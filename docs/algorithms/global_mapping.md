@@ -61,7 +61,7 @@
 
 ### 可选的离线重新投影
 
-如需用原始图像重新估计颜色，给导出命令添加 `--rgb-scene build/out/fusion/scene-0103` 可生成 `rgb_surface.ply` 和 `semantic_rgb_surface.ply`。两份文件与 `geometry.ply` 保持相同的 XYZ、顺序、强度和观测次数，后者同时保留 `semantic_surface.ply` 的 `label`。普通点云查看器默认显示真实颜色。只看语义配色时请打开 `semantic_surface.ply`。
+如需用原始图像重新估计颜色，给导出命令添加 `--rgb-scene data/replay/fusion/scene-0103` 可生成 `rgb_surface.ply` 和 `semantic_rgb_surface.ply`。两份文件与 `geometry.ply` 保持相同的 XYZ、顺序、强度和观测次数，后者同时保留 `semantic_surface.ply` 的 `label`。普通点云查看器默认显示真实颜色。只看语义配色时请打开 `semantic_surface.ply`。
 
 导出工具按数据库最后一次运行的帧号和激光时间戳匹配 `cameras.json`，需要完整的六路图像、原始 `pointcloud/` 和记录了俯仰与横滚的位姿。单路相机与激光时间差超过 60 ms 会停止导出。多次建图时，最后一次行驶未覆盖的历史点可能没有颜色。着色仅在导出时运行，不修改数据库或规划输入。启用该选项会将筛选后的实测点和颜色索引加载到内存。
 

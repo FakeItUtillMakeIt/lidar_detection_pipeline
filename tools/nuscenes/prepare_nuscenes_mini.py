@@ -334,7 +334,7 @@ def main():
     args = parser.parse_args()
 
     root = Path(args.nuscenes_root).resolve()
-    default_out = Path("build/out/vision") if args.camera_only else Path.home() / "dataset/nuscenes/prepared"
+    default_out = Path("data/replay/vision") if args.camera_only else Path.home() / "dataset/nuscenes/prepared"
     out_root = Path(args.output_dir or default_out).resolve()
     meta_dir = find_meta_dir(root)
     scenes = load_table(meta_dir, "scene")

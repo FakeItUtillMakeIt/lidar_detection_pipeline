@@ -7,7 +7,7 @@
             "id": "source",
             "type": "bin_source",
             "params": {
-                "input_path": "./out/flashocc/scene-0103/pointcloud",
+                "input_path": "../data/replay/flashocc/scene-0103/pointcloud",
                 "input_type": "bin"
             }
         },
@@ -22,7 +22,7 @@
             "params": {
                 "model_path": "../model/flashocc/occupancy.plan",
                 "camera_engine": "../model/flashocc/camera.plan",
-                "camera_manifest": "./out/flashocc/scene-0103/cameras.json"
+                "camera_manifest": "../data/replay/flashocc/scene-0103/cameras.json"
             }
         },
         {
@@ -30,7 +30,7 @@
             "type": "pose_estimator",
             "params": {
                 "pose_source": "external",
-                "pose_file": "./out/flashocc/scene-0103/poses.csv",
+                "pose_file": "../data/replay/flashocc/scene-0103/poses.csv",
                 "pose_format": "csv",
                 "odom_voxel_size": 0.4,
                 "odom_max_correspondence": 1.0,
@@ -66,7 +66,7 @@
                 "enable_color": false,
                 "max_pending_frames": 8,
                 "camera_min_depth": 0.2,
-                "camera_manifest": "./out/flashocc/scene-0103/cameras.json"
+                "camera_manifest": "../data/replay/flashocc/scene-0103/cameras.json"
             }
         },
         {

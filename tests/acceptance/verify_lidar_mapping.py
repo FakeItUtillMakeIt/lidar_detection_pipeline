@@ -11,7 +11,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build"
-SCENE = BUILD / "out/fusion/scene-0103"
+SCENE = ROOT / "data/replay/fusion/scene-0103"
 
 
 def verify(work):
@@ -19,7 +19,8 @@ def verify(work):
     pose, = [n["params"] for n in config["nodes"] if n["type"] == "pose_estimator"]
     assert pose["pose_source"] == "lidar_submap" and "pose_file" not in pose
     # Keep the reference trajectory outside the application's working tree.
-    data = work / "out/fusion/scene-0103"
+    work.mkdir()
+    data = work.parent / "data/replay/fusion/scene-0103"
     data.mkdir(parents=True)
     for name in ("pointcloud", "cameras.json", "images"):
         (data / name).symlink_to((SCENE / name).resolve(strict=True))

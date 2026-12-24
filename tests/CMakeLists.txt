@@ -52,6 +52,8 @@ endif()
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME runtime_layout
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/core/test_runtime_layout.py)
     add_test(NAME pipeline_configs
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/validation/check_configs.py)
     add_test(NAME dynamic_metrics

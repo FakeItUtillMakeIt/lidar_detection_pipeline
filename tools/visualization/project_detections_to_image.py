@@ -131,9 +131,9 @@ def main():
     parser.add_argument('--data_dir',
                         default=str(Path(__file__).resolve().parents[2] / 'data/test_1'))
     parser.add_argument('--det_dir',
-                        default=str(Path(__file__).resolve().parents[2] / 'build/out/inference'))
+                        default=str(Path(__file__).resolve().parents[2] / 'output/inference'))
     parser.add_argument('--output_dir',
-                        default=str(Path(__file__).resolve().parents[2] / 'build/out/projection'))
+                        default=str(Path(__file__).resolve().parents[2] / 'output/projection'))
     parser.add_argument('--pc_dir', default=None,
                         help='点云目录 (默认: data_dir/pointcloud)')
     parser.add_argument('--score_thresh', type=float, default=0.5)

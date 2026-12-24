@@ -1,6 +1,6 @@
 # 模型资产
 
-从仓库根目录执行以下命令。运行管线时使用 `build/` 或同级构建目录作为工作目录，配置中的 `../model/` 指向仓库模型目录。场景数据、轨迹、离线预测、临时缓存和视频仍在构建目录下。
+从仓库根目录执行以下命令。运行管线时使用 `build/` 或同级构建目录作为工作目录，配置中的 `../model/` 指向仓库模型目录。回放场景、轨迹和深度缓存位于 `data/replay/`，离线预测、视频和地图写入 `output/`。
 
 ```bash
 git lfs install
@@ -30,7 +30,7 @@ python3 tools/validation/check_configs.py --models-only
 | `depth_v2_small_294` | 6 × 3 × 294 × 518 | 纯视觉、融合与高斯规划 |
 | `depth_v2_small_518` | 6 × 3 × 518 × 924 | 独立在线深度展示 |
 
-兼容环境直接使用下载的 `.plan`。若需重新导出 ONNX，运行 `python3 tools/nuscenes/build_depth_engine.py --onnx-only --out build/local/depth`，已有 Hugging Face 缓存时可加 `--local-only`。脚本固定上游版本，验证环境为 PyTorch 2.11、Transformers 5.17 和 ONNX 1.22。
+兼容环境直接使用下载的 `.plan`。若需重新导出 ONNX，运行 `python3 tools/nuscenes/build_depth_engine.py --onnx-only --out output/local/depth`，已有 Hugging Face 缓存时可加 `--local-only`。脚本固定上游版本，验证环境为 PyTorch 2.11、Transformers 5.17 和 ONNX 1.22。
 
 ## FlashOCC R50
 
@@ -53,13 +53,13 @@ python3 tools/validation/check_configs.py --models-only config/planning/pipeline
 新增引擎在 Linux x86-64、GeForce RTX 5060（SM 12.0）、CUDA Toolkit 12.6、TensorRT 10.8 环境下验证。请参考 [TensorRT 兼容性说明](https://docs.nvidia.com/deeplearning/tensorrt/latest/getting-started/support-matrix.html)。引擎无法加载时，可以直接从 `model/` 下的 ONNX 重建，只需 Python 标准库和 TensorRT 10 的 `trtexec`。可用 `--trtexec` 指定路径。
 
 ```bash
-python3 tools/nuscenes/build_depth_engine.py --from-onnx --out build/local/depth
-python3 tools/flashocc/build_engines.py --from-onnx --out build/local/flashocc
+python3 tools/nuscenes/build_depth_engine.py --from-onnx --out output/local/depth
+python3 tools/flashocc/build_engines.py --from-onnx --out output/local/flashocc
 ```
 
 上面的命令将引擎写到独立目录。将本地配置副本中的 `depth_engine`、`camera_engine`、`model_path` 分别指向 `./local/depth/` 和 `./local/flashocc/` 下的对应文件。省略 `--out` 会写回 `model/` 对应子目录，重新生成的引擎可能与 Git LFS 校验清单不一致。深度脚本可用 `--sizes 294` 或 `--sizes 518` 仅构建一个尺寸。
 
-SSC-RS 参考工具写入 `build/sscrs_assets/export/`，运行配置使用 `model/sscrs/`。导出前检查本地路径是否为符号链接，避免覆盖已跟踪模型。
+SSC-RS 参考工具写入 `assets/sscrs_assets/export/`，运行配置使用 `model/sscrs/`。导出前检查本地路径是否为符号链接，避免覆盖已跟踪模型。
 
 ## 发布校验
 

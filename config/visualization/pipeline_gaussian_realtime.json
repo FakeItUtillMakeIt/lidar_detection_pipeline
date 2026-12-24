@@ -47,11 +47,11 @@
         "max_points": 800000,
         "use_tracks": false,
         "object_frames": 3,
-        "depth_dir": "./out/free_view/depth",
-        "tracks_file": "./out/free_view/tracks.json",
+        "depth_dir": "../data/replay/free_view/depth",
+        "tracks_file": "../data/replay/free_view/tracks.json",
         "textured_surfaces": true,
         "sensor_height_m": 1.84,
-        "surface_dir": "./out/free_view/quality",
+        "surface_dir": "../data/replay/free_view/quality",
         "map_hz": 10
       }
     },

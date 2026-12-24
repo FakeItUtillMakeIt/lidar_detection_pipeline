@@ -48,7 +48,7 @@
         "use_tracks": false,
         "object_frames": 3,
         "depth_engine": "../model/depth_anything_v2/depth_v2_small_518.plan",
-        "tracks_file": "./out/free_view/tracks.json",
+        "tracks_file": "../data/replay/free_view/tracks.json",
         "textured_surfaces": true,
         "sensor_height_m": 1.84,
         "map_hz": 10

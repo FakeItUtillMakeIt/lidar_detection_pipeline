@@ -31,12 +31,12 @@ ctest --test-dir build -R 'occupancy_instances|dynamic_planning|planner_costmap|
 bash tests/acceptance/verify_free_view_realtime.sh --dynamic
 
 python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0061 --scene scene-0553 \
-  --output-dir build/out/dynamic_eval
-python3 tools/nuscenes/evaluate_dynamic.py build/out/fusion/scene-0103 \
-  build/out/dynamic_eval/scene-0061 build/out/dynamic_eval/scene-0553
+  --output-dir data/replay/dynamic_eval
+python3 tools/nuscenes/evaluate_dynamic.py data/replay/fusion/scene-0103 \
+  data/replay/dynamic_eval/scene-0061 data/replay/dynamic_eval/scene-0553
 ```
 
-[评估脚本](../../tools/nuscenes/evaluate_dynamic.py)默认读取 `~/dataset/nuscenes`，可用 `--root` 修改。结果写入 `build/out/dynamic_metrics/summary.json`，每个场景和模式下分别保存配置、运行日志和逐帧观测。三种模式共用激光采集时刻，均关闭渲染。视觉对照仍读取点云帧作为时间触发器，点坐标不参与视觉推理和规划。无点云运行请使用 [纯视觉配置](../../README.md#纯视觉占用与规划)。
+[评估脚本](../../tools/nuscenes/evaluate_dynamic.py)默认读取 `~/dataset/nuscenes`，可用 `--root` 修改。结果写入 `output/dynamic_metrics/summary.json`，每个场景和模式下分别保存配置、运行日志和逐帧观测。三种模式共用激光采集时刻，均关闭渲染。视觉对照仍读取点云帧作为时间触发器，点坐标不参与视觉推理和规划。无点云运行请使用 [纯视觉配置](../../README.md#纯视觉占用与规划)。
 
 ## 指标口径
 
@@ -72,9 +72,9 @@ python3 tools/nuscenes/evaluate_dynamic.py build/out/fusion/scene-0103 \
 先按上文准备三个场景，随后执行以下命令。评估时关闭高斯显示与深度推理。
 
 ```bash
-python3 tools/nuscenes/evaluate_dynamic.py build/out/dynamic_eval/scene-0061 \
-  build/out/fusion/scene-0103 build/out/dynamic_eval/scene-0553 \
-  --modes sscrs adaptive detection_fast detection --output build/out/instances_metrics
+python3 tools/nuscenes/evaluate_dynamic.py data/replay/dynamic_eval/scene-0061 \
+  data/replay/fusion/scene-0103 data/replay/dynamic_eval/scene-0553 \
+  --modes sscrs adaptive detection_fast detection --output output/instances_metrics
 ```
 
 以下为引入运动关联前的一次 120 帧回放汇总。当前配置的跟踪与预测结果见[同帧对照](#跟踪与预测同帧对照)。前方通道按标注中心纵向 0 至 24 米、横向左右各 4.5 米统计。ID 切换按相邻两帧均匹配到同一标注、但跟踪编号不同计数。低位移指未来 3 秒标注中心的净位移小于 1 米。
@@ -94,10 +94,10 @@ python3 tools/nuscenes/evaluate_dynamic.py build/out/dynamic_eval/scene-0061 \
 
 ```bash
 python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0655 --scene scene-0757 \
-  --output-dir build/out/instances_extra
-python3 tools/nuscenes/evaluate_dynamic.py build/out/instances_extra/scene-0655 \
-  build/out/instances_extra/scene-0757 --modes sscrs detection_fast detection \
-  --output build/out/instances_check
+  --output-dir data/replay/instances_extra
+python3 tools/nuscenes/evaluate_dynamic.py data/replay/instances_extra/scene-0655 \
+  data/replay/instances_extra/scene-0757 --modes sscrs detection_fast detection \
+  --output output/instances_check
 ```
 
 ## 跟踪与预测同帧对照
@@ -135,12 +135,12 @@ nuScenes mini 的 10 个场景共 404 帧，每一行均为参考分支 → 当�
 
 ```bash
 python3 tools/nuscenes/prepare_nuscenes_mini.py --scene scene-0796 --scene scene-0916 \
-  --scene scene-1077 --scene scene-1094 --scene scene-1100 --output-dir build/out/motion_holdout
-python3 tools/nuscenes/evaluate_dynamic.py build/out/dynamic_eval/scene-0061 \
-  build/out/fusion/scene-0103 build/out/dynamic_eval/scene-0553 \
-  build/out/instances_extra/scene-0655 build/out/instances_extra/scene-0757 \
-  build/out/motion_holdout/scene-* --modes detection_fast detection \
-  --compare-tracking --output build/out/motion_comparison
+  --scene scene-1077 --scene scene-1094 --scene scene-1100 --output-dir data/replay/motion_holdout
+python3 tools/nuscenes/evaluate_dynamic.py data/replay/dynamic_eval/scene-0061 \
+  data/replay/fusion/scene-0103 data/replay/dynamic_eval/scene-0553 \
+  data/replay/instances_extra/scene-0655 data/replay/instances_extra/scene-0757 \
+  data/replay/motion_holdout/scene-* --modes detection_fast detection \
+  --compare-tracking --output output/motion_comparison
 ```
 
 

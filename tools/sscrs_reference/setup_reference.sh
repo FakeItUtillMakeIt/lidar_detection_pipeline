@@ -3,26 +3,26 @@
 # official checkpoint and a small SemanticKITTI seq 08 validation subset
 # (frames 000000-000002).
 #
-# Assets live under build/ (gitignored):
-#   build/sscrs_ref/SSC-RS/                              upstream checkout at pinned commit
-#   build/sscrs_ref/venv/                                dev-only reference Python env (symlink or venv)
-#   build/sscrs_ref/env_versions.txt                     recorded versions/patch
-#   build/sscrs_assets/weights/weights_epoch_035.pth     official checkpoint
-#   build/sscrs_assets/SemanticKITTI/dataset/sequences/08/{velodyne,voxels,labels}/
+# Assets live under external/ and assets/ (gitignored):
+#   external/sscrs_ref/SSC-RS/                              upstream checkout at pinned commit
+#   external/sscrs_ref/venv/                                dev-only reference Python env (symlink or venv)
+#   external/sscrs_ref/env_versions.txt                     recorded versions/patch
+#   assets/sscrs_assets/weights/weights_epoch_035.pth     official checkpoint
+#   assets/sscrs_assets/SemanticKITTI/dataset/sequences/08/{velodyne,voxels,labels}/
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-REF_DIR="${REPO_ROOT}/build/sscrs_ref"
+REF_DIR="${REPO_ROOT}/external/sscrs_ref"
 SSCRS_ROOT="${REF_DIR}/SSC-RS"
 VENV_DIR="${REF_DIR}/venv"
 ENV_VERSIONS="${REF_DIR}/env_versions.txt"
 
-OCCRWKV_VENV="${REPO_ROOT}/build/occrwkv_ref/venv"
-OCCRWKV_SEQ08="${REPO_ROOT}/build/occrwkv_assets/SemanticKITTI/dataset/sequences/08"
+OCCRWKV_VENV="${REPO_ROOT}/external/occrwkv_ref/venv"
+OCCRWKV_SEQ08="${REPO_ROOT}/assets/occrwkv_assets/SemanticKITTI/dataset/sequences/08"
 
-ASSET_DIR="${REPO_ROOT}/build/sscrs_assets"
+ASSET_DIR="${REPO_ROOT}/assets/sscrs_assets"
 WEIGHTS_DIR="${ASSET_DIR}/weights"
 WEIGHTS_FILE="${WEIGHTS_DIR}/weights_epoch_035.pth"
 KITTI_ROOT="${ASSET_DIR}/SemanticKITTI"

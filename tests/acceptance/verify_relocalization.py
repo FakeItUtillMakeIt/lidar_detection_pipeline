@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 from tools.mapping.optimize_map import find_loops, optimize, read_cloud, read_run
 from tools.nuscenes.prepare_nuscenes_mini import load_table, quat_to_rot
 
-SCENE = ROOT / "build/out/fusion/scene-0103"
+SCENE = ROOT / "data/replay/fusion/scene-0103"
 
 
 def closure(states):
@@ -107,7 +107,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("database", type=Path)
     parser.add_argument("--root", type=Path, default=Path.home() / "dataset/nuscenes")
-    parser.add_argument("--other", type=Path, default=ROOT / "build/out/dynamic_eval/scene-0061")
+    parser.add_argument("--other", type=Path, default=ROOT / "data/replay/dynamic_eval/scene-0061")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         verify(args.database.resolve(), args.root.resolve(), args.other.resolve(), Path(tmp))

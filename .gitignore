@@ -88,3 +88,10 @@ Thumbs.db
 
 # New local models stay private until explicitly staged with git add -f (Git LFS).
 /model
+
+# Local runtime state, independent of CMake build trees
+/output/
+/data/replay/
+/assets/sscrs_assets/
+/assets/occrwkv_assets/
+/external/

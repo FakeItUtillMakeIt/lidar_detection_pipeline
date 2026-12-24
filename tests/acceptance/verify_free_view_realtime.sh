@@ -52,8 +52,8 @@ if args.vision:
     for source in map(Path, [
             '../model/flashocc/camera.plan', '../model/flashocc/occupancy.plan',
             '../model/depth_anything_v2/depth_v2_small_294.plan',
-            'out/vision/scene-0103/cameras.json', 'out/vision/scene-0103/images',
-            'out/vision/scene-0103/poses.csv']):
+            '../data/replay/vision/scene-0103/cameras.json', '../data/replay/vision/scene-0103/images',
+            '../data/replay/vision/scene-0103/poses.csv']):
         dest = args.work / source
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.symlink_to(source.resolve(strict=True))
@@ -65,7 +65,7 @@ if args.loops > 1:
     # Reuse the actual camera and LiDAR files. The pose jumps at scene
     # boundaries are for load testing only, not trajectory evaluation.
     import copy
-    source = Path('out/fusion/scene-0103').resolve()
+    source = Path('../data/replay/fusion/scene-0103').resolve()
     replay = args.work / 'repeat'
     (replay/'pointcloud').mkdir(parents=True)
     (replay/'images').symlink_to(source/'images')
@@ -89,7 +89,7 @@ if args.loops > 1:
     (replay/'poses.csv').write_text('\n'.join(lines)+'\n')
     for params in nodes.values():
         for key,value in params.items():
-            if isinstance(value,str) and value.startswith('./out/fusion/scene-0103/'):
+            if isinstance(value,str) and value.startswith('../data/replay/fusion/scene-0103/'):
                 params[key] = str(replay / Path(value).name)
 mapping = nodes['gaussian_map']
 if args.vision or args.fusion:
@@ -122,7 +122,7 @@ if args.delay_ms is not None:
 nodes['free_view_visualizer'].update(view3d_device='cuda', video_path_3d=str(args.work/'replay.mp4'))
 (args.work/'config.json').write_text(json.dumps(config))
 PY
-if [[ -d "$work/out/vision" ]]; then
+if [[ -d "$work/../data/replay/vision" ]]; then
     app="$PWD/lidar_app"
     headless="$PWD/../config/planning/pipeline_vision_planning.json"
     cd "$work"

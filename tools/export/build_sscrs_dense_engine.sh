@@ -14,8 +14,8 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 TRTEXEC="${TRTEXEC:-/usr/src/tensorrt/bin/trtexec}"
 
-ONNX_REL="build/sscrs_assets/export/dense_head.onnx"
-ENGINE_REL="build/sscrs_assets/export/dense_head.engine"
+ONNX_REL="assets/sscrs_assets/export/dense_head.onnx"
+ENGINE_REL="assets/sscrs_assets/export/dense_head.engine"
 
 if [[ ! -x "${TRTEXEC}" ]]; then
     echo "ERROR: trtexec not found or not executable: ${TRTEXEC}" >&2

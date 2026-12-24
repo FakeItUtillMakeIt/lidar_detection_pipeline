@@ -40,7 +40,7 @@ cd build
 
 ```bash
 ./lidar_app --config ../config/visualization/pipeline_gaussian_view.json
-# 先按 README 准备 FlashOCC 双引擎和 out/flashocc/scene-0103
+# 先按 README 准备 FlashOCC 双引擎和 ../data/replay/flashocc/scene-0103
 ./lidar_app --config ../config/visualization/pipeline_free_view.json
 ```
 
@@ -55,7 +55,7 @@ cd build
 ```bash
 cmake --build build --target lidar_app -j4
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
-    --scene scene-0103 --out build/out/free_view/tracks.json
+    --scene scene-0103 --out data/replay/free_view/tracks.json
 python3 tools/validation/check_configs.py --models-only config/visualization/pipeline_gaussian_online.json
 cd build
 ./lidar_app --config ../config/visualization/pipeline_gaussian_online.json --async
@@ -103,7 +103,7 @@ cd build
 
 ## 占用与规划路径叠加
 
-[规划配置](../../config/integrated/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备 294 档深度引擎，再按 [README](../../README.md#flashocc-原生占用与三维可视化) 生成 `build/out/flashocc/` 下的场景、`tracks.json` 和 FlashOCC 双引擎。六路图像、点云、位姿和目标标注从文件回放。占用预测、六路深度估计、代价地图和 A* 规划在运行时计算。`[FlashOCC]` 日志中的 `inference_ms` 包含传输、图像预处理、两个引擎、鸟瞰投影和类别映射，`total_ms` 还包括六路图像读取与解码。该示例未连接控制器。
+[规划配置](../../config/integrated/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备 294 档深度引擎，再按 [README](../../README.md#flashocc-原生占用与三维可视化) 准备 `data/replay/flashocc/` 下的场景与 `tracks.json`，以及 `model/flashocc/` 下的双引擎。六路图像、点云、位姿和目标标注从文件回放。占用预测、六路深度估计、代价地图和 A* 规划在运行时计算。`[FlashOCC]` 日志中的 `inference_ms` 包含传输、图像预处理、两个引擎、鸟瞰投影和类别映射，`total_ms` 还包括六路图像读取与解码。该示例未连接控制器。
 
 规划示例默认使用 518 × 294 的单目深度输入，给同时运行的 FlashOCC 留出 GPU 时间。需要更多显示细节时可以把 `gaussian_map.depth_engine` 切回 924 × 518，并重新运行实时验收。此设置只影响高斯建图。
 
@@ -178,9 +178,9 @@ CUDA 渲染线程使用独立的非阻塞流。连续采样同一张不可变地
 
 ```bash
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
-    --scene scene-0103 --out build/out/free_view/tracks.json
+    --scene scene-0103 --out data/replay/free_view/tracks.json
 python3 tools/nuscenes/free_view_depth.py ~/dataset/nuscenes/prepared/scene-0103 \
-    --out build/out/free_view/depth --surface-dir build/out/free_view/quality \
+    --out data/replay/free_view/depth --surface-dir data/replay/free_view/quality \
     --size 518 --stride 10 --device cuda
 cd build
 ./lidar_app --config ../config/visualization/pipeline_gaussian_replay.json
