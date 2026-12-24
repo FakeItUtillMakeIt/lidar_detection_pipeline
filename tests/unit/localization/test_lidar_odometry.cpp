@@ -10,6 +10,7 @@
 #include "lidar_core/messages/packet.h"
 #include "lidar_core/messages/temporal_map_types.hpp"
 #include "nodes/localization/lidar_odometry.h"
+#include "nodes/localization/submap_odometry.h"
 
 namespace {
 
@@ -210,4 +211,42 @@ TEST(LidarOdometryTest, RejectsLargeYawJump) {
         EXPECT_TRUE(result.degraded) << "yaw=" << yaw_deg;
         EXPECT_TRUE(allFinite(result.transform)) << "yaw=" << yaw_deg;
     }
+}
+
+TEST(SubmapOdometryTest, RecoversLargeFirstStepAndRejectsMissingData) {
+    LidarOdometryConfig cfg;
+    cfg.max_translation = 7;
+    cfg.max_correspondence = 1.45f;
+    lidar_core::nodes::SubmapOdometry odom(cfg);
+    std::vector<PointXYZI> world;
+    for (int i = -100; i <= 100; ++i) {
+        for (int j = -10; j <= 20; ++j) {
+            world.push_back(makePoint(.15f*i, .4f*j, -1.8f));
+            world.push_back(makePoint(.15f*i, 7.2f, .15f*j));
+            world.push_back(makePoint(12.2f, .15f*i, .15f*j));
+        }
+    }
+    ASSERT_TRUE(odom.estimate(world).success);
+    EXPECT_TRUE(odom.estimate({}).degraded);
+    auto pose = lidar_core::core::identityTransform();
+    for (int i = 1; i <= 3; ++i) {
+        const auto expected = makeVehiclePose(4.1f*i, -.2f*i, .04f*i, -.02f*i);
+        const auto result = odom.estimate(makeCurrentCloud(world, expected));
+        ASSERT_TRUE(result.success);
+        pose = lidar_core::core::composeTransform(pose, result.transform);
+        for (int k : {3, 7, 11}) EXPECT_NEAR(pose[k], expected[k], .1f);
+        EXPECT_NEAR(pose[4], expected[4], .01f);
+    }
+}
+
+TEST(SubmapOdometryTest, RejectsUnobservableMotionOnFlatGround) {
+    lidar_core::nodes::SubmapOdometry odom({});
+    std::vector<PointXYZI> ground;
+    for (int i = -50; i <= 50; ++i)
+        for (int j = -50; j <= 50; ++j)
+            ground.push_back(makePoint(.2f*i, .2f*j, -1.8f));
+    ASSERT_TRUE(odom.estimate(ground).success);
+    const auto result = odom.estimate(ground);
+    EXPECT_TRUE(result.degraded);
+    EXPECT_FALSE(result.success);
 }

@@ -72,13 +72,18 @@ Points colorCloud(const std::vector<core::PointXYZI>& cloud,
     Points output;
     std::vector<float> best(cloud.size(),std::numeric_limits<float>::infinity());
     Points candidates(cloud.size());
+    // Only clear pixels hit in this view. A six-camera scan touches a small
+    // fraction of the full-resolution buffer.
+    thread_local std::vector<float> front;
+    struct Hit { size_t index,pixel; float depth,score; };
+    std::vector<Hit> hits;
+    hits.reserve(cloud.size()/3);
     for (const auto& camera : cameras) {
         const int w=camera.width, h=camera.height;
         if (!camera.rgb || w<=0 || h<=0) continue;
-        std::vector<float> front(size_t(w)*h,std::numeric_limits<float>::infinity());
-        struct Hit { size_t index,pixel; float depth,score; };
-        std::vector<Hit> hits;
-        hits.reserve(cloud.size()/3);
+        if (front.size()<size_t(w)*h)
+            front.resize(size_t(w)*h,std::numeric_limits<float>::infinity());
+        hits.clear();
         for (size_t i=0;i<cloud.size();++i) {
             const auto& p=cloud[i];
             float u,v,z;
@@ -96,6 +101,7 @@ Points colorCloud(const std::vector<core::PointXYZI>& cloud,
             best[hit.index]=hit.score;
             candidates[hit.index]={p.x,p.y,p.z,radius,rgb[0],rgb[1],rgb[2]};
         }
+        for (const auto& hit:hits) front[hit.pixel]=std::numeric_limits<float>::infinity();
     }
     output.reserve(cloud.size());
     for (size_t i=0;i<cloud.size();++i)
@@ -186,20 +192,41 @@ Points GaussianMap::update(const Points& local,const core::EgoPosePacket& pose,
     world_.resize(kept);
     size_t used=world_.size();
     for (auto it=objects_.begin();it!=objects_.end();) {
-        auto& grid=it->second;
+        auto& grid=it->second.cells;
         for (auto pos=grid.begin();pos!=grid.end();) {
             if (frame-pos->second.frame>=uint64_t(options_.object_history))
                 pos=grid.erase(pos);
             else ++pos;
         }
         used+=grid.size();
-        if (it->second.empty()) it=objects_.erase(it);
+        if (grid.empty()) it=objects_.erase(it);
         else ++it;
     }
     std::vector<Box> active;
     for (const auto& d:boxes)
         if (d.w>0 && d.l>0 && d.h>0 && std::isfinite(d.rt+d.x+d.y+d.z+d.w+d.l+d.h))
             active.emplace_back(d);
+    if (options_.refine_tracks) {
+        for (auto& box:active) {
+            const auto& d=box.d;
+            if (d.track_id<0) continue;
+            auto& o=objects_[d.track_id];
+            float yaw=d.rt+core::yawFromTransform(t);
+            auto changed=[](float a,float b){return std::max(a,b)>1.5f*std::min(a,b);};
+            if (o.category!=d.class_id || frame!=o.last+1 || changed(o.w,d.w) ||
+                changed(o.l,d.l) || changed(o.h,d.h)) {
+                used-=o.cells.size();
+                o.cells.clear();
+            } else if (std::cos(yaw-o.yaw)<0) {
+                // Rectangular heading estimates are ambiguous modulo pi.
+                box.c=-box.c;
+                box.s=-box.s;
+                yaw+=float(M_PI);
+            }
+            o.yaw=yaw; o.last=frame; o.category=d.class_id;
+            o.w=d.w; o.l=d.l; o.h=d.h;
+        }
+    }
     Points result;
     result.reserve(std::min(cap,used+local.size()));
     auto storeWorld=[&](const Splat& p) {
@@ -218,11 +245,28 @@ Points GaussianMap::update(const Points& local,const core::EgoPosePacket& pose,
         head=int(world_.size())-1;
         ++used;
     };
-    auto store=[&](Grid& grid,const Splat& p) {
+    auto store=[&](Grid& grid,Splat p) {
         uint64_t key;
         if (!keyOf(p,options_.voxel,key)) return;
         if (used>=cap && !grid.count(key)) return;
-        if (grid.insert_or_assign(key,Cell{p,frame}).second) ++used;
+        auto [it,added]=grid.try_emplace(key,Cell{p,frame});
+        if (added) { ++used; return; }
+        auto& cell=it->second;
+        if (options_.refine_tracks && cell.frame<frame) {
+            // One bounded update in object coordinates. Keep a sharp colour
+            // boundary when a newly exposed face replaces an old observation.
+            const auto& old=cell.point;
+            const int diff=std::max({std::abs(p.r-old.r),std::abs(p.g-old.g),std::abs(p.b-old.b)});
+            if (diff<60) {
+                p.x+=.35f*(old.x-p.x);
+                p.y+=.35f*(old.y-p.y);
+                p.z+=.35f*(old.z-p.z);
+                p.r=(2*p.r+old.r+1)/3;
+                p.g=(2*p.g+old.g+1)/3;
+                p.b=(2*p.b+old.b+1)/3;
+            }
+        }
+        cell={p,frame};
     };
     for (auto p:local) {
         const auto world=transform(p,t);
@@ -230,21 +274,28 @@ Points GaussianMap::update(const Points& local,const core::EgoPosePacket& pose,
         bool object=false;
         for (const auto& b:active) {
             if (!b.localize(p)) continue;
-            if (b.d.track_id>=0) store(objects_[b.d.track_id],p);
+            if (b.d.track_id>=0) store(objects_[b.d.track_id].cells,p);
             else if (result.size()<cap) result.push_back(world);
             object=true;
             break;
         }
         if (!object) storeWorld(world);
     }
-    // Missing tracks are hidden immediately. Their local history can be reused
-    // if the same ID returns before the object timeout.
+    // Missing tracks are hidden immediately. Refined tracks require continuous observations.
     for (const auto& box:active) {
         auto it=objects_.find(box.d.track_id);
         if (it==objects_.end()) continue;
-        for (const auto& entry:it->second) {
+        for (const auto& entry:it->second.cells) {
             if (result.size()==cap) return result;
-            auto p=transform(box.restore(entry.second.point),t);
+            auto localPoint=entry.second.point;
+            if (options_.refine_tracks && entry.second.frame<frame) {
+                if (std::abs(localPoint.x)>box.d.w*.5f || std::abs(localPoint.y)>box.d.l*.5f ||
+                    std::abs(localPoint.z)>box.d.h*.5f) continue;
+                const float freshness=1-float(frame-entry.second.frame)/options_.object_history;
+                localPoint.radius*=.5f+.5f*freshness;
+                localPoint.opacity=static_cast<unsigned char>(255*freshness);
+            }
+            auto p=transform(box.restore(localPoint),t);
             if (!outside(p)) result.push_back(p);
         }
     }

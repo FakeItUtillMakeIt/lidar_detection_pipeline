@@ -33,6 +33,19 @@ struct TemporalMapConfig {
     bool color_surface_only = false;
     bool reject_sky_colors = false;
     int max_pending_frames = 8;
+    bool async_updates = false;
+    bool fused_static = false;
+    bool lidar_geometry = false;
+    bool online_rgb = false;
+    int surface_budget = 0;
+    int texture_keyframes = 0;
+    bool optimize_splats = false;
+    bool photometric_fit = false;
+    bool photometric_cuda = false;
+    int photometric_keyframes = 0;
+    bool photometric_reference = false;
+    std::string global_map_path;
+    std::string map_frame;
 
     // Camera color projection (Phase 2/3)
     std::string camera_image_dir;
@@ -50,6 +63,7 @@ struct CameraColorObservation {
     int height = 0;
     std::array<float, 12> projection{};  // row-major 3x4 LiDAR -> pixel homography
     float min_depth = 0.5f;
+    bool bgr = false;
 };
 
 struct CameraProjectorConfig {

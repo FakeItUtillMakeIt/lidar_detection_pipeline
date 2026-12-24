@@ -67,6 +67,8 @@ bool MultiCameraColorProjector::loadManifest() {
         }
         const uint64_t frame_id = fj["frame_id"].get<uint64_t>();
         FrameSpec spec;
+        const auto lidar = fj.value("lidar_timestamp", uint64_t{0});
+        spec.stamp = lidar * 1000;
         if (fj.contains("cameras") && fj["cameras"].is_array()) {
             for (const auto& cj : fj["cameras"]) {
                 if (!cj.is_object() || !cj.contains("image") ||
@@ -77,6 +79,8 @@ bool MultiCameraColorProjector::loadManifest() {
                                  frame_id);
                     continue;
                 }
+                const auto stamp = cj.value("timestamp", uint64_t{0});
+                if (std::max(stamp, lidar) - std::min(stamp, lidar) > 60000) spec.synchronized = false;
                 CameraSpec cam;
                 cam.name = cj.value("name", std::string("camera"));
                 const std::string image = cj["image"].get<std::string>();
@@ -176,6 +180,27 @@ bool MultiCameraColorProjector::loadFrame(
     return false;
 #endif
     return !out.empty();
+}
+
+bool MultiCameraColorProjector::borrowFrame(
+    uint64_t id, uint64_t stamp, const core::DecodedImages& shared,
+    std::vector<core::CameraColorObservation>& out) const {
+    out.clear();
+#ifdef WITH_OPENCV
+    auto it = frames_.find(id);
+    if (it == frames_.end() || shared.frame_id != id || !stamp || stamp != it->second.stamp ||
+        !it->second.synchronized || it->second.cameras.size() != 6) return false;
+    for (const auto& cam : it->second.cameras) {
+        auto image = shared.bgr.find(cam.image_path);
+        if (image == shared.bgr.end()) return false;
+        const auto& bgr = image->second;
+        if (bgr.empty() || !bgr.isContinuous() || bgr.type() != CV_8UC3) return false;
+        out.push_back({bgr.data, bgr.cols, bgr.rows, cam.projection, config_.min_depth, true});
+    }
+    return true;
+#else
+    return false;
+#endif
 }
 
 }  // namespace nodes

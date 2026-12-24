@@ -22,9 +22,10 @@ def run(work, config, *flags):
 
 
 def verify(work, reference):
-    # Only make the online inputs visible under out/. Never link the packet directory.
-    (work / 'out').mkdir()
-    (work / 'out/flashocc').symlink_to(BUILD / 'out/flashocc', target_is_directory=True)
+    # Only expose online inputs, without any offline packet directory.
+    replay = work.parent / 'data/replay'
+    replay.mkdir(parents=True)
+    (replay / 'flashocc').symlink_to(ROOT / 'data/replay/flashocc', target_is_directory=True)
     config = json.loads((ROOT / 'config/integrated/pipeline_gaussian_planning.json').read_text())
     nodes = {n['id']: n for n in config['nodes']}
     occ = nodes['occ_infer']

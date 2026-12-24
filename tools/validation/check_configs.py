@@ -7,9 +7,9 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_FILES = {"model_path", "weights_path", "camera_engine", "depth_engine"}
-FILES = MODEL_FILES | {"timestamp_manifest", "pose_file", "camera_manifest",
+FILES = MODEL_FILES | {"history_database", "timestamp_manifest", "pose_file", "camera_manifest",
          "calib_velo_to_cam", "calib_cam_to_cam", "tracks_file"}
-DIRECTORIES = {"input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
+DIRECTORIES = {"history_clouds", "input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
 REQUIRED = {
     "detection_infer": ("model_path",),
     "occupancy_infer": ("model_path", "weights_path"),
@@ -42,11 +42,30 @@ def validate(config, work_dir, models_only=False):
                 raise ValueError(f"invalid camera input mode for {name}")
         if kind == "bin_source" and params.get("input_type", "bin") == "bin":
             required.add("input_path")
+        if "history_database" in params or "history_clouds" in params:
+            if kind != "pose_estimator" or params.get("pose_source") != "lidar_submap":
+                raise ValueError(f"{name} history requires lidar_submap")
+            required.update(("history_database", "history_clouds"))
         if params.get("pose_source") == "external":
             required.add("pose_file")
         for key in required:
             if not params.get(key):
                 raise ValueError(f"missing {name}.{key}")
+        if kind == "gaussian_map":
+            dense = params.get("dense_splat_budget", 0)
+            keys = params.get("dense_keyframes", 0)
+            if (type(dense) is not int or not 0 <= dense <= 200000 or
+                    type(keys) is not int or not 0 <= keys <= 10 or (keys and not dense) or
+                    (dense and not params.get("surface_constraints"))):
+                raise ValueError(f"{name} invalid dense Gaussian configuration")
+            frames = params.get("vehicle_texture_frames", 0)
+            if type(frames) is not int or not 0 <= frames <= 10 or (
+                    frames and not (params.get("surface_constraints") and params.get("use_tracks"))):
+                raise ValueError(f"{name} invalid vehicle_texture_frames or missing constraints/tracks")
+        if kind == "gaussian_map" and params.get("surface_constraints") and (
+                not params.get("depth_engine") or not params.get("textured_surfaces") or
+                params.get("geometry_source", "lidar") != "lidar"):
+            raise ValueError(f"{name} surface_constraints requires textured LiDAR and online depth")
         if params.get("depth_engine") and (params.get("depth_dir") or params.get("surface_dir")):
             raise ValueError(f"{name} mixes online and cached depth")
         if work_dir is None:
@@ -118,10 +137,77 @@ def validate(config, work_dir, models_only=False):
     pairs = {
         'instance_fusion': ['detection_infer', 'occupancy_instance_extractor'],
         'motion_predictor': ['occupancy_instance_tracker', 'pose_estimator'],
+        'static_cloud': ['cloud_fanout', 'motion_predictor'],
         'static_occupancy': ['motion_predictor', 'occupancy_fusion'],
         'spacetime_planner': ['motion_predictor', 'occupancy_costmap'],
     }
     for name, kind in nodes.items():
+        if kind == "pose_estimator" and params[name].get("pose_source") == "lidar_submap":
+            inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]
+            if inputs != ["cloud_fanout"] or params[name].get("pose_file"):
+                raise ValueError(f"{name} requires direct LiDAR scans without external poses")
+        if kind == "temporal_occupancy_map" and params[name].get("lidar_geometry"):
+            if not params[name].get("global_map_path") or params[name].get("resolution") != .4:
+                raise ValueError(f"{name} needs a 0.4 m global map")
+        if kind == "temporal_occupancy_map":
+            optimize = params[name].get("optimize_splats", False)
+            if type(optimize) is not bool or (optimize and not (
+                    params[name].get("online_rgb") and params[name].get("surface_budget", 0) > 0)):
+                raise ValueError(f"{name} optimize_splats requires online_rgb and a positive surface_budget")
+            fit = params[name].get("photometric_fit", False)
+            if type(fit) is not bool or (fit and not optimize):
+                raise ValueError(f"{name} photometric_fit requires optimize_splats")
+            keys = params[name].get("photometric_keyframes", 0)
+            if type(keys) is not int or not 0 <= keys <= 10 or (keys and not fit):
+                raise ValueError(f"{name} photometric_keyframes requires 0..10 and photometric_fit")
+            gpu = params[name].get("photometric_cuda", False)
+            if type(gpu) is not bool or (gpu and not fit):
+                raise ValueError(f"{name} photometric_cuda requires photometric_fit")
+            reference = params[name].get("photometric_reference", False)
+            if type(reference) is not bool or (reference and not fit):
+                raise ValueError(f"{name} photometric_reference requires photometric_fit")
+            limit = params[name].get("texture_keyframes", 0)
+            if type(limit) is not int or not 0 <= limit <= 8 or (limit and not params[name].get("online_rgb")):
+                raise ValueError(f"{name} needs texture_keyframes in 0..8 and online_rgb when enabled")
+        if kind == "temporal_occupancy_map" and params[name].get("online_rgb"):
+            cfg = params[name]
+            if (not cfg.get("lidar_geometry") or cfg.get("enable_color") or
+                    not 0 <= cfg.get("surface_budget", 0) <= 500000 or
+                    not any(nodes[src] == "flashocc_trt_infer" and params[src].get("share_images")
+                            and params[src].get("camera_manifest") == cfg.get("camera_manifest")
+                            for src in downstream["infer"])):
+                raise ValueError(f"{name} needs measured geometry and shared aligned camera images")
+        if kind == "static_cloud":
+            if name not in downstream["infer"] or not downstream[name] or any(
+                    nodes[dst] != "temporal_occupancy_map" or not params[dst].get("lidar_geometry")
+                    for dst in downstream[name]):
+                raise ValueError(f"{name} must only filter the mapping branch")
+        if kind == "temporal_occupancy_map" and "global_map_path" in params[name]:
+            cfg = params[name]
+            poses = [e["from"] for e in config["edges"] if e["to"] == name
+                     and nodes[e["from"]] == "pose_estimator"]
+            sessions = str(cfg.get("global_map_path", "")).count("{session}")
+            source = "lidar_submap" if sessions else "external"
+            if (sessions > 1 or not all(isinstance(cfg.get(k), str) and cfg[k].strip()
+                        for k in ("global_map_path", "map_frame"))
+                    or not cfg.get("fused_static") or cfg.get("enable_color")
+                    or not cfg.get("resolution", 0) > 0 or len(poses) != 1
+                    or params[poses[0]].get("pose_source") != source):
+                raise ValueError(f"{name} requires global map path, frame, positive resolution, "
+                                 f"static fusion without color and {source} poses")
+        if kind == "temporal_occupancy_map" and params[name].get("fused_static"):
+            inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
+            expected = ["occupancy_fusion", "pose_estimator"]
+            if params[name].get("lidar_geometry"):
+                expected.append("static_cloud" if "static_cloud" in inputs else "cloud_fanout")
+                expected.sort()
+            if inputs != expected:
+                raise ValueError(f"{name} needs raw fusion evidence and the same frame's pose")
+        if kind == "free_view_visualizer" and params[name].get("view3d_local_map"):
+            inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]
+            if (inputs.count("gaussian_map") != 1 or inputs.count("temporal_occupancy_map") != 1
+                    or params[name].get("view3d_renderer") != "gaussian"):
+                raise ValueError(f"{name} needs one Gaussian and one temporal map for the inset")
         if kind == "occupancy_instance_tracker":
             inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
             if inputs not in (["occupancy_instance_extractor", "pose_estimator"],

@@ -7,7 +7,7 @@
             "id": "source",
             "type": "bin_source",
             "params": {
-                "input_path": "./sscrs_assets/SemanticKITTI/dataset/sequences/08/velodyne",
+                "input_path": "../assets/sscrs_assets/SemanticKITTI/dataset/sequences/08/velodyne",
                 "input_type": "bin"
             }
         },

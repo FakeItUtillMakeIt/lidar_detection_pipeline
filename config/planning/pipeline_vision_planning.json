@@ -7,7 +7,7 @@
       "id": "source",
       "type": "flashocc_camera_source",
       "params": {
-        "camera_manifest": "./out/vision/scene-0103/cameras.json"
+        "camera_manifest": "../data/replay/vision/scene-0103/cameras.json"
       }
     },
     {

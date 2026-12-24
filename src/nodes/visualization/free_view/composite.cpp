@@ -1,8 +1,19 @@
 #include "composite.h"
 #include "raster.h"
+#include "3rd_party/log_mgr/log_mgr.h"
 #include <opencv2/imgproc.hpp>
 
 namespace lidar_core::nodes::view {
+float textureScore(const core::TextureKeyframe& frame, const cv::Vec3f& eye) {
+    const cv::Vec3f center(frame.center.data()), source(frame.eye.data());
+    const auto a = source - center, b = eye - center;
+    const float norm = std::sqrt(a.dot(a) * b.dot(b));
+    const float cosine = norm > .01f ? a.dot(b) / norm : 1.f;
+    if (cosine < .15f) return 0;
+    const auto delta = source - eye;
+    return cosine * frame.quality / (1 + .0025f * delta.dot(delta));
+}
+
 namespace {
 using V = cv::Vec3f;
 struct Vertex {
@@ -28,20 +39,22 @@ struct Lens {
 };
 
 struct Canvas {
-    cv::Mat& image;
+    cv::Mat image;
     cv::Mat1f& depth;
+    cv::Mat1i* owner = nullptr;
+    int index = -1;
     void triangle(const Vertex& a,const Vertex& b,const Vertex& c) {
         if (!a.z || !b.z || !c.z) return;
         const float left=std::max(0.f,std::min({a.x,b.x,c.x}));
         const float top=std::max(0.f,std::min({a.y,b.y,c.y}));
-        const float right=std::min(float(image.cols-1),std::max({a.x,b.x,c.x}));
-        const float bottom=std::min(float(image.rows-1),std::max({a.y,b.y,c.y}));
+        const float right=std::min(float(depth.cols-1),std::max({a.x,b.x,c.x}));
+        const float bottom=std::min(float(depth.rows-1),std::max({a.y,b.y,c.y}));
         if (left>right || top>bottom) return;
         const float bx=b.x-a.x,by=b.y-a.y,cx=c.x-a.x,cy=c.y-a.y;
         const float det=bx*cy-by*cx;
         if (std::abs(det)<1.e-5f) return;
         for (int y=int(std::ceil(top));y<=bottom;++y) {
-            auto* row=image.ptr<cv::Vec3b>(y);
+            auto* row=image.empty() ? nullptr : image.ptr<cv::Vec3b>(y);
             auto* front=depth.ptr<float>(y);
             for (int x=int(std::ceil(left));x<=right;++x) {
                 const float u=((x-a.x)*cy-(y-a.y)*cx)/det;
@@ -51,11 +64,140 @@ struct Canvas {
                 const float z=1/(wa+wb+wc);
                 if (z>=front[x]) continue;
                 front[x]=z;
-                row[x]=(a.color*wa+b.color*wb+c.color*wc)*z;
+                if (owner) (*owner)(y,x)=index;
+                if (row) row[x]=(a.color*wa+b.color*wb+c.color*wc)*z;
             }
         }
     }
 };
+
+// Rasterize the nearest box faces into a separate visibility buffer. Never
+// use these approximate surfaces as measured depth or as camera texture.
+cv::Mat1f trackDepth(const CameraSurfaces& surfaces, const Lens& lens, cv::Size size, cv::Mat1i& owner) {
+    cv::Mat1f limit;
+    if (surfaces.occluders.empty()) return limit;
+    limit = cv::Mat1f(size, 1.e30f);
+    if (std::any_of(surfaces.occluders.begin(),surfaces.occluders.end(),
+                    [](const auto& box){ return !box.texture.empty(); }))
+        owner = cv::Mat1i(size,-1);
+    Canvas mask{{},limit,owner.empty() ? nullptr : &owner};
+    for (const auto& box : surfaces.occluders) {
+        ++mask.index;
+        Vertex p[8];
+        bool visible = true;
+        for (int i=0; i<8; ++i) {
+            p[i] = lens.project(box.corners[i], {});
+            visible &= p[i].z > 1;
+        }
+        if (!visible) continue;
+        for (int axis : {1,2,4}) {
+            const int u = axis == 1 ? 2 : 1, v = 7 ^ axis ^ u;
+            for (int base : {0,axis}) {
+                mask.triangle(p[base],p[base|u],p[base|u|v]);
+                mask.triangle(p[base],p[base|u|v],p[base|v]);
+            }
+        }
+    }
+    return limit;
+}
+
+constexpr float trackTolerance = .55f;
+bool behindTrack(const cv::Mat1f& limit, int y, int x, float z) {
+    return !limit.empty() && z > limit(y,x) + trackTolerance;
+}
+
+// A cluster of overlapping splats may have high pixel coverage even when
+// the returns span unrelated depths. Check support outside a single footprint.
+void filterMap(const cv::Mat1b& fromMap, cv::Mat1f& depth, const cv::Mat1f& limit) {
+    const int radius = std::max(3,depth.rows/108);
+    cv::Mat1b reject(depth.size(),uchar(0));
+    for (int y=0; y<depth.rows; ++y) {
+        const auto* src = depth.ptr<float>(y);
+        const auto* mask = fromMap.ptr(y);
+        auto* dst = reject.ptr(y);
+        for (int x=0; x<depth.cols; ++x) {
+            const float z = src[x];
+            if (!mask[x] || z > 1.e20f) continue;
+            if (behindTrack(limit,y,x,z)) {
+                dst[x] = 255;
+                continue;
+            }
+            const float tolerance = .25f + .035f*z;
+            int votes = 0, valid = 0;
+            for (int dy : {-radius,0,radius}) {
+                if (unsigned(y+dy) >= unsigned(depth.rows)) continue;
+                const auto* row = depth.ptr<float>(y+dy);
+                for (int dx : {-radius,0,radius}) {
+                    if ((!dx && !dy) || unsigned(x+dx) >= unsigned(depth.cols)) continue;
+                    ++valid;
+                    votes += std::abs(row[x+dx]-z) < tolerance;
+                }
+            }
+            if (2*votes <= valid) dst[x] = 255;
+        }
+    }
+    depth.setTo(1.e30f,reject);
+}
+
+// The nearest projected track owns the pixel. Work in a small rectangle per
+// vehicle and leave the scene depth untouched, including in filled holes.
+void paintVehicles(const CameraSurfaces& surfaces, const Lens& lens, const cv::Mat1i& owner,
+                   const cv::Mat1f& limit, const cv::Mat1f& depth, cv::Mat& image) {
+    struct Hit { int x,y; float z; const CameraSurfaces::VehicleSample* sample; };
+    int painted = 0;
+    for (size_t i=0; i<surfaces.occluders.size(); ++i) {
+        std::vector<Hit> hits;
+        cv::Rect area;
+        int radius=0;
+        for (const auto& s : surfaces.occluders[i].texture) {
+            const auto p = lens.project(s.world,{});
+            if (!(p.z>1 && p.x>=0 && p.y>=0 && p.x<image.cols && p.y<image.rows)) continue;
+            const int x=int(p.x), y=int(p.y);
+            if (owner(y,x)!=int(i) || p.z>limit(y,x)+1.2f || p.z>depth(y,x)+.35f) continue;
+            const int r=std::clamp(cvRound(.18f*lens.focal/p.z),2,10);
+            hits.push_back({x,y,p.z,&s});
+            radius=std::max(radius,r);
+            area |= cv::Rect(x-2*r,y-2*r,4*r+1,4*r+1);
+        }
+        if (hits.empty()) continue;
+        area &= cv::Rect({},image.size());
+        // Reconstruct a per-object colour field on a coarse grid. Resolve
+        // depth before filtering so back faces cannot dominate the same cell.
+        const int stride=std::clamp(radius/2,1,5);
+        const cv::Size size((area.width+stride-1)/stride,(area.height+stride-1)/stride);
+        cv::Mat1f nearest(size,1.e30f);
+        cv::Mat4f colors(size,cv::Vec4f::all(0));
+        for (const auto& h : hits) {
+            float& z=nearest((h.y-area.y)/stride,(h.x-area.x)/stride);
+            z=std::min(z,h.z);
+        }
+        for (const auto& h : hits) {
+            const int x=(h.x-area.x)/stride, y=(h.y-area.y)/stride;
+            if (h.z>nearest(y,x)+.25f) continue;
+            const auto& c=h.sample->bgr;
+            const float w=h.sample->weight;
+            colors(y,x)+=cv::Vec4f(w*c[0],w*c[1],w*c[2],w);
+        }
+        cv::GaussianBlur(colors,colors,{9,9},1.8,1.8,cv::BORDER_CONSTANT);
+        cv::Mat4f smooth;
+        cv::resize(colors,smooth,{size.width*stride,size.height*stride},0,0,cv::INTER_LINEAR);
+        for (int y=0; y<area.height; ++y) {
+            auto* row=image.ptr<cv::Vec3b>(area.y+y)+area.x;
+            const auto* ids=owner.ptr<int>(area.y+y)+area.x;
+            const auto* z=depth.ptr<float>(area.y+y)+area.x;
+            for (int x=0; x<area.width; ++x) {
+                if (z[x]<1.e20f || ids[x]!=int(i)) continue;
+                const auto& c=smooth(y,x);
+                if (c[3]<.025f) continue;
+                const float alpha=.92f*c[3]/(c[3]+.15f);
+                for (int k=0; k<3; ++k)
+                    row[x][k]=cv::saturate_cast<uchar>((1-alpha)*row[x][k]+alpha*c[k]/c[3]);
+                ++painted;
+            }
+        }
+    }
+    LOG_INFO_FMT("[VehicleView] painted={}",painted);
+}
 
 void texture(const CameraSurfaces& surfaces,const Lens& lens,Canvas canvas) {
     const int w=surfaces.width,h=surfaces.height;
@@ -77,14 +219,20 @@ void texture(const CameraSurfaces& surfaces,const Lens& lens,Canvas canvas) {
             // Reject stretched silhouette edges when a single source pixel
             // would cover a long streak in the virtual view.
             const float span=std::max(12.f,lens.focal*.02f);
-            if (w>64 && (std::abs(screen[i].x-screen[k].x)>span ||
-                         std::abs(screen[i].y-screen[k].y)>span)) return;
+            if (w>64 && (stretched(screen[i].x,screen[j].x,screen[k].x,span) ||
+                         stretched(screen[i].y,screen[j].y,screen[k].y,span))) return;
             canvas.triangle(screen[i],screen[j],screen[k]);
         };
         for (int y=1;y<h;++y) for (int x=1;x<w;++x) {
             const int i=y*w+x;
-            face(i-w-1,i-w,i);
-            face(i,i-1,i-w-1);
+            auto source=[&](int j){return screen[j].z>0 ? grid[j].camera_z : 0.f;};
+            if (flipDiagonal(source(i-w-1),source(i-w),source(i-1),source(i))) {
+                face(i-w,i-w-1,i-1);
+                face(i-w,i,i-1);
+            } else {
+                face(i-w-1,i-w,i);
+                face(i,i-1,i-w-1);
+            }
         }
     }
 }
@@ -109,42 +257,114 @@ void renderRoad(const CameraSurfaces& surfaces,const Lens& lens,Canvas canvas) {
     }
 }
 
-// Normalized pull/push pyramid. Only pixels without geometry are filled,
-// with the most local available support. Never modify the metric depth buffer.
-void fillGaps(cv::Mat& image, const cv::Mat1f& depth) {
-    cv::Mat1b holes=depth>1.e20f;
-    const int count=cv::countNonZero(holes);
-    if (!count || size_t(count)==image.total()) return;
-    cv::Mat1f weights;
-    cv::Mat1b valid=~holes;
-    valid.convertTo(weights,CV_32F,1./255.);
-    cv::Mat3f color;
-    image.convertTo(color,CV_32F);
-    color.setTo(cv::Scalar::all(0),holes);
-    std::vector<cv::Size> sizes;
-    std::vector<cv::Mat3f> colors;
-    std::vector<cv::Mat1f> masks;
-    while (color.rows>1 || color.cols>1) {
-        const cv::Size half((color.cols+1)/2,(color.rows+1)/2);
-        sizes.push_back(color.size());
-        cv::pyrDown(color,color,half);
-        cv::pyrDown(weights,weights,half);
-        colors.push_back(color);
-        masks.push_back(weights);
-    }
-    cv::Mat3f filled;
-    for (int k=int(colors.size())-1;k>=0;--k) {
-        auto& level=colors[k];
-        for (int y=0;y<level.rows;++y) for (int x=0;x<level.cols;++x) {
-            const float weight=masks[k](y,x);
-            if (weight>1.e-6f) level(y,x)/=weight;
-            else if (!filled.empty()) level(y,x)=filled(y,x);
+// Reconstruct only missing display colours. In a disocclusion the near surface
+// ends at the silhouette, so favour the farther side of the hole. Carry the
+// support mass between levels instead of normalizing a nearly empty footprint.
+// Resolve collisions only among historical observations. The live depth
+// buffer stays authoritative for geometry, perception and the vehicle.
+void seedHistory(cv::Mat4f& samples, const cv::Mat1b& holes, const Lens& lens,
+                 const std::vector<core::TextureViews>& tiles, int count, const cv::Mat1f& limit) {
+    struct Seed { int x, y; float z, score; const core::TextureSample* point; };
+    std::vector<Seed> seeds;
+    cv::Mat1i index(holes.size(), -1);
+    int selected = 0;
+    for (const auto& tile : tiles) for (const auto& frame : tile) {
+        const float score = textureScore(*frame, lens.eye);
+        if (!score) continue;
+        ++selected;
+        for (const auto& v : frame->samples) {
+            const auto p = lens.project({v.x,v.y,v.z}, {});
+            if (!(p.z > 1 && p.x >= 0 && p.y >= 0 && p.x < holes.cols && p.y < holes.rows)) continue;
+            int x = int(p.x), y = int(p.y);
+            if (!holes(y,x) || behindTrack(limit,y,x,p.z)) continue;
+            const Seed candidate{x,y,p.z,score * v.quality,&v};
+            int& slot = index(y,x);
+            if (slot < 0) {
+                slot = int(seeds.size());
+                seeds.push_back(candidate);
+            } else {
+                auto& old = seeds[slot];
+                // Compare view quality within the same 10 cm surface bin.
+                const int layer = int(p.z * 10), previous = int(old.z * 10);
+                if (layer < previous || (layer == previous && candidate.score > old.score))
+                    old = candidate;
+            }
         }
-        cv::resize(level,filled,sizes[k],0,0,cv::INTER_LINEAR);
     }
-    cv::Mat bgr;
-    filled.convertTo(bgr,CV_8U);
-    bgr.copyTo(image,holes);
+    for (const auto& seed : seeds) {
+        const auto& p = *seed.point;
+        const float d = std::min(35.f, seed.z);
+        const float w = d*d*d * (p.quality / 255.f);
+        samples(seed.y/2,seed.x/2) += cv::Vec4f(w*p.b,w*p.g,w*p.r,w);
+    }
+    LOG_INFO_FMT("[TextureView] selected={} seeds={} holes={}", selected, seeds.size(), count);
+}
+
+void fillGaps(cv::Mat& image, const cv::Mat1f& depth,const Lens& lens,const Surface& background,
+              const std::vector<core::TextureViews>& tiles, const cv::Mat1f& limit) {
+    const cv::Mat1b holes=depth>1.e20f;
+    const int count=cv::countNonZero(holes);
+    if (!count) return;
+    if (size_t(count)==image.total()) {
+        // The last unsupported splat may have been removed by filterMap.
+        image.setTo(cv::Scalar(16,12,12));
+        return;
+    }
+    // Accumulate directly at half resolution. Only holes need a full-size
+    // estimate, so avoid allocating two screen-sized float4 buffers.
+    cv::Mat4f samples((image.rows+1)/2,(image.cols+1)/2,cv::Vec4f::all(0));
+    for (int y=0;y<image.rows;++y) {
+        const auto* z=depth.ptr<float>(y);
+        const auto* src=image.ptr<cv::Vec3b>(y);
+        auto* dst=samples.ptr<cv::Vec4f>(y/2);
+        for (int x=0;x<image.cols;++x) {
+            if (z[x]>1.e20f) continue;
+            const float d=std::clamp(z[x],2.f,35.f);
+            const float w=d*d*d;
+            dst[x/2]+=cv::Vec4f(w*src[x][0],w*src[x][1],w*src[x][2],w);
+        }
+    }
+    // Seeds inform the colour pyramid only. They never become metric depth
+    // or enter a later frame as additional observations.
+    for (const auto& v:background) {
+        const auto p=lens.project(v.world,{});
+        if (!(p.z>1 && p.x>=0 && p.y>=0 && p.x<image.cols && p.y<image.rows)) continue;
+        const int x=int(p.x), y=int(p.y);
+        if (!holes(y,x) || behindTrack(limit,y,x,p.z)) continue;
+        const float d=std::min(35.f,p.z);
+        const float w=.6f*d*d*d;
+        samples(y/2,x/2)+=cv::Vec4f(w*v.bgr[0],w*v.bgr[1],w*v.bgr[2],w);
+    }
+    if (!tiles.empty()) seedHistory(samples, holes, lens, tiles, count, limit);
+    std::vector<cv::Mat4f> levels{samples};
+    while (samples.rows>1 || samples.cols>1) {
+        cv::Mat4f reduced;
+        cv::pyrDown(samples,reduced);
+        levels.push_back(reduced);
+        samples=reduced;
+    }
+    cv::Mat4f estimate=levels.back();
+    for (int i=int(levels.size())-2;i>=0;--i) {
+        auto& level=levels[i];
+        cv::Mat4f expanded;
+        cv::resize(estimate,expanded,level.size(),0,0,cv::INTER_LINEAR);
+        cv::addWeighted(level,.52,expanded,.48,0,level);
+        estimate=level;
+    }
+    for (int y=0;y<image.rows;++y) {
+        auto* row=image.ptr<cv::Vec3b>(y);
+        const auto* mask=holes.ptr(y);
+        const auto* a=estimate.ptr<cv::Vec4f>(y/2);
+        const auto* b=estimate.ptr<cv::Vec4f>(std::clamp(y/2+(y%2?1:-1),0,estimate.rows-1));
+        for (int x=0;x<image.cols;++x) if (mask[x]) {
+            const int i=x/2, k=std::clamp(i+(x%2?1:-1),0,estimate.cols-1);
+            // Bilinear weights at the centres of the original 2x2 samples.
+            // The factor of 16 cancels during normalization.
+            const auto c=9.f*a[i]+3.f*(a[k]+b[i])+b[k];
+            if (!(c[3]>0)) continue;
+            for (int j=0;j<3;++j) row[x][j]=cv::saturate_cast<uchar>(c[j]/c[3]);
+        }
+    }
 }
 // Generic, display-only crossover in ego coordinates (metres). Faces share
 // the scene depth test so nearby poles and vehicles can occlude the body.
@@ -265,7 +485,8 @@ MeshView meshView(const Render3DConfig& view) {
 
 void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& pose,
                const CameraSurfaces* surfaces,bool vehicle,cv::Mat1b from_map,cv::Mat& img,cv::Mat1f& depth,
-               const Perception* perception,Layers layers) {
+               const Perception* perception,Layers layers,
+               const std::vector<core::TextureViews>& tiles) {
     const Lens lens(view);
     if (surfaces && !surfaces->grids.empty()) {
         // Prefer current camera texture over nearby map samples. Keep closer
@@ -280,11 +501,11 @@ void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& p
         }
         // Sparse foreground returns seen through depth cracks can be isolated.
         // Keep supported samples, interpolate the remainder with their neighbours.
-        cv::Mat1b supported;
-        const int window=2*std::max(3,img.rows/135)+1;
-        cv::boxFilter(from_map & (depth<1.e20f),supported,-1,{window,window});
-        depth.setTo(1.e30f,from_map & (supported<=110));
-        fillGaps(img,depth);
+        cv::Mat1i owner;
+        const auto limit = trackDepth(*surfaces,lens,img.size(),owner);
+        filterMap(from_map,depth,limit);
+        fillGaps(img,depth,lens,surfaces->background,tiles,limit);
+        if (!owner.empty()) paintVehicles(*surfaces,lens,owner,limit,depth,img);
         cv::Mat soft;
         cv::GaussianBlur(img,soft,{},.002*img.rows);
         cv::addWeighted(img,1.35,soft,-.35,0,img);

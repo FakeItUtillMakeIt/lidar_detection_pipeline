@@ -14,16 +14,16 @@ also skipped). Colors follow SemanticKITTI class colors (RGB).
 Usage examples:
     # Convert golden fixtures (pred_argmax.bin / target_labels.bin) for all frames
     python3 tools/to_ply/sscrs_to_ply.py \
-        --fixtures-root build/sscrs_assets/fixtures \
-        --out-dir build/out/ply --kinds pred gt --format binary
+        --fixtures-root assets/sscrs_assets/fixtures \
+        --out-dir output/ply --kinds pred gt --format binary
 
     # Convert one raw occupancy .bin file
     python3 tools/to_ply/sscrs_to_ply.py \
-        --input path/to/classes.bin --output build/out/ply/classes.ply
+        --input path/to/classes.bin --output output/ply/classes.ply
 
     # Convert a directory of raw .bin occupancy files
     python3 tools/to_ply/sscrs_to_ply.py \
-        --input-dir path/to/raw_grids --out-dir build/out/ply --pattern '*.bin'
+        --input-dir path/to/raw_grids --out-dir output/ply --pattern '*.bin'
 
 Requires Python 3 and numpy. No PyYAML/OpenCV dependency.
 """
@@ -87,11 +87,11 @@ def _repo_root() -> Path:
 
 
 def _default_fixtures_root() -> Path:
-    return _repo_root() / "build" / "sscrs_assets" / "fixtures"
+    return _repo_root() / "assets" / "sscrs_assets" / "fixtures"
 
 
 def _default_out_dir() -> Path:
-    return _repo_root() / "build" / "out" / "ply"
+    return _repo_root() / "output" / "ply"
 
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

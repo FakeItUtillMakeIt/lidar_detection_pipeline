@@ -2,9 +2,9 @@
 """Export SSC-RS golden fixtures for frames 000000-000002 and op tests.
 
 Run with the reference venv:
-    build/sscrs_ref/venv/bin/python tools/sscrs_reference/export_fixtures.py
+    external/sscrs_ref/venv/bin/python tools/sscrs_reference/export_fixtures.py
 
-Outputs are written to build/sscrs_assets/fixtures/ (gitignored).
+Outputs are written to assets/sscrs_assets/fixtures/ (gitignored).
 """
 
 import copy
@@ -18,9 +18,9 @@ import numpy as np
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REF_DIR = REPO_ROOT / "build" / "sscrs_ref"
+REF_DIR = REPO_ROOT / "external" / "sscrs_ref"
 SSCRS_ROOT = REF_DIR / "SSC-RS"
-ASSET_DIR = REPO_ROOT / "build" / "sscrs_assets"
+ASSET_DIR = REPO_ROOT / "assets" / "sscrs_assets"
 FIXTURES_DIR = ASSET_DIR / "fixtures"
 WEIGHTS_PATH = ASSET_DIR / "weights" / "weights_epoch_035.pth"
 DATA_ROOT = ASSET_DIR / "SemanticKITTI" / "dataset" / "sequences"

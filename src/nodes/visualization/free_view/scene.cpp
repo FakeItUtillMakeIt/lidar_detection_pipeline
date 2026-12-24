@@ -19,11 +19,11 @@ void rasterCpu(const std::vector<Projected>& pts, cv::Mat& img, cv::Mat1f& z) {
                 const float dy=y-p.v;
                 for (int x=p.x0; x<=p.x1; ++x) {
                     const int k=y*img.cols+x;
-                    const float dx=x-p.u, d=(dx*dx+dy*dy)*p.inv_variance;
-                    if (d>6.25f) continue;
+                    const float dx=x-p.u, d=gaussianDistance(p,dx,dy);
+                    if (d>p.cutoff) continue;
                     if (!blend) depth[k]=std::min(depth[k],p.depth);
                     else if (p.depth<=depth[k]+p.tolerance) {
-                        const float a=std::exp(-.5f*d);
+                        const float a=p.opacity*std::exp(-.5f*d);
                         sum[k]+=cv::Vec4f(a*p.b,a*p.g,a*p.r,a);
                     }
                 }
@@ -105,12 +105,13 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
             if (!pts.empty()) rasterCpu(pts,img,depth);
         }
         if (surfaces || camera.ego_vehicle || perception)
-            composite(view,pose,surfaces.get(),camera.ego_vehicle,from_map,img,depth,perception.get(),camera.layers);
+            composite(view,pose,surfaces.get(),camera.ego_vehicle,from_map,img,depth,perception.get(),camera.layers,texture_tiles);
         else cv::putText(img,"Gaussian frame "+std::to_string(pose.frame_id),{8,18},
                     cv::FONT_HERSHEY_SIMPLEX,.5,{230,230,235},1,cv::LINE_AA);
         if (camera.supersample>1)
             cv::resize(img,img,{camera.lens.width,camera.lens.height},0,0,cv::INTER_AREA);
         if (perception) paintLegend(*perception,camera.layers,img);
+        if (!inset.empty()) inset.copyTo(img(cv::Rect(14,img.rows-inset.rows-26,inset.cols,inset.rows)));
         return img;
     }
     // The camera has already been transformed into the world frame.

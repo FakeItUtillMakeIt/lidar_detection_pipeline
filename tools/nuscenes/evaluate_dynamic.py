@@ -42,7 +42,7 @@ def replay(build, source, directory, mode, compare=False):
     cfg["edges"] = [e for e in cfg["edges"] if not remove.intersection(e.values())]
     for n in cfg["nodes"]:
         for k, v in n["params"].items():
-            if isinstance(v, str) and v.startswith("./out/fusion/scene-0103/"):
+            if isinstance(v, str) and v.startswith("../data/replay/fusion/scene-0103/"):
                 n["params"][k] = str(source / Path(v).name)
     directory.mkdir(parents=True, exist_ok=True)
     observations = directory / "observations.jsonl"

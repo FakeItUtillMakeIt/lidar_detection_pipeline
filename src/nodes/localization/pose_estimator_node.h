@@ -8,7 +8,7 @@
 #include "lidar_core/core/node.h"
 #include "lidar_core/messages/packet.h"
 #include "lidar_core/messages/temporal_map_types.hpp"
-#include "lidar_odometry.h"
+#include "history_matcher.h"
 
 namespace lidar_core {
 namespace nodes {
@@ -17,6 +17,7 @@ enum class PoseEstimatorMode {
     Auto = 0,
     External = 1,
     LidarOdometry = 2,
+    LidarSubmap = 3,
 };
 
 struct PoseEstimatorConfig {
@@ -24,6 +25,8 @@ struct PoseEstimatorConfig {
     std::string pose_file;
     std::string pose_format = "auto";  // auto | kitti | csv
     LidarOdometryConfig odom;
+    std::string history_database;
+    std::string history_clouds;
     float reset_translation = 1.0f;
     float reset_rotation_deg = 10.0f;
 };
@@ -47,6 +50,8 @@ private:
     PoseEstimatorConfig config_;
     std::map<uint64_t, core::Transform4f> external_poses_;
     std::unique_ptr<LidarOdometry> odom_;
+    std::unique_ptr<SubmapOdometry> submap_;
+    std::unique_ptr<HistoryMatcher> history_;
     bool has_first_frame_ = false;
     uint64_t first_frame_id_ = 0;
     bool external_disabled_ = false;

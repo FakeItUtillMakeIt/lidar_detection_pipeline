@@ -7,7 +7,7 @@
       "id": "source",
       "type": "flashocc_camera_source",
       "params": {
-        "camera_manifest": "./out/vision/scene-0103/cameras.json"
+        "camera_manifest": "../data/replay/vision/scene-0103/cameras.json"
       }
     },
     {
@@ -51,7 +51,7 @@
       "type": "pose_estimator",
       "params": {
         "pose_source": "external",
-        "pose_file": "./out/vision/scene-0103/poses.csv",
+        "pose_file": "../data/replay/vision/scene-0103/poses.csv",
         "pose_format": "csv"
       }
     },
@@ -74,7 +74,7 @@
       "id": "map",
       "type": "gaussian_map",
       "params": {
-        "camera_manifest": "./out/vision/scene-0103/cameras.json",
+        "camera_manifest": "../data/replay/vision/scene-0103/cameras.json",
         "voxel_m": 0.05,
         "radius_m": 0.085,
         "range_m": 60,

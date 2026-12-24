@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>在线高斯优化 · 同帧对比</title>
+<style>
+*{box-sizing:border-box}body{background:#101820;color:#ecf2f6;font:16px/1.6 system-ui,sans-serif;margin:3vw auto;width:min(1120px,94vw)}
+h1{font-size:clamp(22px,3vw,34px);margin:0}p{color:#b8c7d5}a{color:#70e1c8}button,select{background:#233446;color:inherit;border:1px solid #48627b;border-radius:6px;font:inherit;padding:5px 14px}
+nav{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:12px 0}input{accent-color:#63e3c7;flex:1;min-width:120px}
+#stage{position:relative;aspect-ratio:16/9;touch-action:none;cursor:ew-resize;overflow:hidden}
+img{width:100%;display:block}#stage img{position:absolute;inset:0;pointer-events:none;user-select:none}
+#divider{position:absolute;top:0;bottom:0;width:2px;background:#70e1c8;box-shadow:0 0 5px black}
+#divider:after{content:'↔';position:absolute;top:50%;left:1px;transform:translate(-50%,-50%);background:#70e1c8;border-radius:50%;color:#101820;width:34px;line-height:34px;text-align:center}
+.labels{display:flex;justify-content:space-between;padding:6px 0;font-size:14px}.labels span:last-child{color:#70e1c8}
+small{color:#70e1c8;letter-spacing:2px}
+</style>
+<small>SCENE-0103　/　40 FRAMES</small>
+<h1>激光约束的在线高斯优化</h1>
+<p>拖动画面中的分隔线，查看同一帧开启和关闭稠密高斯与联合优化的效果。两侧共用相机位姿和原始激光几何。</p>
+<nav>
+<select id="mode" aria-label="画面"><option value="follow">跟车画面</option><option value="gaussians">静态高斯层</option></select>
+<label for="frame">帧号 <output id="number"></output></label><input id="frame" type="range" min="0" max="39" value="30">
+<a id="video" href="follow.mp4">并排视频</a>
+</nav>
+<div class="labels"><span>关闭稠密高斯与联合优化</span><span>开启稠密高斯与联合优化</span></div>
+<div id="stage"><img id="before" alt="优化前"><img id="after" alt="优化后"><div id="divider"></div></div>
+<nav><label for="split">分隔线</label><input type="range" min="0" max="100" value="50" id="split"></nav>
+<h2>局部变化</h2>
+<p>下图固定展示变化较大的区域。从左到右依次为关闭、开启和绝对差值放大 8 倍的热图。亮度代表变化幅度，不能表示画质好坏。</p>
+<img id="detail" alt="变化较大区域与差值热图">
+<script>
+const el=id=>document.getElementById(id)
+function display(){
+  const path=el('mode').value, num=el('frame').value
+  el('number').textContent=num.padStart(2,'0')+' / 39'
+  const suffix=num.padStart(6,'0')+'.png'
+  el('before').src=path+'/reference_'+suffix
+  el('after').src=path+'/view_'+suffix
+  el('video').href=path+'.mp4'
+  el('detail').src=path+'_detail.png'
+}
+function divide(){
+  const pos=el('split').value+'%'
+  el('divider').style.left=pos
+  el('after').style.clipPath='inset(0 0 0 '+pos+')'
+}
+function drag(e){
+  const rect=el('stage').getBoundingClientRect()
+  el('split').value=100*(e.clientX-rect.left)/rect.width
+  divide()
+}
+el('stage').onpointerdown=e=>{el('stage').setPointerCapture(e.pointerId);drag(e)}
+el('stage').onpointermove=e=>{if(el('stage').hasPointerCapture(e.pointerId))drag(e)}
+el('mode').onchange=el('frame').oninput=display
+el('split').oninput=divide
+display()
+divide()
+</script>
+</html>

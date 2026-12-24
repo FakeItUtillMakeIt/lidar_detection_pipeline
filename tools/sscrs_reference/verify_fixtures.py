@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ASSET_DIR = REPO_ROOT / "build" / "sscrs_assets"
+ASSET_DIR = REPO_ROOT / "assets" / "sscrs_assets"
 FIXTURES_DIR = ASSET_DIR / "fixtures"
 
 FRAMES = ("000000", "000001", "000002")

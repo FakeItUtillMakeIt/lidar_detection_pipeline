@@ -18,7 +18,8 @@ ln -s "$REPO_ROOT/model" "$LOG_DIR/model"
 mkdir "$LOG_DIR/build"
 cd "$LOG_DIR/build"
 mkdir out
-ln -s "$BUILD_DIR/out/flashocc" out/flashocc
+mkdir -p ../data/replay
+ln -s "$REPO_ROOT/data/replay/flashocc" ../data/replay/flashocc
 
 set +e
 timeout 300 "$BUILD_DIR/lidar_app" --config "$REPO_ROOT"/config/occupancy/pipeline_flashocc_nuscenes_color.json >"$COLOR_LOG" 2>&1

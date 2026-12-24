@@ -5,7 +5,7 @@ Inputs (already produced before running this script):
   - FlashOCC predictions: <flashocc-root>/data/occ3d_mini/test_results_all.pkl
     (200x200x16 @ 0.4 m, 18 classes, matched to prepared frames by timestamp)
   - prepared nuScenes scene manifest/images: <prepared-scene>/cameras.json
-  - SSC-RS baseline and FlashOCC pipeline temporal BEV PNGs under build/out/
+  - SSC-RS baseline and FlashOCC pipeline temporal BEV PNGs under output/
     (produced by pipeline_sscrs_nuscenes_* and pipeline_flashocc_nuscenes_*)
 
 Outputs (under --out-dir):
@@ -456,15 +456,15 @@ def main():
     parser.add_argument("--version", default="v1.0-mini")
     parser.add_argument("--lidar-translation", nargs=3, default=None)
     parser.add_argument("--sscrs-semantic-dir", type=Path,
-                        default=Path("build/out/nuscenes_multicam_semantic"))
+                        default=Path("output/nuscenes_multicam_semantic"))
     parser.add_argument("--sscrs-colored-dir", type=Path,
-                        default=Path("build/out/nuscenes_multicam"))
+                        default=Path("output/nuscenes_multicam"))
     parser.add_argument("--flashocc-semantic-dir", type=Path,
-                        default=Path("build/out/flashocc_nuscenes_semantic"))
+                        default=Path("output/flashocc_nuscenes_semantic"))
     parser.add_argument("--flashocc-colored-dir", type=Path,
-                        default=Path("build/out/flashocc_nuscenes"))
+                        default=Path("output/flashocc_nuscenes"))
     parser.add_argument("--out-dir", type=Path,
-                        default=Path("build/out/flashocc_eval"))
+                        default=Path("output/flashocc_eval"))
     parser.add_argument("--fps", type=float, default=4.0)
     parser.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
     args = parser.parse_args()

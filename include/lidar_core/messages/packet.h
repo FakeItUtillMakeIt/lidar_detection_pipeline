@@ -1,6 +1,7 @@
 // include/lidar_core/messages/packet.h
 #pragma once
 
+#include "surface_splat.hpp"
 #include <array>
 #include <chrono>
 #include <limits>
@@ -276,7 +277,26 @@ public:
     }};
     bool degraded = false;
     bool reset_map = false;
+
+    // Optional historical frame, kept separate from the continuous odometry frame.
+    bool relocalized = false;
+    std::array<float, 16> map_from_lidar{};
+    // Forward road samples in this sensor frame, empty without a verified match.
+    std::vector<std::array<float, 2>> road_reference;
 };
+
+// One immutable view of a tile. Colours are from this scan, not the fused RGB layer.
+struct TextureSample {
+    float x, y, z;
+    uint8_t r, g, b, quality;
+};
+struct TextureKeyframe {
+    uint64_t timestamp_ns;
+    std::array<float,3> eye, center;
+    float quality;
+    std::vector<TextureSample> samples;
+};
+using TextureViews = std::vector<std::shared_ptr<const TextureKeyframe>>;
 
 // 时序局部占用地图快照 (world 坐标系)
 struct TemporalOccupancySnapshot {
@@ -289,6 +309,11 @@ struct TemporalOccupancySnapshot {
     float origin_z = 0.0f;
     std::vector<uint8_t> classes;      // width*height*depth, 0=empty/1..19
     std::vector<uint8_t> rgb;          // Phase 2 预留: numel*3
+    // Optional 3x3x3 neighbourhood of measured returns, independent of classes.
+    std::vector<uint8_t> lidar_support;
+    std::vector<SurfaceSplat> surface_splats;
+    std::vector<SurfaceSplat> reference_splats;  // Optional pre-fit snapshot for paired renders.
+    std::vector<TextureViews> texture_tiles;
     std::vector<uint8_t> color_valid;  // Phase 2 预留: numel
 
     size_t index(int x, int y, int z) const {

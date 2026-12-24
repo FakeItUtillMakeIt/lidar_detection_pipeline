@@ -159,7 +159,7 @@ cd build
 ### 6.3 输出目录
 
 ```
-build/out/
+output/
 ├── trajectory/          # 势场法轨迹
 │   ├── trajectory_000001.png
 │   └── ...

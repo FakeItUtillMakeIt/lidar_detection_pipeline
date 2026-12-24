@@ -76,7 +76,7 @@ def main():
                         help="LIDAR_TOP translation in ego frame (x y z); "
                              "auto-read from nuScenes tables if omitted")
     parser.add_argument("--out-dir", type=Path,
-                        default=Path("build/out/flashocc_packets_native"))
+                        default=Path("output/flashocc_packets_native"))
     args = parser.parse_args()
 
     data_root = args.flashocc_root / "data" / "occ3d_mini"

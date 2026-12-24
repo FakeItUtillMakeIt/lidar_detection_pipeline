@@ -1,10 +1,6 @@
 #pragma once
+#include "lidar_core/messages/surface_splat.hpp"
 
 namespace lidar_core::nodes::view {
-
-struct Splat {
-    float x, y, z, radius;
-    unsigned char r, g, b;
-};
-
+using Splat = core::SurfaceSplat;
 } // namespace lidar_core::nodes::view

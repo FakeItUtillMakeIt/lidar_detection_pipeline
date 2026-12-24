@@ -2,7 +2,7 @@
 """Verify the exported SSC-RS DenseHead ONNX model contract.
 
 Run with the reference venv:
-    build/sscrs_ref/venv/bin/python tools/sscrs_reference/verify_onnx.py
+    external/sscrs_ref/venv/bin/python tools/sscrs_reference/verify_onnx.py
 
 Checks:
   - file exists and loads
@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ONNX = REPO_ROOT / "build" / "sscrs_assets" / "export" / "dense_head.onnx"
+DEFAULT_ONNX = REPO_ROOT / "assets" / "sscrs_assets" / "export" / "dense_head.onnx"
 
 EXPECTED_OPSET = 17
 ALLOWED_DOMAINS = {"", "ai.onnx"}

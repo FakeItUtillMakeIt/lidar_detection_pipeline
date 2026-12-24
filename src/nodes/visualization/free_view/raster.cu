@@ -33,7 +33,7 @@ __global__ void initialize(float* depth, int n) {
 // Positive IEEE float depths are ordered like their unsigned bit patterns.
 // The second pass blends only contributors close to the front surface.
 template<bool blend>
-__global__ void splat(const Splat* points,int count,MeshView view,bool textured,float* depth,float4* sum) {
+__global__ void splat(const Splat* points,int count,MeshView view,bool textured,float* depth,float4* sum,float* support) {
     const int i = blockIdx.x*blockDim.x + threadIdx.x;
     if (i >= count) return;
     Projected p;
@@ -41,17 +41,20 @@ __global__ void splat(const Splat* points,int count,MeshView view,bool textured,
     for (int y=p.y0; y<=p.y1; ++y) {
         for (int x=p.x0; x<=p.x1; ++x) {
             const float dx=x-p.u, dy=y-p.v;
-            const float d=(dx*dx+dy*dy)*p.inv_variance;
-            if (d > 6.25f) continue;
+            const float d=gaussianDistance(p,dx,dy);
+            if (d > p.cutoff) continue;
             const int k=y*view.width+x;
             if constexpr (!blend) {
                 atomicMin(reinterpret_cast<unsigned*>(depth+k), __float_as_uint(p.depth));
             } else if (p.depth <= depth[k]+p.tolerance) {
-                const float a=expf(-.5f*d);
+                const float a=p.opacity*expf(-.5f*d);
                 atomicAdd(&sum[k].x, a*p.b);
                 atomicAdd(&sum[k].y, a*p.g);
                 atomicAdd(&sum[k].z, a*p.r);
                 atomicAdd(&sum[k].w, a);
+                if (textured && points[i].dense_support>=2)
+                    atomicAdd(support+k,a*fminf(1.f,points[i].dense_support*.25f)*
+                              (abs(int(points[i].nz))>115 ? .25f : 1.f));
             }
         }
     }
@@ -110,14 +113,17 @@ __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
     const int id=blockIdx.x*blockDim.x+threadIdx.x;
     const int i=id/2;
     if (i>=count || i%w==0 || (i/w)%h==0) return;
-    const auto a=screen[i-w-1], b=screen[(id&1)?i-1:i-w], c=screen[i];
+    const bool flip=!road && flipDiagonal(screen[i-w-1].source_z,screen[i-w].source_z,
+                                          screen[i-1].source_z,screen[i].source_z);
+    const auto a=screen[flip?i-w:i-w-1], c=screen[flip?i-1:i];
+    const auto b=screen[flip?((id&1)?i:i-w-1):((id&1)?i-1:i-w)];
     if (!a.z || !b.z || !c.z) return;
     if (!road) {
         const float nearest=fminf(a.source_z,fminf(b.source_z,c.source_z));
         if (fmaxf(a.source_z,fmaxf(b.source_z,c.source_z))>
             nearest*(nearest>20.f?1.2f:1.085f)) return;
         const float span=fmaxf(12.f,view.focal*.02f);
-        if (w>64 && (fabsf(a.x-c.x)>span || fabsf(a.y-c.y)>span)) return;
+        if (w>64 && (stretched(a.x,b.x,c.x,span) || stretched(a.y,b.y,c.y,span))) return;
     }
     const int left=__float2int_ru(fmaxf(0,fminf(a.x,fminf(b.x,c.x))));
     const int top=__float2int_ru(fmaxf(0,fminf(a.y,fminf(b.y,c.y))));
@@ -141,7 +147,7 @@ __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
 }
 
 __global__ void overlay(const Fragment* fragments,int n,float* front,uchar3* image,
-                        unsigned char* from_map) {
+                        unsigned char* from_map,const float4* sum,const float* support) {
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
     if (i>=n) return;
     const Fragment f=fragments[i];
@@ -149,8 +155,19 @@ __global__ void overlay(const Fragment* fragments,int n,float* front,uchar3* ima
     const bool visible=z<front[i]*1.65f+.45f;
     from_map[i]=visible ? 0 : 255;
     if (visible) {
+        uchar3 tex=make_uchar3(f,f>>8,f>>16);
+        // Repeated observations dominate only on depth-consistent surfaces.
+        // Across silhouettes or inconsistent colours retain the camera texture.
+        if (support[i]>.15f && fabsf(front[i]-z)<.12f+.012f*z) {
+            const auto map=image[i];
+            float diff=fmaxf(fabsf(float(map.x)-tex.x),fmaxf(fabsf(float(map.y)-tex.y),fabsf(float(map.z)-tex.z)));
+            float weight=fminf(.78f,support[i]/fmaxf(1.f,sum[i].w));
+            weight*=fminf(1.f,fmaxf(0.f,(60.f-diff)/28.f));
+            tex=make_uchar3(channel(tex.x+weight*(map.x-tex.x)),channel(tex.y+weight*(map.y-tex.y)),
+                            channel(tex.z+weight*(map.z-tex.z)));
+        }
         front[i]=z;
-        image[i]=make_uchar3(f,f>>8,f>>16);
+        image[i]=tex;
     }
 }
 
@@ -161,7 +178,7 @@ struct Workspace {
     std::uint64_t cached_id=0;
     Buffer<Splat> src;
     Buffer<float4> sum;
-    Buffer<float> depth;
+    Buffer<float> depth,support;
     Buffer<uchar3> image;
     Buffer<GridVertex> vertices;
     Buffer<uchar4> road;
@@ -193,7 +210,7 @@ struct Workspace {
             triangles<<<(2*road_count+127)/128,128,0,stream>>>(screen.ptr,t.road_width,t.road_height,
                                                                road_count,true,view,pixels.ptr);
         }
-        overlay<<<(n+255)/256,256,0,stream>>>(pixels.ptr,n,depth.ptr,image.ptr,mask.ptr);
+        overlay<<<(n+255)/256,256,0,stream>>>(pixels.ptr,n,depth.ptr,image.ptr,mask.ptr,sum.ptr,support.ptr);
         return cudaGetLastError()==cudaSuccess;
     }
 
@@ -202,14 +219,16 @@ struct Workspace {
         const int n=view.width*view.height;
         if (!src.resize(count) || !sum.resize(n) || !depth.resize(n) || !image.resize(n) ||
             cudaMemsetAsync(sum.ptr,0,n*sizeof(float4),stream)!=cudaSuccess) return false;
+        if (texture && (!support.resize(n) ||
+            cudaMemsetAsync(support.ptr,0,n*sizeof(float),stream)!=cudaSuccess)) return false;
         initialize<<<(n+255)/256,256,0,stream>>>(depth.ptr,n);
         if (count) {
             if (upload && cudaMemcpyAsync(src.ptr,points,sizeof(Splat)*count,cudaMemcpyHostToDevice,
                                           stream)!=cudaSuccess) return false;
             splat<false><<<(count+127)/128,128,0,stream>>>(src.ptr,count,view,texture!=nullptr,
-                                                           depth.ptr,sum.ptr);
+                                                           depth.ptr,sum.ptr,support.ptr);
             splat<true><<<(count+127)/128,128,0,stream>>>(src.ptr,count,view,texture!=nullptr,
-                                                          depth.ptr,sum.ptr);
+                                                          depth.ptr,sum.ptr,support.ptr);
         }
         resolve<<<(n+255)/256,256,0,stream>>>(sum.ptr,n,image.ptr);
         if (cudaGetLastError()!=cudaSuccess) return false;

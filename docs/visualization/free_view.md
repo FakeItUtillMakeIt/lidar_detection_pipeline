@@ -40,7 +40,7 @@ cd build
 
 ```bash
 ./lidar_app --config ../config/visualization/pipeline_gaussian_view.json
-# 先按 README 准备 FlashOCC 双引擎和 out/flashocc/scene-0103
+# 先按 README 准备 FlashOCC 双引擎和 ../data/replay/flashocc/scene-0103
 ./lidar_app --config ../config/visualization/pipeline_free_view.json
 ```
 
@@ -55,7 +55,7 @@ cd build
 ```bash
 cmake --build build --target lidar_app -j4
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
-    --scene scene-0103 --out build/out/free_view/tracks.json
+    --scene scene-0103 --out data/replay/free_view/tracks.json
 python3 tools/validation/check_configs.py --models-only config/visualization/pipeline_gaussian_online.json
 cd build
 ./lidar_app --config ../config/visualization/pipeline_gaussian_online.json --async
@@ -103,7 +103,7 @@ cd build
 
 ## 占用与规划路径叠加
 
-[规划配置](../../config/integrated/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备 294 档深度引擎，再按 [README](../../README.md#flashocc-原生占用与三维可视化) 生成 `build/out/flashocc/` 下的场景、`tracks.json` 和 FlashOCC 双引擎。六路图像、点云、位姿和目标标注从文件回放。占用预测、六路深度估计、代价地图和 A* 规划在运行时计算。`[FlashOCC]` 日志中的 `inference_ms` 包含传输、图像预处理、两个引擎、鸟瞰投影和类别映射，`total_ms` 还包括六路图像读取与解码。该示例未连接控制器。
+[规划配置](../../config/integrated/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备 294 档深度引擎，再按 [README](../../README.md#flashocc-原生占用与三维可视化) 准备 `data/replay/flashocc/` 下的场景与 `tracks.json`，以及 `model/flashocc/` 下的双引擎。六路图像、点云、位姿和目标标注从文件回放。占用预测、六路深度估计、代价地图和 A* 规划在运行时计算。`[FlashOCC]` 日志中的 `inference_ms` 包含传输、图像预处理、两个引擎、鸟瞰投影和类别映射，`total_ms` 还包括六路图像读取与解码。该示例未连接控制器。
 
 规划示例默认使用 518 × 294 的单目深度输入，给同时运行的 FlashOCC 留出 GPU 时间。需要更多显示细节时可以把 `gaussian_map.depth_engine` 切回 924 × 518，并重新运行实时验收。此设置只影响高斯建图。
 
@@ -159,7 +159,18 @@ CUDA 渲染线程使用独立的非阻塞流。连续采样同一张不可变地
 高斯示例默认使用后方跟车视角。鼠标拖动可以检查侧面，按 O 开启环绕。要录制环绕视频，将 `view3d_mode` 设为 `orbit`，建议同时设置 `view3d_target=[0,0,-0.8]`、`view3d_elevation=28`、`view3d_distance=10`。原有 FlashOCC 配置不受影响。
 
 - `gaussian_map.textured_surfaces` 启用相机纹理。每路相机按宽高各四分之一构建网格，按深度跳变切断三角形。渲染器优先用当前纹理，保留足够近且有邻域支持的高斯点，用邻域颜色填补剩余空洞。无深度图时使用 LiDAR 扫描线插值，远处和楼顶细节会减少。
-- `sensor_height_m` 是雷达到路面的初始高度，示例为 1.84 米。每帧用近处点拟合路面，在局部 3 厘米网格上融合重叠相机颜色。自车盲区最多回用 `history_frames` 帧内的路面纹理，重置位姿时清空。开启纹理时会剔除车身范围内高于路面 0.5 米的自车回波。
+- `sensor_height_m` 是雷达到路面的初始高度，示例为 1.84 米。每帧用近处点拟合路面，在局部 3 厘米网格上融合重叠相机颜色。自车盲区按 `road_history_frames` 保留路面纹理，未设置时沿用 `history_frames`。两套全局建图配置保留 10 帧路面纹理，静态补点仅保留当前帧，重置位姿时清空。开启纹理时会剔除车身范围内高于路面 0.5 米的自车回波。
+- 两套全局建图配置开启 `gaussian_map.temporal_depth`。将上一帧离地激光回波按位姿重投影到当前六路图像，剔除前后帧跟踪框覆盖的回波。仅在深度一致的 5 × 5 邻域内校正纹理网格，更新量超过当前深度的 4% 时跳过。帧号不连续、位姿重置或时间间隔超过 750 ms 时跳过历史校正。日志 `[DepthHistory] refined` 记录被校正的网格点数。该操作只影响显示，不向地图写入估计深度。
+- `gaussian_map.vehicle_texture_frames` 控制车辆纹理历史长度，范围为 0–10 帧，默认关闭。两套全局建图配置设为 5，依赖 `use_tracks` 和 `surface_constraints`。按跟踪 ID 将已着色的激光实测点变换到车辆局部坐标，跳过框底部 15% 的回波。每车以 8 cm 网格保留最多 1024 个样本，重复观测颜色接近时平滑更新。缺帧、时间间隔超过 750 ms、位姿异常、目标丢失或框发生大幅变化时丢弃旧样本。
+- 虚拟相机按最近框面分配像素，在每辆车内分别过滤背面样本、按观测年龄加权并平滑颜色。仅混合当前深度为空且有样本支持的像素，保留已有表面与实测深度。动态纹理只保留在内存中，不进入静态地图、占用或规划。`[VehicleTexture] reused` 统计每帧复用的旧样本，`[VehicleView] painted` 统计每次渲染参与混色的空洞像素数。两者都不代表纹理精度。没有实际观测的车顶仍可能模糊。
+- `gaussian_map.refine_tracks` 在目标自身坐标中融合历史点，用世界航向消除相邻帧检测框的 180° 翻转。断帧、类别改变或任一边长变化超过 1.5 倍时清空对应目标的历史。颜色接近的重复观测按帧平滑位置和颜色。旧点超出当前目标框时隐藏，框内旧点的半径和混合权重随时间衰减。权重参与归一化混色，单独可见的点仍能遮挡后方表面。
+- `gaussian_map.surface_constraints` 需要激光点云、在线深度和相机纹理。将当前回波投到四分之一分辨率的纹理网格，在 24 × 24 网格块内按图像坐标拟合逆深度平面。单一车辆至少需要 6 点，框外立面候选至少需要 10 点。排除混合目标、近共线、残差过大或高度跨度不足的块。校正限于回波投影包围框，保留深度差较大的前景与无效像素。日志 `[SurfaceFit]` 的 `vehicle` 和 `wall` 是每帧校正的网格点数，`wall` 表示立面候选，可能包含其他直立表面。
+- CPU 与 CUDA 都按四个角的深度选择网格对角线，检查每个三角形在屏幕上的横向和纵向跨度。深度不连续或拉伸过大时跳过该三角形。两套全局配置默认开启上述两项优化，均只影响可视化，不改变原始跟踪框或规划结果。
+- 在相机纹理模式下，渲染器检查高斯像素周围八个方向的深度。超过一半的画面内采样点与中心深度差小于 0.25 m 加中心深度的 3.5% 时才保留该像素。这个过滤也会削弱细杆等窄结构。
+- 开启 `gaussian_map.surface_constraints` 且有当前跟踪框时，渲染器将框投影到虚拟视角，计算最近框面深度。比框面远 0.55 m 以上的高斯点、短期背景和关键帧颜色会被排除。当前相机纹理保留，框面深度不写入地图或规划。关闭感知叠加仍执行该检查。任一角点超出深度范围或距相机前向深度不超过 1 m 时跳过该框。跟踪框近似物体轮廓，稀疏区可能出现局部模糊。
+- `rolling.texture_keyframes` 开启后，虚拟相机从 50 m 内的可见地图块读取历史颜色，需要 `surface_budget` 大于 0。跳过当前时间戳和观察方向余弦低于 0.15 的视角。每个空洞像素优先取最近的 10 cm 深度区间，再按视向、相机距离、关键帧质量及点置信度选色。入选点参与颜色金字塔插值，不回写深度、占用或规划。该功能独立于短期背景缓存。日志 `[TextureMap] history` 为可用历史视角数，`[TextureView] seeds` 为去重后直接命中的空洞像素数，`holes` 为插值前空洞像素总数。
+- `gaussian_map.reuse_background` 在两套全局建图配置中默认开启。每隔 3 个网格点从上一帧相机网格采样，要求深度为 2–35 米且相邻四点的深度差均小于中心深度的 3.5%。前后帧跟踪框各外扩 0.4 米，排除框内样本。位姿无效、降级、重置、来源切换、帧号不连续或时间间隔超过 750 ms 时不使用历史背景。
+- 当虚拟视角露出原相机看不到的区域时，渲染器按世界坐标重投影历史背景，仅向空洞提供颜色。多尺度补洞先在半分辨率累积颜色和权重，只在空洞位置插值恢复原始分辨率。以视图深度的三次方加权，深度限制在 2–35 米，优先延续较远的背景。关闭 `reuse_background` 后只使用当前画面的多尺度补洞。补洞不修改深度，不向地图添加点，也不把补出的颜色传给下一帧。大面积缺少观测时仍有模糊。
 - `free_view_visualizer` 的 `view3d_ego_vehicle` 绘制约 4.6 米长的示意车和接地阴影。`view3d_supersample` 取 1 或 2，取 2 时高斯画面的宽高各放大一倍再缩回，内部宽高各不超过 4096。交互时建议取 1。要恢复纯高斯点显示，可关闭 `textured_surfaces` 与 `view3d_ego_vehicle` 并设置 `view3d_supersample=1`。
 - 远景深度在 35 米以外经过压缩，天空、首帧盲区和缺失的表面会近似显示。大角度侧视、反光车辆、细杆和移动目标边缘可能拉伸或闪烁。纹理、填补颜色与自车模型只用于显示，不进入 PLY、检测或规划。
 
@@ -169,9 +180,9 @@ CUDA 渲染线程使用独立的非阻塞流。连续采样同一张不可变地
 
 ```bash
 python3 tools/nuscenes/free_view_tracks.py ~/dataset/nuscenes \
-    --scene scene-0103 --out build/out/free_view/tracks.json
+    --scene scene-0103 --out data/replay/free_view/tracks.json
 python3 tools/nuscenes/free_view_depth.py ~/dataset/nuscenes/prepared/scene-0103 \
-    --out build/out/free_view/depth --surface-dir build/out/free_view/quality \
+    --out data/replay/free_view/depth --surface-dir data/replay/free_view/quality \
     --size 518 --stride 10 --device cuda
 cd build
 ./lidar_app --config ../config/visualization/pipeline_gaussian_replay.json

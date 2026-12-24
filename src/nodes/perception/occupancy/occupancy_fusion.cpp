@@ -1,3 +1,4 @@
+#include "ground_profile.h"
 #include "nodes/registry/configured_node.h"
 #include "3rd_party/log_mgr/log_mgr.h"
 
@@ -46,38 +47,6 @@ uint8_t completion(const Grid& s, float x, float y, float z) {
 
 // Track the lowest continuous surface outwards in 3-degree sectors. The
 // height prior initializes each sector, not every tile on a sloping road.
-class Ground {
-    static constexpr int sectors = 120, ranges = 80;
-    std::vector<float> heights_ = std::vector<float>(sectors*ranges, INFINITY);
-
-public:
-    static int index(float x, float y) {
-        const int sector = std::clamp(int(std::atan2(y,x)*(sectors/6.2831853f)+sectors/2),0,sectors-1);
-        const int range = std::min(int(std::sqrt(x*x+y*y)),ranges-1);
-        return sector*ranges+range;
-    }
-    void observe(int index, float z) {
-        heights_[index] = std::min(heights_[index], z);
-    }
-    void fit(float height) {
-        for (int sector=0; sector<sectors; ++sector) {
-            float ground = -height;
-            int prev = 0;
-            for (int r=0; r<ranges; ++r) {
-                auto& z = heights_[sector*ranges+r];
-                // Bridge gaps between laser rings, limiting rise across occlusions.
-                const float limit = .05f + .09f*std::min(r-prev, 7);
-                if (std::abs(z-ground) <= limit) {
-                    ground = z;
-                    prev = r;
-                }
-                z = ground;
-            }
-        }
-    }
-    float operator[](int index) const { return heights_[index]; }
-};
-
 struct Evidence {
     uint8_t hits = 0, rays = 0;
     bool near_hit = false;
@@ -88,7 +57,7 @@ struct Stats {
 };
 
 struct Measurements {
-    Ground ground;
+    GroundProfile ground;
     std::vector<Evidence> cells;
     double ray_ms = 0;
 };
@@ -185,7 +154,7 @@ private:
         returns.reserve(cloud.points.size());
         for (const auto& p : cloud.points) {
             if (!(std::abs(p.x)<150 && std::abs(p.y)<150 && std::abs(p.z)<30) || ego(p.x,p.y)) continue;
-            const int index = Ground::index(p.x,p.y);
+            const int index = GroundProfile::index(p.x,p.y);
             returns.push_back({p,index});
             if (p.z > -height_-2.f) ground.observe(index,p.z);
         }
@@ -255,7 +224,7 @@ private:
             const float xc = g.origin_x+(x+.5f)*step, yc = g.origin_y+(y+.5f)*step;
             const float zc = g.origin_z+(z+.5f)*step;
             if (!g.evidence[i] && (!weak || cells[i].rays || ego(xc,yc) ||
-                zc <= ground[Ground::index(xc,yc)]+clearance_)) continue;
+                zc <= ground[GroundProfile::index(xc,yc)]+clearance_)) continue;
             const auto label = completion(*ssc,xc,yc,zc);
             if (!label) continue;
             cls = label;

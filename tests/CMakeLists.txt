@@ -11,6 +11,12 @@ lidar_test(localization pose_estimator_node)
 lidar_test(mapping temporal_map_types)
 lidar_test(mapping temporal_occupancy_map)
 lidar_test(mapping temporal_map_nodes)
+if(SQLite3_FOUND)
+    lidar_test(mapping global_map)
+    if(WITH_FREE_VIEW)
+        target_compile_definitions(test_global_map PRIVATE TEST_PHOTO_CUDA)
+    endif()
+endif()
 if(WITH_DETECTION)
     lidar_test(detection pointpillar_buffers lidar_inference)
     add_executable(test_second integration/test_second_detailed.cpp)
@@ -49,11 +55,17 @@ endif()
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME runtime_layout
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/core/test_runtime_layout.py)
     add_test(NAME pipeline_configs
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/validation/check_configs.py)
     add_test(NAME dynamic_metrics
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/planning/test_dynamic_metrics.py)
-    set_tests_properties(dynamic_metrics PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME pose_graph
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/localization/test_pose_graph.py)
+    add_test(NAME surface_rgb
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/unit/mapping/test_surface_rgb.py)
+    set_tests_properties(dynamic_metrics pose_graph surface_rgb PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # Exercise the pipeline with stand-in nodes, without loading lidar_nodes or CUDA.

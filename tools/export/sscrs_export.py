@@ -38,7 +38,7 @@ from pathlib import Path
 MAGIC = b"SSCR"
 VERSION = 1
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SSCRS_REF_ROOT = REPO_ROOT / "build" / "sscrs_ref" / "SSC-RS"
+SSCRS_REF_ROOT = REPO_ROOT / "external" / "sscrs_ref" / "SSC-RS"
 
 DENSE_INPUT_SHAPES = (
     ("occupancy", (1, 1, 32, 256, 256)),
@@ -145,7 +145,7 @@ def load_dense_model(weights_path: Path, torch):
         raise ValueError(f"Checkpoint {weights_path} does not contain a 'config_dict'")
 
     cfg = copy.deepcopy(checkpoint["config_dict"])
-    asset_dir = REPO_ROOT / "build" / "sscrs_assets"
+    asset_dir = REPO_ROOT / "assets" / "sscrs_assets"
     cfg["DATASET"]["DATA_ROOT"] = str(
         asset_dir / "SemanticKITTI" / "dataset" / "sequences"
     )

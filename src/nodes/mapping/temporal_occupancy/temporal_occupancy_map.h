@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "lidar_core/messages/packet.h"
+#include "nodes/mapping/storage/global_map_store.h"
 #include "lidar_core/messages/temporal_map_types.hpp"
 
 namespace lidar_core {
@@ -20,15 +21,18 @@ public:
         const core::OccupancyPacket& occupancy,
         const core::EgoPosePacket& pose,
         core::TemporalMapStats* stats = nullptr,
-        const core::CameraColorObservation* camera = nullptr);
+        const core::CameraColorObservation* camera = nullptr,
+        const core::PointCloudPacket* cloud = nullptr);
 
     std::shared_ptr<const core::TemporalOccupancySnapshot> updateWithCameras(
         const core::OccupancyPacket& occupancy,
         const core::EgoPosePacket& pose,
         core::TemporalMapStats* stats,
-        const std::vector<core::CameraColorObservation>& cameras);
+        const std::vector<core::CameraColorObservation>& cameras,
+        const core::PointCloudPacket* cloud = nullptr);
 
     void reset();
+    void flush() { if (store_) store_->flush(); }
 
     const core::TemporalMapConfig& config() const { return config_; }
     bool initialized() const { return initialized_; }
@@ -41,7 +45,8 @@ private:
         const core::OccupancyPacket& occupancy,
         const core::EgoPosePacket& pose,
         core::TemporalMapStats* stats,
-        const std::vector<core::CameraColorObservation>& cameras);
+        const std::vector<core::CameraColorObservation>& cameras,
+        const core::PointCloudPacket* cloud = nullptr);
 
     size_t cellIndex(int x, int y, int z) const;
     bool worldToCell(float wx, float wy, float wz, int& ix, int& iy, int& iz) const;
@@ -53,6 +58,7 @@ private:
                          core::TemporalMapStats& stats);
 
     core::TemporalMapConfig config_;
+    std::unique_ptr<GlobalMapStore> store_;
     bool initialized_ = false;
     int width_ = 0;
     int height_ = 0;
