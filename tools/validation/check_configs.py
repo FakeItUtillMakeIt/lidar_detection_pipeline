@@ -51,6 +51,10 @@ def validate(config, work_dir, models_only=False):
         for key in required:
             if not params.get(key):
                 raise ValueError(f"missing {name}.{key}")
+        if kind == "gaussian_map" and params.get("surface_constraints") and (
+                not params.get("depth_engine") or not params.get("textured_surfaces") or
+                params.get("geometry_source", "lidar") != "lidar"):
+            raise ValueError(f"{name} surface_constraints requires textured LiDAR and online depth")
         if params.get("depth_engine") and (params.get("depth_dir") or params.get("surface_dir")):
             raise ValueError(f"{name} mixes online and cached depth")
         if work_dir is None:
@@ -134,6 +138,10 @@ def validate(config, work_dir, models_only=False):
         if kind == "temporal_occupancy_map" and params[name].get("lidar_geometry"):
             if not params[name].get("global_map_path") or params[name].get("resolution") != .4:
                 raise ValueError(f"{name} needs a 0.4 m global map")
+        if kind == "temporal_occupancy_map":
+            limit = params[name].get("texture_keyframes", 0)
+            if type(limit) is not int or not 0 <= limit <= 8 or (limit and not params[name].get("online_rgb")):
+                raise ValueError(f"{name} needs texture_keyframes in 0..8 and online_rgb when enabled")
         if kind == "temporal_occupancy_map" and params[name].get("online_rgb"):
             cfg = params[name]
             if (not cfg.get("lidar_geometry") or cfg.get("enable_color") or

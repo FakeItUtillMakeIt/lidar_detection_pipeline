@@ -38,6 +38,7 @@ struct TemporalMapConfig {
     bool lidar_geometry = false;
     bool online_rgb = false;
     int surface_budget = 0;
+    int texture_keyframes = 0;
     std::string global_map_path;
     std::string map_frame;
 

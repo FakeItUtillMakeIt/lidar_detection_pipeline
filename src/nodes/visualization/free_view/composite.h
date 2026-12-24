@@ -6,10 +6,13 @@
 
 namespace lidar_core::nodes::view {
 
+float textureScore(const core::TextureKeyframe& frame, const cv::Vec3f& eye);
+
 MeshView meshView(const Render3DConfig& view);
 
 void composite(const Render3DConfig& view, const core::TemporalOccupancyPacket& pose,
                const CameraSurfaces* surfaces, bool vehicle, cv::Mat1b from_map, cv::Mat& img, cv::Mat1f& depth,
-               const Perception* perception, Layers layers);
+               const Perception* perception, Layers layers,
+               const std::vector<core::TextureViews>& tiles = {});
 
 } // namespace lidar_core::nodes::view

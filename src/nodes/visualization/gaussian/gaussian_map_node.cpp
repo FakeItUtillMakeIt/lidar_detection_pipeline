@@ -79,7 +79,8 @@ public:
         : Node("GaussianMap"),
           options_{p.value("voxel_m",.05f),p.value("radius_m",.085f),
                    p.value("range_m",60.f),p.value("history_frames",12),
-                   p.value("object_frames",3),p.value("max_points",800000)},
+                   p.value("object_frames",3),p.value("max_points",800000),
+                   p.value("refine_tracks",false)},
           map_(options_), tracked_(p.value("use_tracks",false)),
           supplement_(p.value("depth_dir","")) {
         const auto source=p.value("geometry_source","lidar");
@@ -96,6 +97,13 @@ public:
             throw std::invalid_argument("depth_in_map_worker requires depth_engine");
         if (!engine_path_.empty() && (!supplement_.empty() || !surface_dir_.empty()))
             throw std::invalid_argument("depth_engine conflicts with cached depth_dir/surface_dir");
+        constrain_=p.value("surface_constraints",false);
+        reuse_background_=p.value("reuse_background",false);
+        temporal_depth_=p.value("temporal_depth",false);
+        if (constrain_ && (engine_path_.empty() || from_occupancy_ || !p.value("textured_surfaces",false)))
+            throw std::invalid_argument("surface_constraints requires textured LiDAR and online depth");
+        road_history_=p.value("road_history_frames",options_.history);
+        if (road_history_<1) throw std::invalid_argument("invalid road_history_frames");
         textured_=p.value("textured_surfaces",false);
         sensor_height_=p.value("sensor_height_m",1.84f);
         if (!(sensor_height_>0 && sensor_height_<=10))
@@ -157,6 +165,8 @@ public:
 #endif
         map_.clear();
         road_={};
+        depth_history_={};
+        background_={};
         pending_.clear();
         last_.reset();
     }
@@ -207,6 +217,7 @@ public:
             finishMap();
             map_.clear();
             road_={};
+            depth_history_={};
         }
         if (!pose.valid || !core::isFiniteTransform(pose.transform)) return;
         // The caller is the map producer. Pace complete inputs only, never
@@ -333,9 +344,18 @@ private:
         else if (!replay_.empty()) boxes=replay_[id];
         // Map and renderer use PointPillars order (w=dx, l=dy).
         if (length_x_) for (auto& box:boxes) std::swap(box.w,box.l);
+        if (temporal_depth_) {
+            const size_t refined=depth_history_.refine(result.surface_cm,cameras,*frame.cloud,pose,
+                                                       boxes,sensor_height_);
+            LOG_INFO_FMT("[DepthHistory] frame={} refined={}",id,refined);
+        }
         // Map integration and the current-frame mesh share immutable input,
         // but own disjoint state. Join before releasing the camera buffers.
         auto buildMesh=[&] {
+            if (constrain_) {
+                auto stats=constrainSurfaces(result.surface_cm,cameras,frame.cloud->points,boxes,sensor_height_);
+                LOG_INFO_FMT("[SurfaceFit] frame={} vehicle={} wall={}",id,stats.vehicle,stats.wall);
+            }
             cv::Mat depth=result.surface_cm;
             if (!surface_dir_.empty() && cameras.size()==cameras_->cameraCount()) {
                 const auto file=std::filesystem::path(surface_dir_)/cv::format("%06llu.png",
@@ -344,7 +364,9 @@ private:
             }
             auto surfaces=std::make_shared<CameraSurfaces>(buildSurfaces(
                 cameras,frame.cloud->points,pose.transform,depth,sensor_height_));
-            road_.update(*surfaces,pose.transform,cameras,id,options_.history);
+            if (constrain_) surfaces->setOccluders(pose.transform,boxes);
+            if (reuse_background_) background_.update(*surfaces,pose,boxes);
+            road_.update(*surfaces,pose.transform,cameras,id,road_history_);
             return surfaces;
         };
         std::future<std::shared_ptr<CameraSurfaces>> mesh;
@@ -370,6 +392,10 @@ private:
     MapOptions options_;
     GaussianMap map_;
     RoadMemory road_;
+    int road_history_;
+    bool temporal_depth_, constrain_, reuse_background_;
+    BackgroundMemory background_;
+    DepthHistory depth_history_;
     bool tracked_, textured_, length_x_, from_occupancy_, worker_depth_;
     float sensor_height_;
     std::string surface_dir_;

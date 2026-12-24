@@ -190,6 +190,16 @@ if (work/'map.sqlite3').exists() or any('global_map_path' in n['params'] for n i
                     int(c) and int(t) and 0 < int(n) <= cfg['surface_budget'] for _, c, t, n in surfaces):
                 raise SystemExit('Incomplete color fusion or invalid measured splat budget')
             print(f'RGB tiles={rgb} max measured splats={max(int(r[3]) for r in surfaces)}')
+            if cfg.get('texture_keyframes'):
+                texture_rows = db.execute('SELECT COUNT(*),COUNT(DISTINCT stamp_ns),MAX(length(samples)) '
+                                  'FROM texture_views GROUP BY x,y,z').fetchall()
+                hits = re.findall(r'\[TextureView\] selected=\d+ seeds=(\d+) holes=(\d+)', log)
+                if not texture_rows or any(n != unique or n > cfg['texture_keyframes'] or size > 16384
+                                   for n, unique, size in texture_rows):
+                    raise SystemExit('Invalid texture history')
+                if not any(int(x) for x, _ in hits) or any(int(x) > int(y) for x, y in hits):
+                    raise SystemExit('Missing or invalid historical texture projections')
+                print(f'Texture tiles={len(texture_rows)} mean direct hits={sum(int(x) for x,_ in hits)/len(hits):.1f}')
     restored = re.findall(r'\[GlobalMap\] frame=\d+ restored=([1-9]\d*)', log)
     if poses != count or not tiles or (count > 40 and not restored):
         raise SystemExit('Incomplete global map or missing tile reloads')
@@ -207,6 +217,13 @@ if any(n['type'] == 'detection_infer' for n in params):
     if [int(row[0]) for row in rows] != list(range(count)):
         raise SystemExit('Expected first rendered output for each of the detection snapshots')
 mapping = next(n['params'] for n in params if n['type'] == 'gaussian_map')
+if mapping.get('surface_constraints'):
+    fits = re.findall(r'\[SurfaceFit\] frame=(\d+) vehicle=(\d+) wall=(\d+)', log)
+    if [int(row[0]) for row in fits] != list(range(count)) or not all(
+            any(int(row[i]) for row in fits) for i in (1, 2)):
+        raise SystemExit('Missing vehicle or facade corrections')
+    print(f'Surface fit frames with vehicle support={sum(int(row[1]) > 0 for row in fits)} '
+          f'wall support={sum(int(row[2]) > 0 for row in fits)}')
 if 'depth_engine' in mapping:
     estimated = re.findall(r'\[DepthTRT\] frame=(\d+) fitted=6 ', log)
     consumed = re.findall(r'\[GaussianMap\] frame=(\d+) cameras=6 raw=\d+ depth=[1-9]\d* ', log)

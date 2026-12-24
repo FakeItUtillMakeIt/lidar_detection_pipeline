@@ -41,13 +41,13 @@ __global__ void splat(const Splat* points,int count,MeshView view,bool textured,
     for (int y=p.y0; y<=p.y1; ++y) {
         for (int x=p.x0; x<=p.x1; ++x) {
             const float dx=x-p.u, dy=y-p.v;
-            const float d=(dx*dx+dy*dy)*p.inv_variance;
+            const float d=gaussianDistance(p,dx,dy);
             if (d > 6.25f) continue;
             const int k=y*view.width+x;
             if constexpr (!blend) {
                 atomicMin(reinterpret_cast<unsigned*>(depth+k), __float_as_uint(p.depth));
             } else if (p.depth <= depth[k]+p.tolerance) {
-                const float a=expf(-.5f*d);
+                const float a=p.opacity*expf(-.5f*d);
                 atomicAdd(&sum[k].x, a*p.b);
                 atomicAdd(&sum[k].y, a*p.g);
                 atomicAdd(&sum[k].z, a*p.r);
@@ -110,14 +110,17 @@ __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
     const int id=blockIdx.x*blockDim.x+threadIdx.x;
     const int i=id/2;
     if (i>=count || i%w==0 || (i/w)%h==0) return;
-    const auto a=screen[i-w-1], b=screen[(id&1)?i-1:i-w], c=screen[i];
+    const bool flip=!road && flipDiagonal(screen[i-w-1].source_z,screen[i-w].source_z,
+                                          screen[i-1].source_z,screen[i].source_z);
+    const auto a=screen[flip?i-w:i-w-1], c=screen[flip?i-1:i];
+    const auto b=screen[flip?((id&1)?i:i-w-1):((id&1)?i-1:i-w)];
     if (!a.z || !b.z || !c.z) return;
     if (!road) {
         const float nearest=fminf(a.source_z,fminf(b.source_z,c.source_z));
         if (fmaxf(a.source_z,fmaxf(b.source_z,c.source_z))>
             nearest*(nearest>20.f?1.2f:1.085f)) return;
         const float span=fmaxf(12.f,view.focal*.02f);
-        if (w>64 && (fabsf(a.x-c.x)>span || fabsf(a.y-c.y)>span)) return;
+        if (w>64 && (stretched(a.x,b.x,c.x,span) || stretched(a.y,b.y,c.y,span))) return;
     }
     const int left=__float2int_ru(fmaxf(0,fminf(a.x,fminf(b.x,c.x))));
     const int top=__float2int_ru(fmaxf(0,fminf(a.y,fminf(b.y,c.y))));

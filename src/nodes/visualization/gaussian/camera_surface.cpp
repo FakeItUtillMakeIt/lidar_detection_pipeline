@@ -3,6 +3,24 @@
 #include <algorithm>
 
 namespace lidar_core::nodes::view {
+void CameraSurfaces::setOccluders(const core::Transform4f& pose,
+                                  const std::vector<core::Detection>& boxes) {
+    occluders.clear();
+    for (const auto& b : boxes) {
+        if (b.track_id < 0 || !(b.w > 0 && b.l > 0 && b.h > 0) ||
+            !std::isfinite(b.x+b.y+b.z+b.w+b.l+b.h+b.rt)) continue;
+        const float c = std::cos(b.rt), s = std::sin(b.rt);
+        auto& corners = occluders.emplace_back();
+        for (int i = 0; i < 8; ++i) {
+            const float dx = (i&1 ? .5f : -.5f)*b.w, dy = (i&2 ? .5f : -.5f)*b.l;
+            auto& p = corners[i];
+            core::transformPoint(pose, b.x+c*dx-s*dy, b.y+s*dx+c*dy, b.z+(i&4 ? .5f : -.5f)*b.h,
+                                 p[0],p[1],p[2]);
+        }
+    }
+}
+
+
 namespace {
 
 // Fit z = ax + by + c near the wheel tracks. Suppress curbs and obstacles.
@@ -118,6 +136,52 @@ CameraSurfaces buildSurfaces(const std::vector<core::CameraColorObservation>& ca
     out.grids.erase(std::remove_if(out.grids.begin(),out.grids.end(),
                                    [](const auto& grid){ return grid.empty(); }),out.grids.end());
     return out;
+}
+
+void BackgroundMemory::update(CameraSurfaces& out,const core::EgoPosePacket& pose,
+                              const std::vector<core::Detection>& boxes) {
+    // Only the immediately preceding measured frame may seed disocclusions.
+    out.background.clear();
+    if (!pose.reset_map && pose.valid && !pose.degraded && pose.frame_id==last_.frame_id+1 &&
+        last_.valid && last_.source==pose.source && pose.timestamp_ns>last_.timestamp_ns &&
+        pose.timestamp_ns-last_.timestamp_ns<=750000000)
+        out.background=std::move(previous_);
+    previous_.clear();
+    last_=pose;
+    if (!pose.valid || pose.degraded) return;
+
+    const auto& t=pose.transform;
+    struct Mask { float x,y,z,c,s,w,l,h; };
+    std::vector<Mask> masks;
+    for (const auto& b:boxes)
+        masks.push_back({b.x,b.y,b.z,std::cos(b.rt),std::sin(b.rt),
+                         b.w*.5f+.4f,b.l*.5f+.4f,b.h*.5f+.4f});
+    auto tracked=[&](const SurfaceVertex& v) {
+        const auto q=v.world-cv::Vec3f(t[3],t[7],t[11]);
+        const float u=t[0]*q[0]+t[4]*q[1]+t[8]*q[2];
+        const float w=t[1]*q[0]+t[5]*q[1]+t[9]*q[2];
+        const float z=t[2]*q[0]+t[6]*q[1]+t[10]*q[2];
+        for (const auto& b:masks) {
+            const float x=u-b.x,y=w-b.y;
+            if (std::abs(z-b.z)<b.h && std::abs(b.c*x+b.s*y)<b.w &&
+                std::abs(b.c*y-b.s*x)<b.l) return true;
+        }
+        return false;
+    };
+    auto& bg=out.background;
+    bg.erase(std::remove_if(bg.begin(),bg.end(),tracked),bg.end());
+    const int w=out.width,h=out.height;
+    previous_.reserve(size_t(w)*h*out.grids.size()/9);
+    for (const auto& grid:out.grids) {
+        for (int y=1;y<h-1;y+=3) for (int x=1;x<w-1;x+=3) {
+            const int i=y*w+x;
+            const auto& v=grid[i];
+            if (!(v.camera_z>2 && v.camera_z<35)) continue;
+            auto close=[&](int j){return std::abs(grid[j].camera_z-v.camera_z)<.035f*v.camera_z;};
+            if (close(i-1) && close(i+1) && close(i-w) && close(i+w) && !tracked(v))
+                previous_.push_back(v);
+        }
+    }
 }
 
 // Sample a local road texture in metres. Blend camera borders and reuse earlier

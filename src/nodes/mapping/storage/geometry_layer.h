@@ -10,6 +10,8 @@
 #include "lidar_core/messages/temporal_map_types.hpp"
 #include "sqlite_tiles.h"
 #include "surface_color.h"
+#include "surface_plane.h"
+#include "texture_views.h"
 
 namespace lidar_core::nodes::storage {
 // Geometry shares tile boundaries, never semantic labels or confidence.
@@ -34,12 +36,29 @@ inline TileKey tileKey(const TileKey& c) {
 }
 
 struct GeometryTile {
+    TileTextures textures;
     struct Index {
         size_t offset;
         uint64_t scan;
     };
     std::vector<Sample> samples;
     std::vector<SurfaceColor> colors;
+    // A 12.8 x 12.8 x 6.4 m tile contains 16 x 16 x 8 local plane patches.
+    std::array<uint16_t,2048> patches{};
+    std::vector<SurfacePlane> planes;
+    std::vector<uint16_t> plane_index;
+
+    void addPlaneSample(const TileKey& c, const core::PointXYZI& point) {
+        const unsigned slot = ((unsigned(c[0]) & 120) << 4) |
+                              (unsigned(c[1]) & 120) | ((unsigned(c[2]) & 56) >> 3);
+        auto& id = patches[slot];
+        if (!id) {
+            planes.emplace_back();
+            id = uint16_t(planes.size());
+        }
+        planes[id-1].add(point);
+        plane_index.push_back(id-1);
+    }
     std::unordered_map<unsigned, Index> index;
     bool dirty = false;
     // Rebuild the display mask once per coarse cell, not once per return.
@@ -59,7 +78,10 @@ struct GeometryTile {
         return ((unsigned(c[0]) & 127) << 13) | ((unsigned(c[1]) & 127) << 6) |
                (unsigned(c[2]) & 63);
     }
-    void load(sqlite3_stmt* stmt, const TileKey& id) {
+    void load(sqlite3_stmt* stmt, const TileKey& id, int limit) {
+        textures.load(sqlite3_db_handle(stmt), id, limit, [](const core::TextureSample& p) {
+            return tileKey(fineCell({p.x, p.y, p.z, 0}));
+        });
         const int bytes = sqlite3_column_bytes(stmt, 0);
         if (bytes <= 0 || bytes % sizeof(Sample) || bytes > int((1 << 20) * sizeof(Sample)))
             throw std::runtime_error("Invalid LiDAR tile size");
@@ -75,22 +97,25 @@ struct GeometryTile {
         for (size_t i = 0; i < samples.size(); ++i) {
             auto c = fineCell(samples[i].point);
             addCoarse(c);
+            addPlaneSample(c, samples[i].point);
             if (tileKey(c) != id || !samples[i].frames ||
                 !std::isfinite(samples[i].point.intensity) ||
                 !index.emplace(key(c), Index{i, 0}).second)
                 throw std::runtime_error("Invalid LiDAR tile");
         }
     }
-    bool observe(const TileKey& c, const core::PointXYZI& point, uint64_t scan, const Observation* color) {
+    bool observe(const TileKey& c, const core::PointXYZI& point, uint64_t scan, const Observation* color, bool record) {
         auto [it, inserted] = index.try_emplace(key(c), Index{samples.size(), scan});
         if (inserted) {
             samples.push_back({point, 1});
+            addPlaneSample(c, point);
         } else {
             if (it->second.scan == scan) return false;
             it->second.scan = scan;
             auto& n = samples[it->second.offset].frames;
             if (n < UINT32_MAX) ++n;
         }
+        if (record && color && color->weight) textures.add(point, *color);
         if (color || !colors.empty()) {
             if (colors.size() != samples.size()) colors.resize(samples.size());
             if (color) colors[it->second.offset].fuse(*color);
@@ -117,7 +142,7 @@ class GeometryLayer {
                     support_[s.index(i, j, k)] = 1;
     }
 
-    void recenter(sqlite3* db, const Snapshot& s, Box b) {
+    void recenter(sqlite3* db, const Snapshot& s, Box b, int keyframes) {
         // The previous window was committed by enter(). Fetch the one-cell
         // halo too, so returns across a tile seam also support this window.
         window_ = b;
@@ -140,7 +165,7 @@ class GeometryLayer {
             if (added) {
                 for (int i = 0; i < 3; ++i) fetch.bind(i + 1, id[i]);
                 if (!fetch.row()) throw std::runtime_error("Missing geometry tile");
-                it->second.load(fetch.get(), id);
+                it->second.load(fetch.get(), id, keyframes);
                 fetch.reset();
             }
             for (const auto& cell : it->second.coarse) mark(cell, s);
@@ -150,9 +175,9 @@ class GeometryLayer {
 public:
     void integrate(sqlite3* db, Snapshot& s, const core::EgoPosePacket& pose,
                    const std::vector<core::PointXYZI>& points,
-                           const std::vector<core::CameraColorObservation>* cameras, int budget) {
+                           const std::vector<core::CameraColorObservation>* cameras, int budget, int keyframes) {
         const Box b = bounds(s);
-        if (!scan_ || b.x != window_.x || b.y != window_.y || b.z != window_.z) recenter(db, s, b);
+        if (!scan_ || b.x != window_.x || b.y != window_.y || b.z != window_.z) recenter(db, s, b, keyframes);
         ++scan_;
         Statement read(db, "SELECT samples,colors FROM geometry_tiles LEFT JOIN rgb_tiles "
                               "USING(x,y,z) WHERE x=? AND y=? AND z=?");
@@ -170,18 +195,28 @@ public:
             auto [it, added] = cache_.try_emplace(id);
             if (added) {
                 for (int i = 0; i < 3; ++i) read.bind(i + 1, id[i]);
-                if (read.row()) it->second.load(read.get(), id);
+                if (read.row()) it->second.load(read.get(), id, keyframes);
                 read.reset();
             }
             const auto* color = cameras ? &colors[i] : nullptr;
             if (color && color->weight) ++colored;
-            if (it->second.observe(c, q, scan_, color)) mark(it->second.coarse.back(), s);
+            if (it->second.observe(c, q, scan_, color, keyframes > 0)) mark(it->second.coarse.back(), s);
             ++accepted;
         }
         if (cameras) {
             const auto visible = render(s, pose, size_t(budget));
-            LOG_INFO_FMT("[SurfaceRGB] frame={} colored={} tiles={} splats={}", pose.frame_id,
-                         colored, visible, s.surface_splats.size());
+            if (keyframes) {
+                size_t history = 0;
+                for (const auto& views : s.texture_tiles) history += views.size();
+                for (auto& entry : cache_) entry.second.textures.finish(pose, keyframes);
+                LOG_INFO_FMT("[TextureMap] frame={} tiles={} history={}", pose.frame_id,
+                             s.texture_tiles.size(), history);
+            }
+            const auto& splats = s.surface_splats;
+            const auto oriented = std::count_if(splats.begin(), splats.end(),
+                [](const auto& p) { return p.nx || p.ny || p.nz; });
+            LOG_INFO_FMT("[SurfaceRGB] frame={} colored={} tiles={} splats={} oriented={}",
+                         pose.frame_id, colored, visible, splats.size(), oriented);
         }
         s.lidar_support = support_;
         LOG_INFO_FMT("[Geometry] frame={} returns={} active_tiles={}", pose.frame_id, accepted,
@@ -201,6 +236,10 @@ public:
             float dz = (id[2]+.5f)*6.4f - pose.transform[11];
             float d = std::sqrt(dx*dx + dy*dy + dz*dz);
             if (d > 50) continue;
+            core::TextureViews history;
+            for (const auto& f : tile.textures.views)
+                if (f->timestamp_ns != pose.timestamp_ns) history.push_back(f);
+            if (!history.empty()) s.texture_tiles.push_back(std::move(history));
             size_t stride = d < 18 ? 1 : d < 32 ? 3 : 8;
             visible.push_back({d, &tile, stride});
             total += (tile.samples.size()+stride-1)/stride;
@@ -218,6 +257,7 @@ public:
                 const auto& c = tile.colors[j];
                 if (!c.weight) continue;
                 out.push_back({p.x, p.y, p.z, radius, c.r, c.g, c.b});
+                tile.planes[tile.plane_index[j]].orient(out.back());
             }
         }
         return visible.size();
@@ -227,6 +267,7 @@ public:
         Statement rgb(db, "INSERT OR REPLACE INTO rgb_tiles VALUES(?,?,?,?)");
         Statement put(db, "INSERT OR REPLACE INTO geometry_tiles VALUES(?,?,?,?)");
         for (const auto& [id, tile] : cache_) {
+            tile.textures.write(db, id);
             if (!tile.dirty) continue;
             for (int i = 0; i < 3; ++i) put.bind(i + 1, id[i]);
             check(db,
@@ -244,6 +285,7 @@ public:
     void committed() {
         for (auto it = cache_.begin(); it != cache_.end();) {
             const auto& id = it->first;
+            it->second.textures.dirty = false;
             it->second.dirty = false;
             if (id[0] < tileOf(window_.x, side) - 1 || id[0] > tileOf(window_.ex, side) + 1 ||
                 id[1] < tileOf(window_.y, side) - 1 || id[1] > tileOf(window_.ey, side) + 1 ||

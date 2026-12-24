@@ -85,6 +85,7 @@ public:
             ready.scene->pose.pose_source!=ready.map->pose_source)
             throw std::runtime_error("Local map and Gaussian pose mismatch");
         if (ready.scene->reset_map) trail_.clear();
+        ready.scene->texture_tiles = ready.map->snapshot->texture_tiles;
         const auto& anchors = ready.map->snapshot->surface_splats;
         if (!anchors.empty()) {
             auto combined = std::make_shared<Points>();

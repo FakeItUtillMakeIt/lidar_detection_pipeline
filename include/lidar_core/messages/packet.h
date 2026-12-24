@@ -285,6 +285,19 @@ public:
     std::vector<std::array<float, 2>> road_reference;
 };
 
+// One immutable view of a tile. Colours are from this scan, not the fused RGB layer.
+struct TextureSample {
+    float x, y, z;
+    uint8_t r, g, b, quality;
+};
+struct TextureKeyframe {
+    uint64_t timestamp_ns;
+    std::array<float,3> eye, center;
+    float quality;
+    std::vector<TextureSample> samples;
+};
+using TextureViews = std::vector<std::shared_ptr<const TextureKeyframe>>;
+
 // 时序局部占用地图快照 (world 坐标系)
 struct TemporalOccupancySnapshot {
     int width = 0;
@@ -299,6 +312,7 @@ struct TemporalOccupancySnapshot {
     // Optional 3x3x3 neighbourhood of measured returns, independent of classes.
     std::vector<uint8_t> lidar_support;
     std::vector<SurfaceSplat> surface_splats;
+    std::vector<TextureViews> texture_tiles;
     std::vector<uint8_t> color_valid;  // Phase 2 预留: numel
 
     size_t index(int x, int y, int z) const {

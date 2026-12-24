@@ -4,5 +4,8 @@ namespace lidar_core::core {
 struct SurfaceSplat {
     float x, y, z, radius;
     unsigned char r, g, b;
+    // World-space unit normal scaled by 127. Zero means unconstrained.
+    signed char nx = 0, ny = 0, nz = 0;
+    unsigned char opacity = 255;
 };
 }  // namespace lidar_core::core
