@@ -82,6 +82,18 @@ inline bool projectSplat(const Splat& point,const MeshView& view,bool textured,P
             int(fmaxf(0,ceilf(u-r))),int(fminf(view.width-1,u+r)),
             int(fmaxf(0,ceilf(v-r))),int(fminf(view.height-1,v+r)),
             point.b,point.g,point.r,confidence,cutoff};
+    if (point.dense_support>=3) {
+        const float inv=1.f/sqrtf(x*x+y*y+z*z);
+        const float dx=-x*inv-point.mean_direction[0]/127.f;
+        const float dy=-y*inv-point.mean_direction[1]/127.f;
+        const float dz=-z*inv-point.mean_direction[2]/127.f;
+        unsigned char* channels[]={&result.r,&result.g,&result.b};
+        for (int c=0;c<3;++c) {
+            const auto* sh=point.sh+c*3;
+            float change=fmaxf(-12.f,fminf(12.f,sh[0]*dx+sh[1]*dy+sh[2]*dz));
+            *channels[c]=static_cast<unsigned char>(fminf(255.f,fmaxf(0.f,*channels[c]+change+.5f)));
+        }
+    }
     return true;
 }
 

@@ -40,6 +40,10 @@ struct TemporalMapConfig {
     int surface_budget = 0;
     int texture_keyframes = 0;
     bool optimize_splats = false;
+    bool photometric_fit = false;
+    bool photometric_cuda = false;
+    int photometric_keyframes = 0;
+    bool photometric_reference = false;
     std::string global_map_path;
     std::string map_frame;
 

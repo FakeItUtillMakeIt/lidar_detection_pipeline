@@ -17,6 +17,7 @@ struct GaussianPacket : core::BasePacket {
     core::Transform4f world_from_lidar=core::identityTransform();
     std::vector<core::Detection> tracks;
     std::shared_ptr<const Points> points;
+    std::shared_ptr<const Points> dense;
     std::shared_ptr<const CameraSurfaces> surfaces;
     std::shared_ptr<BasePacket> clone() const override {
         return std::make_shared<GaussianPacket>(*this);

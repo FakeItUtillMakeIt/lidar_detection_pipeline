@@ -52,6 +52,12 @@ def validate(config, work_dir, models_only=False):
             if not params.get(key):
                 raise ValueError(f"missing {name}.{key}")
         if kind == "gaussian_map":
+            dense = params.get("dense_splat_budget", 0)
+            keys = params.get("dense_keyframes", 0)
+            if (type(dense) is not int or not 0 <= dense <= 200000 or
+                    type(keys) is not int or not 0 <= keys <= 10 or (keys and not dense) or
+                    (dense and not params.get("surface_constraints"))):
+                raise ValueError(f"{name} invalid dense Gaussian configuration")
             frames = params.get("vehicle_texture_frames", 0)
             if type(frames) is not int or not 0 <= frames <= 10 or (
                     frames and not (params.get("surface_constraints") and params.get("use_tracks"))):
@@ -148,6 +154,18 @@ def validate(config, work_dir, models_only=False):
             if type(optimize) is not bool or (optimize and not (
                     params[name].get("online_rgb") and params[name].get("surface_budget", 0) > 0)):
                 raise ValueError(f"{name} optimize_splats requires online_rgb and a positive surface_budget")
+            fit = params[name].get("photometric_fit", False)
+            if type(fit) is not bool or (fit and not optimize):
+                raise ValueError(f"{name} photometric_fit requires optimize_splats")
+            keys = params[name].get("photometric_keyframes", 0)
+            if type(keys) is not int or not 0 <= keys <= 10 or (keys and not fit):
+                raise ValueError(f"{name} photometric_keyframes requires 0..10 and photometric_fit")
+            gpu = params[name].get("photometric_cuda", False)
+            if type(gpu) is not bool or (gpu and not fit):
+                raise ValueError(f"{name} photometric_cuda requires photometric_fit")
+            reference = params[name].get("photometric_reference", False)
+            if type(reference) is not bool or (reference and not fit):
+                raise ValueError(f"{name} photometric_reference requires photometric_fit")
             limit = params[name].get("texture_keyframes", 0)
             if type(limit) is not int or not 0 <= limit <= 8 or (limit and not params[name].get("online_rgb")):
                 raise ValueError(f"{name} needs texture_keyframes in 0..8 and online_rgb when enabled")

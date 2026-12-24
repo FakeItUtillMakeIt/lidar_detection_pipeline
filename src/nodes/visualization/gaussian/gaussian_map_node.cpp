@@ -1,6 +1,7 @@
 #include "gaussian_map.h"
 #include "nodes/source/replay/track_replay.h"
 #include "camera_surface.h"
+#include "dense_splats.h"
 #include "vehicle_texture.h"
 #include "nodes/visualization/depth/depth_alignment.h"
 #include "nodes/visualization/depth/depth_trt.h"
@@ -99,6 +100,11 @@ public:
         if (!engine_path_.empty() && (!supplement_.empty() || !surface_dir_.empty()))
             throw std::invalid_argument("depth_engine conflicts with cached depth_dir/surface_dir");
         constrain_=p.value("surface_constraints",false);
+        dense_budget_=p.value("dense_splat_budget",0);
+        dense_limit_=p.value("dense_keyframes",0);
+        if (dense_budget_<0 || dense_budget_>200000 || (dense_budget_ && !constrain_) ||
+            dense_limit_<0 || dense_limit_>10 || (dense_limit_ && !dense_budget_))
+            throw std::invalid_argument("Invalid dense Gaussian budget or keyframe settings");
         vehicle_frames_=p.value("vehicle_texture_frames",0);
         if (vehicle_frames_<0 || vehicle_frames_>10 || (vehicle_frames_ && (!constrain_ || !tracked_)))
             throw std::invalid_argument("vehicle_texture_frames requires 0..10, surface_constraints and use_tracks");
@@ -170,6 +176,7 @@ public:
         map_.clear();
         road_={};
         depth_history_={};
+        dense_={};
         background_={};
         pending_.clear();
         last_.reset();
@@ -368,13 +375,26 @@ private:
             }
             auto surfaces=std::make_shared<CameraSurfaces>(buildSurfaces(
                 cameras,frame.cloud->points,pose.transform,depth,sensor_height_));
+            road_.update(*surfaces,pose.transform,cameras,id,road_history_);
+            if (dense_budget_) {
+                const auto begin=Clock::now();
+                auto points=dense_.build(*surfaces,cameras,frame.cloud->points,pose,boxes,dense_budget_,dense_limit_);
+                size_t repeated=0,directional=0;
+                for (const auto& point:points) {
+                    repeated+=point.dense_support>1;
+                    directional+=std::any_of(std::begin(point.sh),std::end(point.sh),[](auto c){return c!=0;});
+                }
+                LOG_INFO_FMT("[DenseGS] frame={} points={} repeated={} directional={} ms={:.2f}",
+                             id,points.size(),repeated,directional,
+                             std::chrono::duration<double,std::milli>(Clock::now()-begin).count());
+                out->dense=std::make_shared<Points>(std::move(points));
+            }
             if (constrain_) surfaces->setOccluders(pose.transform,boxes);
             if (vehicle_frames_) {
                 const auto reused=vehicle_textures_.update(*surfaces,pose,raw,vehicle_frames_);
                 LOG_INFO_FMT("[VehicleTexture] frame={} reused={}",id,reused);
             }
             if (reuse_background_) background_.update(*surfaces,pose,boxes);
-            road_.update(*surfaces,pose.transform,cameras,id,road_history_);
             return surfaces;
         };
         std::future<std::shared_ptr<CameraSurfaces>> mesh;
@@ -405,6 +425,8 @@ private:
     VehicleTextureMemory vehicle_textures_;
     int vehicle_frames_;
     BackgroundMemory background_;
+    DenseSplats dense_;
+    int dense_budget_=0,dense_limit_=0;
     DepthHistory depth_history_;
     bool tracked_, textured_, length_x_, from_occupancy_, worker_depth_;
     float sensor_height_;

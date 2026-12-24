@@ -1,5 +1,6 @@
 #pragma once
 #include "lidar_core/messages/temporal_map_types.hpp"
+#include "photometric_fit.h"
 #include <algorithm>
 #include <cmath>
 
@@ -33,7 +34,8 @@ static_assert(sizeof(SurfaceColor) == 4);
 // Fuse overlapping views before integrating one observation per cell and scan.
 inline std::vector<Observation> projectSurface(
     const std::vector<core::PointXYZI>& points,
-    const std::vector<core::CameraColorObservation>& cameras) {
+    const std::vector<core::CameraColorObservation>& cameras,
+    std::vector<photo::View>* views = nullptr) {
     struct Hit { size_t index, pixel, cell; float depth, weight; };
     std::vector<Observation> result(points.size());
     std::vector<Hit> hits;
@@ -44,6 +46,7 @@ inline std::vector<Observation> projectSurface(
         const int stride = (w + 3) / 4;
         front.assign(size_t(stride) * ((h + 3) / 4), INFINITY);
         hits.clear();
+        if (views) views->push_back({cam.projection,w,h,{}});
         for (size_t i = 0; i < points.size(); ++i) {
             const auto& p = points[i];
             float u, v, z;
@@ -73,6 +76,11 @@ inline std::vector<Observation> projectSurface(
         for (const auto& hit : hits) {
             if (hit.depth > front[hit.cell] + .3f + .025f*hit.depth) continue;
             auto px = cam.rgb + hit.pixel;
+            if (views && hit.depth == front[hit.cell]) {
+                size_t pixel = hit.pixel/3;
+                views->back().rays.push_back({float(pixel%w)+.5f, float(pixel/w)+.5f, hit.depth,
+                    {float(px[cam.bgr ? 2 : 0]),float(px[1]),float(px[cam.bgr ? 0 : 2])}});
+            }
             auto& o = result[hit.index];
             o.weight += hit.weight;
             const float a = hit.weight / o.weight;

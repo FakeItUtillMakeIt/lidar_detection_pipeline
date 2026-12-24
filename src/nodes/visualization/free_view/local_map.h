@@ -72,6 +72,7 @@ class LocalMap {
         return panel;
     }
 public:
+    bool measured_only = false;
     std::shared_ptr<Scene> pair(uint64_t id, std::shared_ptr<Scene> scene,
                                std::shared_ptr<const core::TemporalOccupancyPacket> map, int size) {
         auto& pair = pending_[id];
@@ -87,13 +88,28 @@ public:
         if (ready.scene->reset_map) trail_.clear();
         ready.scene->texture_tiles = ready.map->snapshot->texture_tiles;
         const auto& anchors = ready.map->snapshot->surface_splats;
-        if (!anchors.empty()) {
-            auto combined = std::make_shared<Points>();
-            const auto& recent = *ready.scene->points;
-            combined->reserve(anchors.size() + recent.size());
-            combined->insert(combined->end(), anchors.begin(), anchors.end());
-            combined->insert(combined->end(), recent.begin(), recent.end());
-            ready.scene->points = std::move(combined);
+        const auto& reference = ready.map->snapshot->reference_splats;
+        if (!reference.empty()) {
+            auto points=std::make_shared<Points>(reference.begin(),reference.end());
+            if (!measured_only) {
+                const auto& recent=*ready.scene->points;
+                points->insert(points->end(),recent.begin(),recent.end());
+            }
+            ready.scene->reference=std::move(points);
+        }
+        const auto& dense=ready.scene->dense;
+        if (measured_only || !anchors.empty() || dense) {
+            auto combined=std::make_shared<Points>();
+            const auto& recent=*ready.scene->points;
+            combined->reserve(anchors.size()+(measured_only?0:recent.size())+(dense?dense->size():0));
+            combined->insert(combined->end(),anchors.begin(),anchors.end());
+            if (dense) combined->insert(combined->end(),dense->begin(),dense->end());
+            if (measured_only) {
+                ready.scene->surfaces.reset();
+                ready.scene->texture_tiles.clear();
+            } else combined->insert(combined->end(),recent.begin(),recent.end());
+            ready.scene->points=std::move(combined);
+            ready.scene->dense.reset();
         }
         ready.scene->inset = paint(*ready.map,size);
         return ready.scene;

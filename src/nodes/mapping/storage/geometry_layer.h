@@ -163,6 +163,7 @@ class GeometryLayer {
     std::vector<uint8_t> support_;
     uint64_t scan_ = 0;
     Box window_{};
+    photo::OnlineFit fit_;
 
     void mark(const TileKey& c, const Snapshot& s) {
         const int x = c[0] - window_.x;
@@ -216,7 +217,8 @@ public:
         ++scan_;
         Statement read(db, "SELECT samples,colors FROM geometry_tiles LEFT JOIN rgb_tiles "
                               "USING(x,y,z) WHERE x=? AND y=? AND z=?");
-        auto colors = cameras ? projectSurface(points, *cameras) : std::vector<Observation>{};
+        std::vector<photo::View> views;
+        auto colors = cameras ? projectSurface(points, *cameras, config.photometric_fit ? &views : nullptr) : std::vector<Observation>{};
         size_t accepted = 0, colored = 0;
         for (size_t i = 0; i < points.size(); ++i) {
             const auto& p = points[i];
@@ -240,6 +242,8 @@ public:
         }
         if (cameras) {
             const auto visible = render(s, pose, config.surface_budget, config.optimize_splats);
+            if (config.photometric_reference) s.reference_splats=s.surface_splats;
+            if (config.photometric_fit) fit_.update(s.surface_splats, std::move(views), pose, scan_, config.photometric_cuda, config.surface_budget, config.photometric_keyframes);
             if (keyframes) {
                 size_t history = 0;
                 for (const auto& views : s.texture_tiles) history += views.size();

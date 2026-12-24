@@ -367,3 +367,178 @@ TEST_F(GlobalMap, RejectsForeignFrameAndResolution) {
     EXPECT_THROW(send(wrong_scale,0,0,0),std::runtime_error);
 }
 } // namespace
+
+namespace photo = lidar_core::nodes::storage::photo;
+
+TEST(PhotometricFit, DepthOrderedComposite) {
+    photo::Pixel pixel{};
+    for (int i = 4; i >= 0; --i) pixel.insert(i,1+i,.5f);
+    ASSERT_EQ(pixel.count,4);
+    ASSERT_TRUE(pixel.composite());
+    EXPECT_EQ(pixel.hits[0].id,0u);
+    EXPECT_EQ(pixel.hits[3].id,3u);
+    EXPECT_NEAR(pixel.hits[0].alpha,8.f/15,1e-6f);
+    EXPECT_NEAR(pixel.hits[3].alpha,1.f/15,1e-6f);
+}
+
+TEST(PhotometricFit, HeldPixelsAndOccludedPointsCannotTrain) {
+    auto pose = lidar_core::core::identityTransform();
+    pose[3] = 7;
+    photo::View view{{100,0,12,0, 0,100,6,0, 0,0,1,0},24,12,
+                     {{10,6,5,{0,0,0}},{14,6,5,{150,100,50}}}};
+    photo::Cloud cloud{{7,0,5,.2f,100,100,100},{7,0,6,.2f,100,100,100}};
+    auto run = [&] { return photo::fit(cloud,{view},pose,photo::Anchors{cloud,{}}); };
+    auto a = run();
+    EXPECT_EQ(a.held,1u);
+    EXPECT_EQ(a.train,1u);
+    ASSERT_EQ(a.delta.size(),1u);
+    EXPECT_EQ(a.delta.at(photo::key(cloud.front())).rgb,(photo::RGB{7,0,-7}));
+    view.rays[0].target = {150,100,50};
+    auto b = run();
+    EXPECT_EQ(b.delta.at(photo::key(cloud.front())).rgb,a.delta.at(photo::key(cloud.front())).rgb);
+    EXPECT_LT(b.after,b.before);
+    view.rays[1].depth = 1;
+    EXPECT_TRUE(run().delta.empty());
+}
+
+TEST(PhotometricFit, BaselineRemovesPriorAndUpdateStaysBounded) {
+    photo::View view{{100,0,12,0, 0,100,6,0, 0,0,1,0},24,12,
+                     {{10,6,5,{100,100,100}},{14,6,5,{255,255,255}}}};
+    photo::Cloud cloud{{0,0,5,.2f,116,116,116}};
+    auto result = photo::fit(cloud,{view},lidar_core::core::identityTransform(),photo::Anchors{{{0,0,5,.2f,100,100,100}}, {}});
+    EXPECT_NEAR(result.baseline,0,1e-5);
+    EXPECT_NEAR(result.before,16,1e-5);
+    EXPECT_NEAR(result.after,16,1e-5);
+    EXPECT_EQ(result.delta.at(photo::key(cloud[0])).rgb,(photo::RGB{16,16,16}));
+}
+
+#ifdef TEST_PHOTO_CUDA
+#include <cuda_runtime.h>
+TEST(PhotometricFit, CudaMatchesCpuAndFiniteDifferences) {
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || !devices) GTEST_SKIP();
+    photo::View view{{100,0,12,0, 0,100,6,0, 0,0,1,0},24,12,
+                     {{10,6,5,{120,110,100}},{14,6,5,{104,98,96}},{15,6,9,{0,0,0}}}};
+    photo::Cloud cloud;
+    // More than one block contends for the same pixels, including equal depths.
+    for (int i = 0; i < 512; ++i)
+        cloud.push_back({.01f,0,5.f+.01f*(i%7),.2f,uint8_t(95+i%10),100,105,0,127,0,128,.3f});
+    const std::vector<photo::View> views{view,view};
+    auto ref = photo::cpuBatch(cloud,views);
+    photo::CudaBackend backend;
+    auto gpu = backend.run(cloud,views);
+    ASSERT_EQ(backend.run(cloud,{view}).train,1u);
+    ASSERT_EQ(gpu.views,2u);
+    ASSERT_EQ(gpu.held.size(),2u);
+    ASSERT_EQ(gpu.train,2u);
+    ASSERT_EQ(ref.held.size(),gpu.held.size());
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(gpu.held[0].hits[i].id,7u*i);
+        EXPECT_NEAR(gpu.held[0].hits[i].alpha,ref.held[0].hits[i].alpha,1e-5);
+    }
+    ASSERT_EQ(gpu.gradients.size(),cloud.size());
+    for (size_t i = 0; i < cloud.size(); ++i) {
+        EXPECT_NEAR(gpu.gradients[i].weight,ref.gradients[i].weight,1e-5);
+        EXPECT_NEAR(gpu.gradients[i].opacity,ref.gradients[i].opacity,1e-3);
+        EXPECT_NEAR(gpu.gradients[i].scale,ref.gradients[i].scale,1e-3);
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(gpu.gradients[i].sum[c],ref.gradients[i].sum[c],1e-4);
+            EXPECT_NEAR(gpu.gradients[i].position[c],ref.gradients[i].position[c],2e-3);
+            EXPECT_NEAR(gpu.gradients[i].normal[c],ref.gradients[i].normal[c],1e-3);
+        }
+    }
+    auto loss = [&](int red) {
+        cloud[0].r = red;
+        std::vector<photo::Pixel> pixels;
+        photo::rasterize(view,cloud,pixels);
+        auto& pixel = pixels[1];
+        EXPECT_TRUE(pixel.composite());
+        float error = pixel.predict(cloud.data())[0]-pixel.ray.target[0];
+        return error*error;  // two identical views, quadratic region of Huber
+    };
+    float plus = loss(96), minus = loss(94);
+    EXPECT_NEAR(gpu.gradients[0].sum[0],(minus-plus)/2,1e-3);
+}
+#endif
+
+TEST(PhotometricFit, PlaneConstraintsBudgetAndPruning) {
+    photo::Cloud raw{{-.001f,0,5,.12f,120,100,80,0,0,127,192,.2f}};
+    photo::Gradient g;
+    g.weight=1; g.error=45; g.opacity=-800; g.scale=700;
+    g.position={9000,1000,20000};
+    g.normal={400,800,500};
+    auto delta=photo::refine(raw[0],g,{});
+    ASSERT_TRUE(delta.split);
+    EXPECT_NEAR(delta.shift[2],0,1e-6);
+    EXPECT_LE(photo::length(delta.shift),.01501f);
+    EXPECT_EQ(photo::block(photo::key(raw[0]))[0],-1);
+    photo::Tiles tiles;
+    tiles.merge({{photo::key(raw[0]),delta}},1);
+    photo::Anchors anchors;
+    auto cloud=raw;
+    EXPECT_EQ(tiles.apply(cloud,anchors,1,2).splits,0u);
+    cloud=raw;
+    EXPECT_EQ(tiles.apply(cloud,anchors,20,3).splits,1u);
+    ASSERT_EQ(cloud.size(),2u);
+    EXPECT_EQ(anchors.raw[0].x,raw[0].x);
+    EXPECT_EQ(cloud[0].z,raw[0].z);
+    EXPECT_EQ(cloud[1].z,raw[0].z);
+    EXPECT_LT(cloud[0].opacity,raw[0].opacity);
+    EXPECT_NE(cloud[0].nx,0);
+    cloud=raw;
+    EXPECT_EQ(tiles.apply(cloud,anchors,20,6).pruned,1u);
+    tiles.merge({},33);
+    EXPECT_EQ(tiles.size(),0u);
+}
+
+TEST(PhotometricFit, ShapeGradientsMatchFiniteDifferences) {
+    photo::View view{{100,0,12,0, 0,100,6,0, 0,0,1,0},24,12,{{14,7,5,{115,110,110}}}};
+    photo::Cloud cloud{{0,0,5,.2f,96,100,102,0,127,0,150,.4f},
+                       {.05f,0,5.1f,.2f,119,120,118,0,0,127,180,.3f}};
+    auto grad=photo::cpuBatch(cloud,{view}).gradients[0];
+    auto loss=[&](photo::Splat s) {
+        cloud[0]=s;
+        std::vector<photo::Pixel> pixels;
+        photo::rasterize(view,cloud,pixels);
+        auto& pixel=pixels[1];
+        EXPECT_TRUE(pixel.composite());
+        auto rgb=pixel.predict(cloud.data());
+        float v=0;
+        for (int c=0;c<3;++c) v+=.5f*std::pow(rgb[c]-pixel.ray.target[c],2);
+        return v;
+    };
+    const auto base=cloud[0];
+    auto check=[&](auto perturb,float h,float expected) {
+        auto a=base,b=base;
+        perturb(a,h); perturb(b,-h);
+        float plus=loss(a), minus=loss(b);
+        EXPECT_NEAR((minus-plus)/(2*h),expected,.25f+.01f*std::abs(expected));
+    };
+    check([](auto& s,float d){s.x+=d;},.001f,grad.position[0]);
+    check([](auto& s,float d){s.z+=d;},.001f,grad.position[2]);
+    check([](auto& s,float d){s.radius*=1+d;},.005f,grad.scale);
+    check([](auto& s,float d){s.opacity=std::lround(s.opacity*(1+d));},1.f/150,grad.opacity);
+    check([](auto& s,float d){s.nx=std::lround(127*d);},1.f/127,grad.normal[0]);
+}
+
+TEST(PhotometricFit, HistoricalViewsOnlyTrainAndDecay) {
+    photo::Keyframes keys;
+    lidar_core::core::EgoPosePacket pose;
+    photo::View view{{100,0,12,0, 0,100,6,0, 0,0,1,0},24,12,
+                     {{10,6,5,{0,0,0}},{14,6,5,{110,110,110}}}};
+    for (unsigned i=1;i<=7;++i) {
+        pose.transform[3]=float(i);
+        keys.observe({view},pose,i,5);
+    }
+    auto history=keys.select(8,pose);
+    ASSERT_EQ(history.size(),5u);
+    ASSERT_EQ(history.front().rays.size(),1u);
+    EXPECT_FLOAT_EQ(history.front().projection[3],-300);
+    EXPECT_LT(history.front().rays[0].weight,history.back().rays[0].weight);
+    EXPECT_LT(history.back().rays[0].weight,1.f);
+    EXPECT_EQ(history.back().rays[0].u,14);
+    pose.transform[3]=20;
+    EXPECT_TRUE(keys.select(9,pose).empty());
+    keys.observe({view},pose,9,5);
+    EXPECT_EQ(keys.select(10,pose).size(),1u);
+}

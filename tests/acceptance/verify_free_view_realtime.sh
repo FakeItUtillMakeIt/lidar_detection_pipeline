@@ -21,6 +21,9 @@ mode.add_argument('--vision', action='store_true', help='six cameras only, no Li
 mode.add_argument('--detection', choices=['fast', 'full'], help='dynamic planning with PointPillars')
 mode.add_argument('--local-map', nargs='?', choices=['full','fast'], const='full', help='rolling static occupancy and Gaussian inset')
 mode.add_argument('--global-map', action='store_true', help='persist static tiles in a temporary database')
+photo = parser.add_mutually_exclusive_group()
+photo.add_argument('--photo-off', action='store_true', help='disable photometric optimization with --global-map')
+photo.add_argument('--photo-cpu', action='store_true', help='use CPU photometric gradients with --global-map')
 parser.add_argument('--loops', type=int, choices=[1, 10], default=1, help='repeat local mapping in one process')
 mode.add_argument('--dynamic', action='store_true', help='space-time planning and forecasts')
 mode.add_argument('--fusion', choices=['raw', 'sscrs'], help='FlashOCC with LiDAR evidence and optional SSC-RS')
@@ -59,6 +62,13 @@ if args.vision:
         dest.symlink_to(source.resolve(strict=True))
 config = json.loads(path.read_text())
 nodes = {n['type']: n['params'] for n in config['nodes']}
+if args.photo_cpu or args.photo_off:
+    if not args.global_map:
+        parser.error('--photo-cpu and --photo-off require --global-map')
+    nodes['temporal_occupancy_map']['photometric_cuda'] = False
+    if args.photo_off:
+        nodes['temporal_occupancy_map'].update(photometric_fit=False, photometric_keyframes=0)
+        nodes['gaussian_map'].update(dense_splat_budget=0, dense_keyframes=0)
 if args.global_map:
     nodes['temporal_occupancy_map']['global_map_path'] = str(args.work/'map.sqlite3')
 if args.loops > 1:
@@ -193,13 +203,54 @@ if (work/'map.sqlite3').exists() or any('global_map_path' in n['params'] for n i
             if cfg.get('optimize_splats'):
                 fitted = re.findall(r'\[SplatFit\] frame=(\d+) points=(\d+) coarse=\d+ unresolved=(\d+) '
                                     r'radius=([\d.]+) opacity=([\d.]+)', log)
+                splits = [0]*count
+                if cfg.get('photometric_fit'):
+                    tile_stats = re.findall(r'\[PhotoMap\] scan=\d+ applied=\d+ opacity=(\d+) shape=(\d+) '
+                                       r'split=(\d+) pruned=(\d+) tiles=(\d+) total=(\d+)',log)
+                    if (len(tile_stats)!=count or any(not any(int(row[i]) for row in tile_stats) for i in range(4))
+                            or any(int(r[4])>512 or int(r[5])!=int(s[3]) or int(r[2])>cfg['surface_budget']//20
+                                   for r,s in zip(tile_stats,surfaces))):
+                        raise SystemExit('Invalid photometric tile, gradient or split budget')
+                    splits = [int(r[2]) for r in tile_stats]
+                    print(f'Mean split={sum(splits)/count:.1f} peak tiles={max(int(r[4]) for r in tile_stats)}')
                 if ([int(r[0]) for r in fitted] != list(range(count)) or
-                        not all(int(n) == int(s[3]) and 0 <= int(weak) <= int(n)
+                        not all(int(n)+extra == int(s[3]) and 0 <= int(weak) <= int(n)
                                 and 0 < float(radius) < .2 and 0 < float(alpha) <= 1
-                                for (_,n,weak,radius,alpha),s in zip(fitted,surfaces)) or
+                                for (_,n,weak,radius,alpha),s,extra in zip(fitted,surfaces,splits)) or
                         not any(int(r[2]) < int(r[1]) for r in fitted)):
                     raise SystemExit('Missing or invalid fitted Gaussian parameters')
                 print(f'Fitted Gaussian maps={len(fitted)}')
+            dense = next(n['params'] for n in params if n['type']=='gaussian_map')
+            if dense.get('dense_splat_budget'):
+                seeds = re.findall(r'\[DenseGS\] frame=(\d+) points=(\d+) repeated=(\d+) '
+                                   r'directional=(\d+) ms=([\d.]+)', log)
+                if ([int(s[0]) for s in seeds] != list(range(count))
+                        or not all(0 <= int(s[3]) <= int(s[2]) <= int(s[1]) <= dense['dense_splat_budget']
+                                   for s in seeds) or not any(int(s[1]) for s in seeds)
+                        or (dense.get('dense_keyframes',0)>=2 and not any(int(s[3]) for s in seeds))):
+                    raise SystemExit('Missing dense samples or invalid temporal support')
+                print(f'Dense mean={sum(int(s[1]) for s in seeds)/count:.1f} '
+                      f'directional={sum(int(s[3]) for s in seeds)/count:.1f} '
+                      f'ms={sum(float(s[4]) for s in seeds)/count:.2f}')
+            if cfg.get('photometric_fit'):
+                history = [int(n) for n in re.findall(r'\[PhotoFit\].*?historical_views=(\d+)',log)]
+                if not history or max(history) != cfg.get('photometric_keyframes',0):
+                    raise SystemExit('Invalid photometric keyframe window')
+                fits = re.findall(r'\[PhotoFit\] scan=(\d+) views=(\d+) train=(\d+) held=(\d+) '
+                                  r'before=([\d.]+) after=([\d.]+) corrected=(\d+) baseline=([\d.]+)', log)
+                timings = re.findall(r'\[PhotoFit\] scan=.*?backend=(\w+) fit_ms=([\d.]+)',log)
+                backend = 'cuda' if cfg.get('photometric_cuda') else 'cpu'
+                if len(timings) != len(fits) or any(b != backend for b,_ in timings):
+                    raise SystemExit(f'Expected {backend} photometric gradients on every fit')
+                applied = list(map(int, re.findall(r'\[PhotoMap\] scan=\d+ applied=(\d+)', log)))
+                held = sum(int(f[3]) for f in fits)
+                if (not held or not any(int(f[1]) == 6+max(history) and int(f[2]) and int(f[6]) for f in fits)
+                        or len(applied) != count or any(applied[:2]) or not sum(applied)):
+                    raise SystemExit('Missing multi-view fit, invalid warmup or no applied RGB corrections')
+                baseline, before, after = (sum(int(f[3])*float(f[i]) for f in fits)/held for i in (7,4,5))
+                print(f'Photo fits={len(fits)} held={held} baseline={baseline:.4f} MAE={before:.4f}->{after:.4f} '
+                      f'mean applied={sum(applied)/count:.1f} backend={backend} '
+                      f'fit_ms={sum(float(ms) for _,ms in timings)/len(timings):.2f}')
             if cfg.get('texture_keyframes'):
                 texture_rows = db.execute('SELECT COUNT(*),COUNT(DISTINCT stamp_ns),MAX(length(samples)) '
                                   'FROM texture_views GROUP BY x,y,z').fetchall()

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
 #include "nodes/visualization/gaussian/camera_surface.h"
+#include "nodes/visualization/gaussian/dense_splats.h"
 #include "nodes/visualization/gaussian/vehicle_texture.h"
 #include "nodes/visualization/depth/depth_alignment.h"
 #include "nodes/visualization/free_view/controls.h"
@@ -14,6 +15,61 @@
 
 namespace lidar_core::nodes::view {
 namespace {
+
+
+TEST(FreeView, DirectionalColourUsesViewpointAndRejectsOutliers) {
+    DirectionalFit fit;
+    fit.observe({-.6f,0,-.8f},{100,100,90});
+    fit.observe({0,0,-1},{100,100,100});
+    fit.observe({.6f,0,-.8f},{100,100,110});
+    fit.observe({0,0,-1},{255,255,255});
+    Splat point{0,0,10,.1f,0,0,0};
+    fit.finish(point);
+    ASSERT_EQ(point.dense_support,3);
+    EXPECT_EQ(point.r,100);
+    EXPECT_GT(point.sh[0],0);
+    MeshView view{};
+    view.width=961; view.height=541; view.focal=500; view.far_plane=50;
+    view.axes[0]=view.axes[4]=view.axes[8]=1;
+    Projected left{}, right{};
+    view.eye[0]=-5;
+    ASSERT_TRUE(projectSplat(point,view,true,left));
+    view.eye[0]=5;
+    ASSERT_TRUE(projectSplat(point,view,true,right));
+    EXPECT_LT(left.r,right.r);
+    EXPECT_EQ(left.b,right.b);
+    EXPECT_EQ(left.g,right.g);
+    EXPECT_LE(right.r,112);
+}
+
+TEST(FreeView, DenseSamplesRequireSupportAndRespectBudget) {
+    DenseSplats dense;
+    CameraSurfaces surfaces;
+    surfaces.width=surfaces.height=16;
+    surfaces.plane={0,0,-1.84f};
+    surfaces.grids.resize(1);
+    for (int y=0;y<16;++y) for (int x=0;x<16;++x)
+        surfaces.grids[0].push_back({{3+x*.05f,2+y*.05f,5},5,{80,100,110}});
+    core::CameraColorObservation cam;
+    cam.projection={400,0,0,-1200,0,400,0,-800,0,0,1,0};
+    core::EgoPosePacket pose;
+    pose.valid=true;
+    EXPECT_TRUE(dense.build(surfaces,{cam},{},pose,{},2,5).empty());
+    ++pose.frame_id;
+    auto layer=dense.build(surfaces,{cam},{{3,2,5,1}},pose,{},2,5);
+    ASSERT_EQ(layer.size(),2u);
+    EXPECT_EQ(layer[0].r,110);
+    EXPECT_GT(layer[0].dense_support,1);
+    core::Detection box{};
+    box.x=3; box.y=2; box.z=5; box.l=box.w=box.h=3;
+    ++pose.frame_id;
+    EXPECT_TRUE(dense.build(surfaces,{cam},{{3,2,5,1}},pose,{box},2,5).empty());
+    pose.reset_map=true;
+    ++pose.frame_id;
+    layer=dense.build(surfaces,{cam},{{3,2,5,1}},pose,{},2,5);
+    ASSERT_EQ(layer.size(),2u);
+    EXPECT_EQ(layer[0].dense_support,1);
+}
 
 TEST(FreeView, CameraOrbitAndWorldAnchor) {
     Camera cam({{"view3d_mode","orbit"},{"view3d_distance",10},{"view3d_elevation",0},

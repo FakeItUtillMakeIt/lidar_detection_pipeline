@@ -90,6 +90,10 @@ TemporalOccupancyMap::TemporalOccupancyMap(const core::TemporalMapConfig& config
     if ((config_.online_rgb && (!config_.lidar_geometry || config_.enable_color ||
                                config_.camera_manifest.empty())) ||
         (config_.optimize_splats && !config_.surface_budget) ||
+        (config_.photometric_fit && !config_.optimize_splats) ||
+        config_.photometric_keyframes < 0 || config_.photometric_keyframes > 10 ||
+        (config_.photometric_keyframes && !config_.photometric_fit) ||
+        ((config_.photometric_cuda || config_.photometric_reference) && !config_.photometric_fit) ||
         config_.texture_keyframes < 0 || config_.texture_keyframes > 8 ||
         (config_.texture_keyframes && !config_.online_rgb) ||
         config_.surface_budget < 0 || config_.surface_budget > 500000 ||

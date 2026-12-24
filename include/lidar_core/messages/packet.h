@@ -312,6 +312,7 @@ struct TemporalOccupancySnapshot {
     // Optional 3x3x3 neighbourhood of measured returns, independent of classes.
     std::vector<uint8_t> lidar_support;
     std::vector<SurfaceSplat> surface_splats;
+    std::vector<SurfaceSplat> reference_splats;  // Optional pre-fit snapshot for paired renders.
     std::vector<TextureViews> texture_tiles;
     std::vector<uint8_t> color_valid;  // Phase 2 预留: numel
 
