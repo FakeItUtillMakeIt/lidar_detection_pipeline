@@ -41,6 +41,8 @@ struct Lens {
 struct Canvas {
     cv::Mat image;
     cv::Mat1f& depth;
+    cv::Mat1i* owner = nullptr;
+    int index = -1;
     void triangle(const Vertex& a,const Vertex& b,const Vertex& c) {
         if (!a.z || !b.z || !c.z) return;
         const float left=std::max(0.f,std::min({a.x,b.x,c.x}));
@@ -62,6 +64,7 @@ struct Canvas {
                 const float z=1/(wa+wb+wc);
                 if (z>=front[x]) continue;
                 front[x]=z;
+                if (owner) (*owner)(y,x)=index;
                 if (row) row[x]=(a.color*wa+b.color*wb+c.color*wc)*z;
             }
         }
@@ -70,16 +73,20 @@ struct Canvas {
 
 // Rasterize the nearest box faces into a separate visibility buffer. Never
 // use these approximate surfaces as measured depth or as camera texture.
-cv::Mat1f trackDepth(const CameraSurfaces& surfaces, const Lens& lens, cv::Size size) {
+cv::Mat1f trackDepth(const CameraSurfaces& surfaces, const Lens& lens, cv::Size size, cv::Mat1i& owner) {
     cv::Mat1f limit;
     if (surfaces.occluders.empty()) return limit;
     limit = cv::Mat1f(size, 1.e30f);
-    Canvas mask{{},limit};
+    if (std::any_of(surfaces.occluders.begin(),surfaces.occluders.end(),
+                    [](const auto& box){ return !box.texture.empty(); }))
+        owner = cv::Mat1i(size,-1);
+    Canvas mask{{},limit,owner.empty() ? nullptr : &owner};
     for (const auto& box : surfaces.occluders) {
+        ++mask.index;
         Vertex p[8];
         bool visible = true;
         for (int i=0; i<8; ++i) {
-            p[i] = lens.project(box[i], {});
+            p[i] = lens.project(box.corners[i], {});
             visible &= p[i].z > 1;
         }
         if (!visible) continue;
@@ -130,6 +137,66 @@ void filterMap(const cv::Mat1b& fromMap, cv::Mat1f& depth, const cv::Mat1f& limi
         }
     }
     depth.setTo(1.e30f,reject);
+}
+
+// The nearest projected track owns the pixel. Work in a small rectangle per
+// vehicle and leave the scene depth untouched, including in filled holes.
+void paintVehicles(const CameraSurfaces& surfaces, const Lens& lens, const cv::Mat1i& owner,
+                   const cv::Mat1f& limit, const cv::Mat1f& depth, cv::Mat& image) {
+    struct Hit { int x,y; float z; const CameraSurfaces::VehicleSample* sample; };
+    int painted = 0;
+    for (size_t i=0; i<surfaces.occluders.size(); ++i) {
+        std::vector<Hit> hits;
+        cv::Rect area;
+        int radius=0;
+        for (const auto& s : surfaces.occluders[i].texture) {
+            const auto p = lens.project(s.world,{});
+            if (!(p.z>1 && p.x>=0 && p.y>=0 && p.x<image.cols && p.y<image.rows)) continue;
+            const int x=int(p.x), y=int(p.y);
+            if (owner(y,x)!=int(i) || p.z>limit(y,x)+1.2f || p.z>depth(y,x)+.35f) continue;
+            const int r=std::clamp(cvRound(.18f*lens.focal/p.z),2,10);
+            hits.push_back({x,y,p.z,&s});
+            radius=std::max(radius,r);
+            area |= cv::Rect(x-2*r,y-2*r,4*r+1,4*r+1);
+        }
+        if (hits.empty()) continue;
+        area &= cv::Rect({},image.size());
+        // Reconstruct a per-object colour field on a coarse grid. Resolve
+        // depth before filtering so back faces cannot dominate the same cell.
+        const int stride=std::clamp(radius/2,1,5);
+        const cv::Size size((area.width+stride-1)/stride,(area.height+stride-1)/stride);
+        cv::Mat1f nearest(size,1.e30f);
+        cv::Mat4f colors(size,cv::Vec4f::all(0));
+        for (const auto& h : hits) {
+            float& z=nearest((h.y-area.y)/stride,(h.x-area.x)/stride);
+            z=std::min(z,h.z);
+        }
+        for (const auto& h : hits) {
+            const int x=(h.x-area.x)/stride, y=(h.y-area.y)/stride;
+            if (h.z>nearest(y,x)+.25f) continue;
+            const auto& c=h.sample->bgr;
+            const float w=h.sample->weight;
+            colors(y,x)+=cv::Vec4f(w*c[0],w*c[1],w*c[2],w);
+        }
+        cv::GaussianBlur(colors,colors,{9,9},1.8,1.8,cv::BORDER_CONSTANT);
+        cv::Mat4f smooth;
+        cv::resize(colors,smooth,{size.width*stride,size.height*stride},0,0,cv::INTER_LINEAR);
+        for (int y=0; y<area.height; ++y) {
+            auto* row=image.ptr<cv::Vec3b>(area.y+y)+area.x;
+            const auto* ids=owner.ptr<int>(area.y+y)+area.x;
+            const auto* z=depth.ptr<float>(area.y+y)+area.x;
+            for (int x=0; x<area.width; ++x) {
+                if (z[x]<1.e20f || ids[x]!=int(i)) continue;
+                const auto& c=smooth(y,x);
+                if (c[3]<.025f) continue;
+                const float alpha=.92f*c[3]/(c[3]+.15f);
+                for (int k=0; k<3; ++k)
+                    row[x][k]=cv::saturate_cast<uchar>((1-alpha)*row[x][k]+alpha*c[k]/c[3]);
+                ++painted;
+            }
+        }
+    }
+    LOG_INFO_FMT("[VehicleView] painted={}",painted);
 }
 
 void texture(const CameraSurfaces& surfaces,const Lens& lens,Canvas canvas) {
@@ -434,9 +501,11 @@ void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& p
         }
         // Sparse foreground returns seen through depth cracks can be isolated.
         // Keep supported samples, interpolate the remainder with their neighbours.
-        const auto limit = trackDepth(*surfaces,lens,img.size());
+        cv::Mat1i owner;
+        const auto limit = trackDepth(*surfaces,lens,img.size(),owner);
         filterMap(from_map,depth,limit);
         fillGaps(img,depth,lens,surfaces->background,tiles,limit);
+        if (!owner.empty()) paintVehicles(*surfaces,lens,owner,limit,depth,img);
         cv::Mat soft;
         cv::GaussianBlur(img,soft,{},.002*img.rows);
         cv::addWeighted(img,1.35,soft,-.35,0,img);

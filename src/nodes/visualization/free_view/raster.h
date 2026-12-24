@@ -14,7 +14,7 @@ struct Projected {
     float xx, xy, yy;  // symmetric inverse covariance
     int x0, x1, y0, y1;
     unsigned char b, g, r;
-    float opacity;
+    float opacity, cutoff;
 };
 
 struct GridVertex {
@@ -39,21 +39,27 @@ inline bool projectSplat(const Splat& point,const MeshView& view,bool textured,P
     const float u=(view.width-1)*.5f+(x*a[0]+y*a[1]+z*a[2])*view.focal/depth;
     const float v=(view.height-1)*.5f-(x*a[3]+y*a[4]+z*a[5])*view.focal/depth;
     const float max_sigma=textured ? fmaxf(.75f,view.height/540.f) : 10.f;
-    const float sigma=fminf(max_sigma,fmaxf(.55f,point.radius*view.focal/depth));
+    // Expand isotropic returns only with repeated geometric and colour support.
+    const float confidence=point.opacity/255.f;
+    const float support=textured && point.normal_scale==1
+        ? 1.f+fmaxf(0.f,confidence-.5f)*2.2f : 1.f;
+    const float sigma=fminf(max_sigma*support,fmaxf(.55f,point.radius*view.focal/depth));
     float xx=1.f/(sigma*sigma), xy=0, yy=xx;
     float r=2.5f*sigma;
     if (point.nx || point.ny || point.nz) {
         // Rotate the fitted normal into the camera frame. Project a thin
-        // Gaussian with covariance I - 0.96*n*n' through the pinhole Jacobian.
+        // Gaussian with covariance I - (1-thickness²)*n*n' through the pinhole Jacobian.
         const float nx=point.nx, ny=point.ny, nz=point.nz;
-        const float k=.96f/(nx*nx+ny*ny+nz*nz);
+        const float thickness=point.normal_scale>0 ? point.normal_scale : .2f;
+        const float k=(1-thickness*thickness)/(nx*nx+ny*ny+nz*nz);
         const float right=nx*a[0]+ny*a[1]+nz*a[2];
         const float up=nx*a[3]+ny*a[4]+nz*a[5];
         const float forward=nx*a[6]+ny*a[7]+nz*a[8];
         const float sx=(u-(view.width-1)*.5f)/view.focal;
         const float sy=(v-(view.height-1)*.5f)/view.focal;
         const float du=right-sx*forward, dv=-up-sy*forward;
-        const float limit=textured ? 2.8f*view.height/540.f : max_sigma;
+        const float cap=point.normal_scale>0 ? 1.6f+2.1f*confidence : 2.8f;
+        const float limit=textured ? cap*view.height/540.f : max_sigma;
         const float scale=fminf(point.radius*view.focal/depth,
                                 limit/sqrtf(1+sx*sx+sy*sy));
         const float variance=scale*scale;
@@ -68,10 +74,14 @@ inline bool projectSplat(const Splat& point,const MeshView& view,bool textured,P
         r=2.5f*sqrtf(fmaxf(a00,a11));
     }
     if (!(u>=-r && u<view.width+r && v>=-r && v<view.height+r)) return false;
+    // Use the same minimum contribution as a full-opacity Gaussian at
+    // 2.5 sigma. Faint tails should not win the depth pass.
+    const float cutoff=point.normal_scale>0 ? 6.25f+2.f*logf(confidence) : 6.25f;
+    if (cutoff<=0) return false;
     result={u,v,depth,1.5f*point.radius,xx,xy,yy,
             int(fmaxf(0,ceilf(u-r))),int(fminf(view.width-1,u+r)),
             int(fmaxf(0,ceilf(v-r))),int(fminf(view.height-1,v+r)),
-            point.b,point.g,point.r,point.opacity/255.f};
+            point.b,point.g,point.r,confidence,cutoff};
     return true;
 }
 

@@ -190,6 +190,16 @@ if (work/'map.sqlite3').exists() or any('global_map_path' in n['params'] for n i
                     int(c) and int(t) and 0 < int(n) <= cfg['surface_budget'] for _, c, t, n in surfaces):
                 raise SystemExit('Incomplete color fusion or invalid measured splat budget')
             print(f'RGB tiles={rgb} max measured splats={max(int(r[3]) for r in surfaces)}')
+            if cfg.get('optimize_splats'):
+                fitted = re.findall(r'\[SplatFit\] frame=(\d+) points=(\d+) coarse=\d+ unresolved=(\d+) '
+                                    r'radius=([\d.]+) opacity=([\d.]+)', log)
+                if ([int(r[0]) for r in fitted] != list(range(count)) or
+                        not all(int(n) == int(s[3]) and 0 <= int(weak) <= int(n)
+                                and 0 < float(radius) < .2 and 0 < float(alpha) <= 1
+                                for (_,n,weak,radius,alpha),s in zip(fitted,surfaces)) or
+                        not any(int(r[2]) < int(r[1]) for r in fitted)):
+                    raise SystemExit('Missing or invalid fitted Gaussian parameters')
+                print(f'Fitted Gaussian maps={len(fitted)}')
             if cfg.get('texture_keyframes'):
                 texture_rows = db.execute('SELECT COUNT(*),COUNT(DISTINCT stamp_ns),MAX(length(samples)) '
                                   'FROM texture_views GROUP BY x,y,z').fetchall()
@@ -217,6 +227,14 @@ if any(n['type'] == 'detection_infer' for n in params):
     if [int(row[0]) for row in rows] != list(range(count)):
         raise SystemExit('Expected first rendered output for each of the detection snapshots')
 mapping = next(n['params'] for n in params if n['type'] == 'gaussian_map')
+if mapping.get('vehicle_texture_frames'):
+    history = re.findall(r'\[VehicleTexture\] frame=(\d+) reused=(\d+)', log)
+    pixels = list(map(int, re.findall(r'\[VehicleView\] painted=(\d+)', log)))
+    if ([int(x) for x,_ in history] != list(range(count)) or int(history[0][1]) or
+            not any(int(n) for _,n in history) or not any(pixels)):
+        raise SystemExit('Missing or invalid tracked vehicle texture observations')
+    print(f'Vehicle texture history on {sum(int(n)>0 for _,n in history)} maps, '
+          f'{sum(pixels)} hole pixels blended across the replay')
 if mapping.get('surface_constraints'):
     fits = re.findall(r'\[SurfaceFit\] frame=(\d+) vehicle=(\d+) wall=(\d+)', log)
     if [int(row[0]) for row in fits] != list(range(count)) or not all(

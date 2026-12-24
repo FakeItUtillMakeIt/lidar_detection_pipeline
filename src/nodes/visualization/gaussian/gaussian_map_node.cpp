@@ -1,6 +1,7 @@
 #include "gaussian_map.h"
 #include "nodes/source/replay/track_replay.h"
 #include "camera_surface.h"
+#include "vehicle_texture.h"
 #include "nodes/visualization/depth/depth_alignment.h"
 #include "nodes/visualization/depth/depth_trt.h"
 #include <opencv2/imgcodecs.hpp>
@@ -98,6 +99,9 @@ public:
         if (!engine_path_.empty() && (!supplement_.empty() || !surface_dir_.empty()))
             throw std::invalid_argument("depth_engine conflicts with cached depth_dir/surface_dir");
         constrain_=p.value("surface_constraints",false);
+        vehicle_frames_=p.value("vehicle_texture_frames",0);
+        if (vehicle_frames_<0 || vehicle_frames_>10 || (vehicle_frames_ && (!constrain_ || !tracked_)))
+            throw std::invalid_argument("vehicle_texture_frames requires 0..10, surface_constraints and use_tracks");
         reuse_background_=p.value("reuse_background",false);
         temporal_depth_=p.value("temporal_depth",false);
         if (constrain_ && (engine_path_.empty() || from_occupancy_ || !p.value("textured_surfaces",false)))
@@ -365,6 +369,10 @@ private:
             auto surfaces=std::make_shared<CameraSurfaces>(buildSurfaces(
                 cameras,frame.cloud->points,pose.transform,depth,sensor_height_));
             if (constrain_) surfaces->setOccluders(pose.transform,boxes);
+            if (vehicle_frames_) {
+                const auto reused=vehicle_textures_.update(*surfaces,pose,raw,vehicle_frames_);
+                LOG_INFO_FMT("[VehicleTexture] frame={} reused={}",id,reused);
+            }
             if (reuse_background_) background_.update(*surfaces,pose,boxes);
             road_.update(*surfaces,pose.transform,cameras,id,road_history_);
             return surfaces;
@@ -394,6 +402,8 @@ private:
     RoadMemory road_;
     int road_history_;
     bool temporal_depth_, constrain_, reuse_background_;
+    VehicleTextureMemory vehicle_textures_;
+    int vehicle_frames_;
     BackgroundMemory background_;
     DepthHistory depth_history_;
     bool tracked_, textured_, length_x_, from_occupancy_, worker_depth_;

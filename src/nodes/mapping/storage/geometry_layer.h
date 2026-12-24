@@ -43,21 +43,48 @@ struct GeometryTile {
     };
     std::vector<Sample> samples;
     std::vector<SurfaceColor> colors;
-    // A 12.8 x 12.8 x 6.4 m tile contains 16 x 16 x 8 local plane patches.
-    std::array<uint16_t,2048> patches{};
+    // Nested 0.8 m and 1.6 m patches have identical boundaries across reloads.
+    std::array<uint16_t,2048+256> patches{};
     std::vector<SurfacePlane> planes;
-    std::vector<uint16_t> plane_index;
+    struct PlaneIndex { uint16_t fine, coarse; };
+    std::vector<PlaneIndex> plane_index;
 
     void addPlaneSample(const TileKey& c, const core::PointXYZI& point) {
-        const unsigned slot = ((unsigned(c[0]) & 120) << 4) |
-                              (unsigned(c[1]) & 120) | ((unsigned(c[2]) & 56) >> 3);
-        auto& id = patches[slot];
-        if (!id) {
-            planes.emplace_back();
-            id = uint16_t(planes.size());
+        const unsigned x=unsigned(c[0]) & 127, y=unsigned(c[1]) & 127, z=unsigned(c[2]) & 63;
+        auto add=[&](unsigned slot) {
+            auto& id=patches[slot];
+            if (!id) {
+                planes.emplace_back();
+                id=uint16_t(planes.size());
+            }
+            planes[id-1].add(point);
+            return uint16_t(id-1);
+        };
+        plane_index.push_back({add((x/8)*128+(y/8)*8+z/8),
+                               add(2048+(x/16)*32+(y/16)*4+z/16)});
+    }
+
+    void replaceColor(size_t j, const SurfaceColor& old) {
+        const auto indices=plane_index[j];
+        planes[indices.fine].replaceColor(old,colors[j]);
+        planes[indices.coarse].replaceColor(old,colors[j]);
+    }
+
+    // Select within the original sampling interval, keeping the point budget.
+    size_t representative(size_t begin, size_t stride) const {
+        const size_t end=std::min(samples.size(),begin+stride);
+        size_t best=begin;
+        unsigned score=0;
+        for (size_t i=begin; i<end; ++i) {
+            if (!colors[i].weight) continue;
+            const unsigned evidence=std::min(32,int(colors[i].weight))+8*std::min(4u,samples[i].frames);
+            if (evidence>score) {
+                best=i;
+                score=evidence;
+                if (score==64) break;
+            }
         }
-        planes[id-1].add(point);
-        plane_index.push_back(id-1);
+        return best;
     }
     std::unordered_map<unsigned, Index> index;
     bool dirty = false;
@@ -98,6 +125,7 @@ struct GeometryTile {
             auto c = fineCell(samples[i].point);
             addCoarse(c);
             addPlaneSample(c, samples[i].point);
+            if (!colors.empty()) replaceColor(i,{});
             if (tileKey(c) != id || !samples[i].frames ||
                 !std::isfinite(samples[i].point.intensity) ||
                 !index.emplace(key(c), Index{i, 0}).second)
@@ -118,7 +146,12 @@ struct GeometryTile {
         if (record && color && color->weight) textures.add(point, *color);
         if (color || !colors.empty()) {
             if (colors.size() != samples.size()) colors.resize(samples.size());
-            if (color) colors[it->second.offset].fuse(*color);
+            if (color && color->weight) {
+                const size_t j=it->second.offset;
+                const auto old=colors[j];
+                colors[j].fuse(*color);
+                replaceColor(j,old);
+            }
         }
         dirty = true;
         return inserted && addCoarse(c);
@@ -175,7 +208,9 @@ class GeometryLayer {
 public:
     void integrate(sqlite3* db, Snapshot& s, const core::EgoPosePacket& pose,
                    const std::vector<core::PointXYZI>& points,
-                           const std::vector<core::CameraColorObservation>* cameras, int budget, int keyframes) {
+                   const std::vector<core::CameraColorObservation>* cameras,
+                   const core::TemporalMapConfig& config) {
+        const int keyframes = config.texture_keyframes;
         const Box b = bounds(s);
         if (!scan_ || b.x != window_.x || b.y != window_.y || b.z != window_.z) recenter(db, s, b, keyframes);
         ++scan_;
@@ -204,7 +239,7 @@ public:
             ++accepted;
         }
         if (cameras) {
-            const auto visible = render(s, pose, size_t(budget));
+            const auto visible = render(s, pose, config.surface_budget, config.optimize_splats);
             if (keyframes) {
                 size_t history = 0;
                 for (const auto& views : s.texture_tiles) history += views.size();
@@ -224,12 +259,12 @@ public:
     }
     // Cull whole world tiles, then thin distant samples. Snapshot ownership
     // isolates the independent renderer from tile eviction and subsequent scans.
-    size_t render(Snapshot& s, const core::EgoPosePacket& pose, size_t budget) const {
+    size_t render(Snapshot& s, const core::EgoPosePacket& pose, size_t budget, bool optimize) {
         if (!budget) return 0;
-        struct Visible { float distance; const GeometryTile* tile; size_t stride; };
+        struct Visible { float distance; GeometryTile* tile; size_t stride; };
         std::vector<Visible> visible;
         size_t total = 0;
-        for (const auto& [id, tile] : cache_) {
+        for (auto& [id, tile] : cache_) {
             if (tile.colors.empty()) continue;
             float dx = (id[0]+.5f)*12.8f - pose.transform[3];
             float dy = (id[1]+.5f)*12.8f - pose.transform[7];
@@ -248,17 +283,41 @@ public:
         out.reserve(std::min(total, budget));
         // Integer strides avoid changing the entire sample set on each insertion.
         const size_t scale = std::max<size_t>(1, (total + budget - 1) / budget);
+        size_t fallback=0;
         for (const auto& v : visible) {
-            const auto& tile = *v.tile;
+            auto& tile = *v.tile;
+            const float thinning=std::sqrt(float(v.stride*scale));
             const float radius = std::clamp(.065f + .002f*v.distance, .075f, .15f);
-            for (size_t j = 0; j < tile.samples.size() && out.size() < budget; j += v.stride*scale) {
+            const size_t stride=v.stride*scale;
+            for (size_t first=0; first<tile.samples.size() && out.size()<budget; first+=stride) {
+                const size_t j=optimize && stride>1 ? tile.representative(first,stride) : first;
                 const auto& sample = tile.samples[j];
                 const auto& p = sample.point;
                 const auto& c = tile.colors[j];
                 if (!c.weight) continue;
                 out.push_back({p.x, p.y, p.z, radius, c.r, c.g, c.b});
-                tile.planes[tile.plane_index[j]].orient(out.back());
+                const auto indices=tile.plane_index[j];
+                auto& plane=tile.planes[indices.fine];
+                if (!optimize) {
+                    plane.orient(out.back());
+                    continue;
+                }
+                auto& coarse=tile.planes[indices.coarse];
+                const bool useCoarse=!plane.fitted() && coarse.supports(p);
+                fallback+=useCoarse;
+                (useCoarse ? coarse : plane).optimize(out.back(),sample.frames,c.weight,thinning);
             }
+        }
+        if (optimize && !out.empty()) {
+            size_t weak=0;
+            double radius=0, alpha=0;
+            for (const auto& point : out) {
+                radius+=point.radius;
+                alpha+=point.opacity;
+                weak+=point.normal_scale==1;
+            }
+            LOG_INFO_FMT("[SplatFit] frame={} points={} coarse={} unresolved={} radius={:.4f} opacity={:.3f}",
+                         pose.frame_id,out.size(),fallback,weak,radius/out.size(),alpha/(255*out.size()));
         }
         return visible.size();
     }

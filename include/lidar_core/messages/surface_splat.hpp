@@ -7,5 +7,7 @@ struct SurfaceSplat {
     // World-space unit normal scaled by 127. Zero means unconstrained.
     signed char nx = 0, ny = 0, nz = 0;
     unsigned char opacity = 255;
+    // Fitted normal / tangent standard deviation. Zero selects the legacy footprint.
+    float normal_scale = 0;
 };
 }  // namespace lidar_core::core

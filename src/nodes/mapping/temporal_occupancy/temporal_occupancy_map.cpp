@@ -89,6 +89,7 @@ TemporalOccupancyMap::TemporalOccupancyMap(const core::TemporalMapConfig& config
     : config_(config) {
     if ((config_.online_rgb && (!config_.lidar_geometry || config_.enable_color ||
                                config_.camera_manifest.empty())) ||
+        (config_.optimize_splats && !config_.surface_budget) ||
         config_.texture_keyframes < 0 || config_.texture_keyframes > 8 ||
         (config_.texture_keyframes && !config_.online_rgb) ||
         config_.surface_budget < 0 || config_.surface_budget > 500000 ||
@@ -815,8 +816,7 @@ std::shared_ptr<const core::TemporalOccupancySnapshot> TemporalOccupancyMap::upd
 
     if (store_ && config_.lidar_geometry)
         store_->integrateGeometry(*snapshot, pose, cloud->points,
-                                  config_.online_rgb ? &cameras : nullptr, config_.surface_budget,
-                                  config_.texture_keyframes);
+                                  config_.online_rgb ? &cameras : nullptr, config_);
     if (store_) store_->record(snapshot, pose);
     const auto end_time = std::chrono::steady_clock::now();
     out_stats.update_ms =

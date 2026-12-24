@@ -39,6 +39,7 @@ struct TemporalMapConfig {
     bool online_rgb = false;
     int surface_budget = 0;
     int texture_keyframes = 0;
+    bool optimize_splats = false;
     std::string global_map_path;
     std::string map_frame;
 

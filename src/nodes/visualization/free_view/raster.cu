@@ -42,7 +42,7 @@ __global__ void splat(const Splat* points,int count,MeshView view,bool textured,
         for (int x=p.x0; x<=p.x1; ++x) {
             const float dx=x-p.u, dy=y-p.v;
             const float d=gaussianDistance(p,dx,dy);
-            if (d > 6.25f) continue;
+            if (d > p.cutoff) continue;
             const int k=y*view.width+x;
             if constexpr (!blend) {
                 atomicMin(reinterpret_cast<unsigned*>(depth+k), __float_as_uint(p.depth));

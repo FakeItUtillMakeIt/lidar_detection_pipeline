@@ -51,6 +51,11 @@ def validate(config, work_dir, models_only=False):
         for key in required:
             if not params.get(key):
                 raise ValueError(f"missing {name}.{key}")
+        if kind == "gaussian_map":
+            frames = params.get("vehicle_texture_frames", 0)
+            if type(frames) is not int or not 0 <= frames <= 10 or (
+                    frames and not (params.get("surface_constraints") and params.get("use_tracks"))):
+                raise ValueError(f"{name} invalid vehicle_texture_frames or missing constraints/tracks")
         if kind == "gaussian_map" and params.get("surface_constraints") and (
                 not params.get("depth_engine") or not params.get("textured_surfaces") or
                 params.get("geometry_source", "lidar") != "lidar"):
@@ -139,6 +144,10 @@ def validate(config, work_dir, models_only=False):
             if not params[name].get("global_map_path") or params[name].get("resolution") != .4:
                 raise ValueError(f"{name} needs a 0.4 m global map")
         if kind == "temporal_occupancy_map":
+            optimize = params[name].get("optimize_splats", False)
+            if type(optimize) is not bool or (optimize and not (
+                    params[name].get("online_rgb") and params[name].get("surface_budget", 0) > 0)):
+                raise ValueError(f"{name} optimize_splats requires online_rgb and a positive surface_budget")
             limit = params[name].get("texture_keyframes", 0)
             if type(limit) is not int or not 0 <= limit <= 8 or (limit and not params[name].get("online_rgb")):
                 raise ValueError(f"{name} needs texture_keyframes in 0..8 and online_rgb when enabled")

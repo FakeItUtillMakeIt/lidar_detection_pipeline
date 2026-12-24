@@ -137,8 +137,9 @@ public:
 
     void integrateGeometry(Snapshot& window,const core::EgoPosePacket& pose,
                            const std::vector<core::PointXYZI>& points,
-                           const std::vector<core::CameraColorObservation>* cameras, int budget, int keyframes) override {
-        geometry_.integrate(db_,window,pose,points,cameras,budget,keyframes);
+                           const std::vector<core::CameraColorObservation>* cameras,
+                           const core::TemporalMapConfig& config) override {
+        geometry_.integrate(db_,window,pose,points,cameras,config);
     }
 
     void record(std::shared_ptr<const Snapshot> s,const core::EgoPosePacket& pose) override {

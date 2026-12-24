@@ -263,6 +263,7 @@ void configureNode(TemporalOccupancyMapNode& node, const nlohmann::json& params)
     map_cfg.map_frame = params.value("map_frame", "");
     map_cfg.lidar_geometry = params.value("lidar_geometry", false);
     map_cfg.online_rgb = params.value("online_rgb", false);
+    map_cfg.optimize_splats = params.value("optimize_splats", false);
     map_cfg.texture_keyframes = params.value("texture_keyframes", 0);
     map_cfg.surface_budget = params.value("surface_budget", 0);
     map_cfg.fused_static = params.value("fused_static", false);

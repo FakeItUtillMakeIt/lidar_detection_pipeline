@@ -21,7 +21,8 @@ public:
     virtual size_t enter(const Snapshot& window, const Restore& restore) = 0;
     virtual void integrateGeometry(Snapshot& window, const core::EgoPosePacket& pose,
                                    const std::vector<core::PointXYZI>& points,
-                           const std::vector<core::CameraColorObservation>* cameras, int budget, int keyframes) = 0;
+                                   const std::vector<core::CameraColorObservation>* cameras,
+                                   const core::TemporalMapConfig& config) = 0;
     virtual void record(std::shared_ptr<const Snapshot> snapshot, const core::EgoPosePacket& pose) = 0;
     virtual void flush() = 0;
 };

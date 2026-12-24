@@ -25,7 +25,17 @@ struct CameraSurfaces {
     std::vector<Surface> grids;
     Surface background;
     // World-space corners of live tracked objects, independent of overlay visibility.
-    std::vector<std::array<cv::Vec3f,8>> occluders;
+    struct VehicleSample {
+        cv::Vec3f world;
+        cv::Vec3b bgr;
+        float weight;
+    };
+    struct Occluder {
+        core::Detection box;
+        std::array<cv::Vec3f,8> corners;
+        std::vector<VehicleSample> texture;
+    };
+    std::vector<Occluder> occluders;
     void setOccluders(const core::Transform4f& pose, const std::vector<core::Detection>& boxes);
 };
 

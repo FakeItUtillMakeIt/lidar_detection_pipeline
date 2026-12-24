@@ -10,7 +10,9 @@ void CameraSurfaces::setOccluders(const core::Transform4f& pose,
         if (b.track_id < 0 || !(b.w > 0 && b.l > 0 && b.h > 0) ||
             !std::isfinite(b.x+b.y+b.z+b.w+b.l+b.h+b.rt)) continue;
         const float c = std::cos(b.rt), s = std::sin(b.rt);
-        auto& corners = occluders.emplace_back();
+        auto& object = occluders.emplace_back();
+        object.box = b;
+        auto& corners = object.corners;
         for (int i = 0; i < 8; ++i) {
             const float dx = (i&1 ? .5f : -.5f)*b.w, dy = (i&2 ? .5f : -.5f)*b.l;
             auto& p = corners[i];

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include <opencv2/imgproc.hpp>
 #include "nodes/visualization/gaussian/camera_surface.h"
+#include "nodes/visualization/gaussian/vehicle_texture.h"
 #include "nodes/visualization/depth/depth_alignment.h"
 #include "nodes/visualization/free_view/controls.h"
 #include "nodes/visualization/free_view/composite.h"
@@ -218,6 +219,16 @@ TEST(FreeView, OrientedFootprintRespectsSurfaceAndPerspective) {
     ASSERT_TRUE(projectSplat(point,v,true,p));
     EXPECT_GT(gaussianDistance(p,0,3),6.25f);
     EXPECT_LT(gaussianDistance(p,3,0),6.25f);
+    const float base=p.yy;
+    EXPECT_FLOAT_EQ(p.cutoff,6.25f);
+    point.normal_scale=.12f;
+    point.opacity=100;
+    ASSERT_TRUE(projectSplat(point,v,true,p));
+    EXPECT_GT(p.yy,base);
+    EXPECT_LT(p.cutoff,6.25f);
+    point.opacity=1;
+    EXPECT_FALSE(projectSplat(point,v,true,p));
+    point.opacity=255;
     point.nx=90; point.ny=90;
     ASSERT_TRUE(projectSplat(point,v,true,p));
     EXPECT_LT(gaussianDistance(p,2,2),gaussianDistance(p,2,-2));
@@ -232,7 +243,8 @@ TEST(FreeView, OrientedCudaMatchesCpu) {
     if (!cudaAvailable()) GTEST_SKIP() << "no CUDA device";
     auto scene=example();
     auto camera=exampleCamera();
-    scene.points=std::make_shared<Points>(Points{{0,0,0,.45f,120,160,200,0,90,90}});
+    scene.points=std::make_shared<Points>(Points{{0,0,0,.45f,120,160,200,0,90,90},
+        {0,.8f,0,.3f,80,130,30,0,127,0,125,.14f}});
     const auto cpu=scene.render(camera,false);
     EXPECT_LE(cv::norm(cpu,scene.render(camera,true),cv::NORM_INF),1);
 }
@@ -478,6 +490,78 @@ TEST(FreeView, DisocclusionFavoursBackgroundWithoutWritingDepth) {
     s.background.push_back({{8,0,0},8,{0,255,0}});
     composite(view,pose,&s,false,mask,image,depth,nullptr,Layers::Off);
     EXPECT_GT(image(50,50)[1],100);
+    EXPECT_EQ(cv::norm(depth,original,cv::NORM_INF),0);
+}
+
+TEST(FreeView, VehicleSamplesFollowTrackAndExpireOnLossResetOrTimeout) {
+    VehicleTextureMemory memory;
+    CameraSurfaces s;
+    core::EgoPosePacket pose;
+    pose.valid=true;
+    core::Detection box{};
+    box.track_id=42;
+    box.w=4; box.l=box.h=2;
+    const Points measured{{1,0,0,.1f,100,50,25},{1,0,-.95f,.1f,255,0,0}};
+    auto step=[&](const Points& points) {
+        ++pose.frame_id;
+        pose.timestamp_ns+=100000000;
+        s.setOccluders(pose.transform,{box});
+        return memory.update(s,pose,points,3);
+    };
+    EXPECT_EQ(step(measured),0u);
+    ASSERT_EQ(s.occluders.at(0).texture.size(),1u);
+    box.x=2; box.rt=CV_PI;
+    EXPECT_EQ(step({}),1u);
+    auto saved=s.occluders[0].texture.at(0);
+    EXPECT_NEAR(saved.world[0],3,.001);
+    EXPECT_EQ(saved.bgr,cv::Vec3b(25,50,100));
+    EXPECT_LT(saved.weight,1);
+    EXPECT_EQ(step({}),1u);
+    EXPECT_EQ(step({}),0u);
+    step(measured);
+    pose.timestamp_ns+=1000000000;
+    EXPECT_EQ(step({}),0u);
+    step(measured);
+    pose.reset_map=true;
+    EXPECT_EQ(step({}),0u);
+    pose.reset_map=false;
+    step(measured);
+    box.track_id=7;
+    EXPECT_EQ(step({}),0u);
+    box.track_id=42;
+    EXPECT_EQ(step({}),0u);
+    step(measured);
+    box.class_id=1;
+    EXPECT_EQ(step({}),0u);
+}
+
+TEST(FreeView, VehicleTextureFillsOnlyItsOwnVisibleHoles) {
+    auto camera=exampleCamera();
+    core::TemporalOccupancyPacket pose;
+    const auto view=camera.world(pose);
+    CameraSurfaces s;
+    s.grids.emplace_back();
+    core::Detection near{};
+    near.track_id=4;
+    near.w=near.l=near.h=2;
+    auto far=near;
+    far.x=3; far.track_id=9;
+    s.setOccluders(core::identityTransform(),{far,near});
+    s.occluders[0].texture.push_back({{2,0,0},{0,0,255},1});
+    cv::Mat1b mask(101,101,uchar(0));
+    cv::Mat1f depth(101,101,1.e30f);
+    depth.col(0).setTo(12);
+    depth(50,51)=3;
+    const auto original=depth.clone();
+    cv::Mat3b image(101,101,cv::Vec3b::all(0));
+    composite(view,pose,&s,false,mask,image,depth,nullptr,Layers::Off);
+    EXPECT_EQ(image(50,50),cv::Vec3b::all(0));
+    for (int i=-2; i<=2; ++i)
+        s.occluders[1].texture.push_back({{-1,i*.05f,0},{0,255,0},1});
+    composite(view,pose,&s,false,mask,image,depth,nullptr,Layers::Off);
+    EXPECT_GT(image(50,50)[1],100);
+    EXPECT_EQ(image(50,50)[2],0);
+    EXPECT_EQ(image(50,51),cv::Vec3b::all(0));
     EXPECT_EQ(cv::norm(depth,original,cv::NORM_INF),0);
 }
 

@@ -170,6 +170,9 @@ TEST(SurfacePlane, RejectsLinesAndCornersAndFitsTiltedSurfaces) {
         corner.add({x,y,0,0});
         corner.add({0,y,x,0});
     }
+    EXPECT_TRUE(slope.supports({.15f,.15f,.075f,0}));
+    EXPECT_FALSE(slope.supports({.15f,.15f,.2f,0}));
+    EXPECT_FALSE(line.supports({0,0,0,0}));
     slope.orient(s);
     EXPECT_NEAR(s.nx,-57,1);
     EXPECT_NEAR(s.nz,114,1);
@@ -178,6 +181,49 @@ TEST(SurfacePlane, RejectsLinesAndCornersAndFitsTiltedSurfaces) {
     EXPECT_FALSE(s.nx || s.ny || s.nz);
     corner.orient(s);
     EXPECT_FALSE(s.nx || s.ny || s.nz);
+}
+
+TEST(SurfacePlane, FitsDensityConfidenceAndEdgePreservingColour) {
+    using namespace lidar_core::nodes::storage;
+    SurfacePlane plane;
+    SurfaceSplat point{1,2,3,.1f,90,90,90};
+    auto isolated=point;
+    plane.optimize(isolated,1,4,1);
+    EXPECT_LT(isolated.radius,point.radius);
+    EXPECT_FLOAT_EQ(isolated.normal_scale,1);
+    for (int i=0; i<4; ++i) for (int j=0; j<4; ++j) {
+        plane.add({.15f*i,.15f*j,.075f*i,0});
+        plane.replaceColor({}, {110,110,110,16});
+    }
+    auto sparse=point;
+    plane.optimize(sparse,1,4,1);
+    EXPECT_NEAR(sparse.nx,-57,1);
+    EXPECT_NEAR(sparse.nz,114,1);
+    EXPECT_NEAR(sparse.normal_scale,.12f,.001f);
+    EXPECT_GT(sparse.opacity,isolated.opacity);
+    EXPECT_GT(sparse.r,90);
+    EXPECT_LT(sparse.r,110);
+    EXPECT_EQ(sparse.x,point.x);
+    auto observed=point;
+    plane.optimize(observed,6,48,1);
+    EXPECT_GT(observed.opacity,sparse.opacity);
+    EXPECT_EQ(observed.r,90);
+    auto edge=point;
+    edge.r=230;
+    plane.optimize(edge,1,4,1);
+    EXPECT_EQ(edge.r,230);
+    EXPECT_EQ(edge.g,90);
+    for (int i=0; i<4; ++i) for (int j=0; j<4; ++j) {
+        plane.add({.15f*i+.05f,.15f*j,.075f*i+.025f,0});
+        plane.replaceColor({110,110,110,16},{90,90,90,16});
+    }
+    auto dense=point;
+    plane.optimize(dense,1,4,1);
+    EXPECT_LT(dense.radius,sparse.radius);
+    EXPECT_EQ(dense.r,90);
+    auto thinned=point;
+    plane.optimize(thinned,1,4,2);
+    EXPECT_GT(thinned.radius,dense.radius);
 }
 
 TEST(SurfaceColor, CorrectsOverlapAndSuppressesOccludedReturns) {
@@ -256,6 +302,7 @@ TEST_F(GlobalMap, TextureHistoryIsBoundedAndRestored) {
     config.camera_manifest = "synthetic";
     config.surface_budget = 1;
     config.texture_keyframes = 2;
+    config.optimize_splats = true;
     config.resolution = .4f;
     config.map_width = config.map_height = 32;
     config.map_depth = 16;
@@ -293,6 +340,9 @@ TEST_F(GlobalMap, TextureHistoryIsBoundedAndRestored) {
     }
     TemporalOccupancyMap restored(config);
     auto frame = scan(restored, 0);
+    ASSERT_EQ(frame->surface_splats.size(),1u);
+    EXPECT_GT(frame->surface_splats[0].normal_scale,0);
+    EXPECT_LT(frame->surface_splats[0].opacity,255);
     ASSERT_EQ(frame->texture_tiles.size(), 1u);
     const auto& views = frame->texture_tiles[0];
     ASSERT_EQ(views.size(), 2u);

@@ -20,7 +20,7 @@ void rasterCpu(const std::vector<Projected>& pts, cv::Mat& img, cv::Mat1f& z) {
                 for (int x=p.x0; x<=p.x1; ++x) {
                     const int k=y*img.cols+x;
                     const float dx=x-p.u, d=gaussianDistance(p,dx,dy);
-                    if (d>6.25f) continue;
+                    if (d>p.cutoff) continue;
                     if (!blend) depth[k]=std::min(depth[k],p.depth);
                     else if (p.depth<=depth[k]+p.tolerance) {
                         const float a=p.opacity*std::exp(-.5f*d);
