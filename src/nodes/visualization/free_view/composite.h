@@ -16,6 +16,6 @@ void composite(const Render3DConfig& view, const core::TemporalOccupancyPacket& 
                const CameraSurfaces* surfaces, bool vehicle, cv::Mat1b from_map, cv::Mat& img, cv::Mat1f& depth,
                const Perception* perception, Layers layers,
                const std::vector<core::TextureViews>& tiles = {},
-               const NavigationOverlay* navigation = nullptr);
+               const NavigationOverlay* navigation = nullptr, float time = -1);
 
 } // namespace lidar_core::nodes::view

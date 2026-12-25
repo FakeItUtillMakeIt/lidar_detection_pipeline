@@ -479,7 +479,7 @@ python3 tools/visualization/export_global_map.py output/global_mapping/scene-010
 
 ### 全局地图离线导航模拟
 
-[离线导航程序](apps/navigation_sim/main.cpp)直接读取全局地图 SQLite，在持久化的类别 9 道路上按车辆宽度和安全余量规划全局 A* 路线，再用纯追踪控制器和自行车运动学模型闭环更新已知初始位姿。未知区域和非道路格禁止通过，路线会避开阻断路段并检查完整车身是否留在道路内。该模型用于验证全局规划和车辆反馈，不包含动态障碍、交通规则、实时重定位或实车控制接口。
+[离线导航程序](apps/navigation_sim/main.cpp)直接读取全局地图 SQLite，在持久化的类别 9 道路上按车辆宽度和安全余量规划全局 A* 路线，再用纯追踪控制器和自行车运动学模型闭环更新已知初始位姿。未知区域和非道路格禁止通过，路线会避开阻断路段并检查完整车身是否留在道路内。默认闭环只检查静态道路，不包含交通规则、实时重定位或实车控制接口。
 
 ```bash
 cmake --build build --target navigation_sim -j4
@@ -496,6 +496,12 @@ cmake --build build --target navigation_sim -j4
 
 程序输出 `route.csv`、`trajectory.csv` 和 `summary.json`。本机示例中，两段约 236 m 和 252 m 的地图路线分别以 42.8 s 和 45.4 s 闭环到达，最大横向偏差为 0.21 m 和 0.43 m。参数、地图假设和限制见[全局地图离线导航模拟](docs/algorithms/offline_navigation.md)。
 
+使用 `--local-planning` 可按车辆反馈滚动规划并保存 `local_plans.csv`，也可用 `--route` 载入已有路线。时空规划节点支持通过 `global_route_csv` 引入同一历史地图中的路线，依赖有效重定位。详见[路线跟踪与局部规划](docs/algorithms/offline_navigation.md#全局路线与局部规划)。
+
+可选用 `record_perception` 录制融合代价地图与目标预测，再用 `navigation_sim --perception` 按时间回放。正常候选均不可行时逐步检查制动和停车，连续两轮恢复可行后重新跟踪。无法验证制动区间时模拟中止。详见[动态感知回放](docs/algorithms/offline_navigation.md#融合占用与动态目标回放)。
+
+使用 [世界坐标系离线场景](docs/algorithms/offline_navigation.md#世界坐标系离线场景) 的 `--world-replay` 可利用整段录制构建静态障碍和分时目标，仿真车可离开录制车当前帧的感知范围。该模式使用后续帧，不能代表在线预测效果。默认在录制结束时停止，指定 `--world-tail-s` 可冻结末帧进行停车实验。
+
 离线导航结果可生成 1440 × 900 双视图 MP4、静态预览和无需网络的交互式 HTML：
 
 ```bash
@@ -508,7 +514,7 @@ python3 tools/visualization/render_navigation.py \
 
 输出为 `navigation.mp4`、`navigation.html`、`preview.png` 和 `visualization.json`。页面支持播放、暂停、时间轴和倍速，并同时显示全图路线、车辆跟随区域及遥测数据。详见[全局导航离线可视化](docs/visualization/navigation_replay.md)。
 
-自由视角节点还可把同一份 `route.csv`、`trajectory.csv` 和 `summary.json` 叠加到实际 3DGS 视频：青色贴地路线、橙色闭环轨迹、三维仿真车辆线框和路线进度状态条均按世界坐标投影。在 [全局建图配置](config/mapping/pipeline_global_mapping.json) 的 `map_vis` 中填写 `view3d_navigation_route`、`view3d_navigation_trajectory` 和可选的 `view3d_navigation_summary`。叠加使用当前记录车辆在全局路线上的空间进度选择仿真车辆状态，不改变规划或控制。详见[3DGS 全局导航叠加](docs/visualization/navigation_3d_overlay.md)。
+自由视角节点还可把同一份 `route.csv`、`trajectory.csv` 和 `summary.json` 叠加到实际 3DGS 视频：青色贴地路线、橙色闭环轨迹、三维仿真车辆线框和路线进度状态条均按世界坐标投影。在 [全局建图配置](config/mapping/pipeline_global_mapping.json) 的 `map_vis` 中填写 `view3d_navigation_route`、`view3d_navigation_trajectory` 和可选的 `view3d_navigation_summary`。将 `view3d_navigation_local_plans` 指向同一次仿真的 `local_plans.csv`，可显示绿色局部预测轨迹和黄色前视目标。默认叠加使用当前记录车辆在全局路线上的空间进度选择仿真车辆状态。设置 `view3d_navigation_simulation=true` 并保持离线高斯跟随与 `view3d_render_hz=0`，可按轨迹 `time_s` 和 `video_fps` 回放，录制结束后冻结背景并继续显示仿真尾段。叠加不改变规划或控制。详见[3DGS 全局导航叠加](docs/visualization/navigation_3d_overlay.md)。
 
 ### 激光自主定位建图
 

@@ -23,6 +23,7 @@ struct Scene {
     cv::Mat inset;
     bool reset_map=false;
     std::shared_ptr<const NavigationOverlay> navigation;
+    float simulation_time = -1;
     // Only immutable snapshots in the render queue can reuse device geometry.
     std::uint64_t upload_id=0;
     cv::Mat render(const Camera& camera, bool gpu) const;

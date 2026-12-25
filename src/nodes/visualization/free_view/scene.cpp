@@ -106,7 +106,7 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
         }
         if (surfaces || camera.ego_vehicle || perception || navigation)
             composite(view,pose,surfaces.get(),camera.ego_vehicle,from_map,img,depth,
-                      perception.get(),camera.layers,texture_tiles,navigation.get());
+                      perception.get(),camera.layers,texture_tiles,navigation.get(),simulation_time);
         else cv::putText(img,"Gaussian frame "+std::to_string(pose.frame_id),{8,18},
                     cv::FONT_HERSHEY_SIMPLEX,.5,{230,230,235},1,cv::LINE_AA);
         if (camera.supersample>1)

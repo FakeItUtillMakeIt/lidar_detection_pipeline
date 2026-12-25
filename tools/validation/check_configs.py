@@ -10,7 +10,7 @@ MODEL_FILES = {"model_path", "weights_path", "camera_engine", "depth_engine"}
 FILES = MODEL_FILES | {"history_database", "timestamp_manifest", "pose_file", "camera_manifest",
          "calib_velo_to_cam", "calib_cam_to_cam", "tracks_file",
          "view3d_navigation_route", "view3d_navigation_trajectory",
-         "view3d_navigation_summary"}
+         "view3d_navigation_summary", "view3d_navigation_local_plans", "global_route_csv"}
 DIRECTORIES = {"history_clouds", "input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
 REQUIRED = {
     "detection_infer": ("model_path",),
@@ -210,13 +210,32 @@ def validate(config, work_dir, models_only=False):
             if (inputs.count("gaussian_map") != 1 or inputs.count("temporal_occupancy_map") != 1
                     or params[name].get("view3d_renderer") != "gaussian"):
                 raise ValueError(f"{name} needs one Gaussian and one temporal map for the inset")
+        if kind == "spacetime_planner":
+            recording = params[name].get("record_perception", "")
+            frame = params[name].get("record_frame", "")
+            if not isinstance(recording, str) or not isinstance(frame, str) or (recording and not frame):
+                raise ValueError(f"{name} perception recording requires a map frame")
         if kind == "free_view_visualizer":
             route = params[name].get("view3d_navigation_route", "")
             trajectory = params[name].get("view3d_navigation_trajectory", "")
+            local = params[name].get("view3d_navigation_local_plans", "")
+            if not isinstance(local, str) or (local and not route):
+                raise ValueError(f"{name} local plans require navigation route and trajectory")
             overlay = params[name].get("view3d_navigation_overlay", True)
             if (not isinstance(route, str) or not isinstance(trajectory, str)
                     or type(overlay) is not bool or bool(route) != bool(trajectory)):
                 raise ValueError(f"{name} navigation overlay requires route and trajectory CSV")
+            simulation = params[name].get("view3d_navigation_simulation", False)
+            if type(simulation) is not bool:
+                raise ValueError(f"{name} view3d_navigation_simulation must be boolean")
+            if simulation and (not overlay or not route or not trajectory or
+                    params[name].get("view3d_renderer", "raycast") != "gaussian" or
+                    params[name].get("view3d_mode", "follow") != "follow" or
+                    params[name].get("view3d_interactive", False) is not False or
+                    type(params[name].get("view3d_render_hz", 0)) not in (int, float) or
+                    params[name].get("view3d_render_hz", 0) != 0):
+                raise ValueError(
+                    f"{name} simulation requires offline Gaussian follow navigation with render_hz=0")
         if kind == "occupancy_instance_tracker":
             inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
             if inputs not in (["occupancy_instance_extractor", "pose_estimator"],

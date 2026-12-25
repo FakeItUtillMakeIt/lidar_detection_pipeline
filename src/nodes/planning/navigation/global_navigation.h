@@ -50,6 +50,8 @@ struct GlobalRoute {
     std::vector<RoutePoint> points;
 };
 
+GlobalRoute loadRouteCsv(const std::string& path, const std::string& frame);
+
 struct VehicleConfig {
     double length_m = 4.5;
     double width_m = 1.9;
@@ -66,12 +68,38 @@ struct VehicleConfig {
 };
 
 struct RouteTrackerConfig {
+    bool local_planning = false;
+    std::string perception_file;
+    bool world_replay = false;
+    double world_tail_s = 0;
+    double initial_speed_mps = 0;
     double lookahead_min_m = 2.0;
     double lookahead_speed_gain_s = 0.6;
     double lookahead_max_m = 6.0;
     double speed_gain = 1.0;
     double max_cross_track_m = 1.5;
     double stopped_speed_mps = 0.15;
+};
+
+// Stateless route queries. Pass the previous match to limit forward search
+// at crossings. The first match searches the entire route.
+class GlobalRouteTracker {
+public:
+    struct Projection {
+        double x = 0.0;
+        double y = 0.0;
+        double tx = 1.0;
+        double ty = 0.0;
+        double s = 0.0;
+        double cross_track = 0.0;
+        size_t segment = 0;
+    };
+
+    static Projection project(const GlobalRoute& route, const Pose2D& pose,
+                              double previous_s = -1.0);
+    static Position2D pointAt(const GlobalRoute& route, double s);
+    static Position2D localTarget(const GlobalRoute& route, const Pose2D& pose, double progress,
+                                  double speed, const RouteTrackerConfig& tracker, double offset = 0.0);
 };
 
 struct ClosedLoopStep {
@@ -85,13 +113,36 @@ struct ClosedLoopStep {
     double route_distance_m = 0.0;
     double cross_track_m = 0.0;
     double remaining_m = 0.0;
+    double heading_error_rad = 0.0;
+    Position2D target_local;
     size_t route_segment = 0;
+    int64_t perception_frame = -1;
+    std::string action;
+    bool history_used = false;
+    int conflict_object = -1;
+    double conflict_s = -1;
+};
+
+struct LocalPlanPoint {
+    int step;
+    double time_ahead_s;
+    Pose2D pose;
+    double speed_mps;
 };
 
 struct ClosedLoopResult {
+    std::vector<LocalPlanPoint> local_plans;
+    double max_plan_ms = 0.0;
+    double total_plan_ms = 0.0;
     bool reached = false;
     bool collision = false;
     std::string status;
+    std::string diagnostics;
+    double recording_duration_s = 0;
+    int emergency_steps = 0;
+    int hold_steps = 0;
+    int history_steps = 0;
+    int recoveries = 0;
     double elapsed_s = 0.0;
     double goal_error_m = 0.0;
     double route_error_m = 0.0;

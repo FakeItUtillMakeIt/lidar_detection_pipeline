@@ -15,9 +15,11 @@ except ImportError:
         sys.exit(77)
     raise unittest.SkipTest("Navigation rendering requires NumPy and OpenCV")
 
+from tools.visualization import render_navigation_conflict as conflict
 from tools.visualization.render_navigation import (
     PALETTE,
     load_route,
+    load_world_traffic,
     load_trajectory,
     rasterize_map,
     render,
@@ -87,6 +89,43 @@ class NavigationRender(unittest.TestCase):
         self.assertIn("data:image/jpeg;base64,", page)
         self.assertNotIn("__NAV_DATA__", page)
         self.assertTrue((out / "visualization.json").is_file())
+
+    def test_world_axes_align_map_and_traffic(self):
+        raster = rasterize_map(self.database, load_route(self.route), 600, 4)
+        def sample(x, y):
+            return raster.image[int((raster.max_y-y)*raster.scale),
+                                int((x-raster.min_x)*raster.scale)]
+        np.testing.assert_array_equal(sample(4.5, 12.5), PALETTE[9])
+        np.testing.assert_array_equal(sample(22.5, 12.5), PALETTE[13])
+        np.testing.assert_array_equal(sample(12.5, 7.5), PALETTE[15])
+        path = self.root / "traffic.jsonl"
+        row = {"frame": "render-test", "time_ns": 1000000, "pose": [10, 20, np.pi / 2],
+               "moving": [{"w": 4, "l": 2, "samples": [[3, 0, 0, .1]]}], "stationary": []}
+        path.write_text(json.dumps(row))
+        traffic = load_world_traffic({"world_replay": True, "perception": str(path),
+                                      "frame": "render-test", "recording_duration_s": 0})
+        np.testing.assert_allclose(np.mean(traffic[0][1][0], axis=0), [10, 23])
+
+    def test_conflict_view_uses_sensor_axes_and_associated_frame(self):
+        np.testing.assert_allclose(conflict.sensor_xy([10, 23], (10, 20, np.pi / 2)),
+                                   [3, 0], atol=1e-6)
+        self.trajectory.write_text(
+            "step,x,y,yaw_rad,time_s,speed_mps,perception_frame,action,history_used,"
+            "conflict_object,conflict_s\n"
+            "12,3,15,0,1.2,2,7,emergency_brake,0,31,1.4\n")
+        recording = self.root / "frames.jsonl"
+        row = {"id": 7, "frame": "render-test", "pose": [2, 15, 0],
+               "width": 2, "height": 2, "origin": [0, 0], "resolution": 1,
+               "threshold": .5, "cost": [0, 1, 0, 0], "stationary": [],
+               "moving": [{"id": 31, "w": 4, "l": 2, "samples": [[4, 2, 0, .1], [6, 2, 0, .2]]}]}
+        recording.write_text(json.dumps(row))
+        image = conflict.render(self.root, 12, recording)
+        self.assertEqual(image.shape, (750, 1152, 3))
+        self.assertTrue(np.any(np.all(image[118:658] == conflict.RED, axis=2)))
+        row["id"] = 12
+        recording.write_text(json.dumps(row))
+        with self.assertRaisesRegex(ValueError, "Missing perception frame"):
+            conflict.render(self.root, 12, recording)
 
     def test_rejects_summary_from_another_map(self):
         summary = json.loads(self.summary.read_text())

@@ -60,7 +60,7 @@ float value(const Csv& rows, size_t row, const std::unordered_map<std::string, s
 
 std::shared_ptr<NavigationOverlay> NavigationOverlay::load(
     const std::string& route_csv, const std::string& trajectory_csv,
-    const std::string& summary_json) {
+    const std::string& summary_json, const std::string& local_csv) {
     if (route_csv.empty() || trajectory_csv.empty())
         throw std::invalid_argument("Navigation overlay requires route and trajectory CSV files");
     auto overlay = std::make_shared<NavigationOverlay>();
@@ -85,6 +85,11 @@ std::shared_ptr<NavigationOverlay> NavigationOverlay::load(
     const auto trajectory_columns = columns(trajectory_rows);
     for (size_t row = 1; row < trajectory_rows.size(); ++row) {
         NavigationOverlay::Sample sample;
+        if (trajectory_columns.count("time_s")) {
+            sample.time = value(trajectory_rows, row, trajectory_columns, "time_s");
+            if (row == 1 ? sample.time != 0 : sample.time <= overlay->trajectory_.back().time)
+                throw std::runtime_error("Navigation time must start at zero and strictly increase");
+        }
         sample.route_s = value(trajectory_rows, row, trajectory_columns, "route_s");
         sample.x = value(trajectory_rows, row, trajectory_columns, "x");
         sample.y = value(trajectory_rows, row, trajectory_columns, "y");
@@ -102,6 +107,50 @@ std::shared_ptr<NavigationOverlay> NavigationOverlay::load(
     if (overlay->trajectory_.empty())
         throw std::runtime_error("Navigation trajectory is empty");
 
+    if (!local_csv.empty()) {
+        const auto rows = readCsv(local_csv);
+        const auto fields = columns(rows);
+        const auto& samples = overlay->trajectory_;
+        overlay->plans_.resize(samples.size());
+        auto worldPoint = [&](float x, float y) {
+            const float arc = overlay->progress_at(x, y);
+            return cv::Vec3f{x, y, overlay->pose_at_progress(arc).z};
+        };
+        size_t previous = 0;
+        for (size_t row = 1; row < rows.size(); ++row) {
+            const float index = value(rows, row, fields, "step");
+            if (index < 0 || index >= samples.size() || index != std::floor(index))
+                throw std::runtime_error("Invalid local plan step");
+            const size_t step = size_t(index);
+            if (step < previous || step > previous + 1 || (row == 1 && step != 0) ||
+                value(trajectory_rows, step + 1, trajectory_columns, "step") != index)
+                throw std::runtime_error("Local plan and trajectory steps do not match");
+            previous = step;
+            auto& plan = overlay->plans_[step];
+            const auto& pose = samples[step];
+            const float time = value(rows, row, fields, "time_ahead_s");
+            if (time <= plan.horizon_s)
+                throw std::runtime_error("Local plan times must increase");
+            const float x = value(rows, row, fields, "x");
+            const float y = value(rows, row, fields, "y");
+            if (plan.points.empty()) {
+                if (step + 1 < samples.size() &&
+                    std::hypot(x - samples[step+1].x, y - samples[step+1].y) > .01f)
+                    throw std::runtime_error("Local plan does not match executed trajectory");
+                const float forward = value(trajectory_rows, step + 1, trajectory_columns, "target_forward_m");
+                const float left = value(trajectory_rows, step + 1, trajectory_columns, "target_left_m");
+                const float c = std::cos(pose.yaw), s = std::sin(pose.yaw);
+                plan.target = worldPoint(pose.x + c * forward - s * left,
+                                         pose.y + s * forward + c * left);
+                plan.points.push_back(worldPoint(pose.x, pose.y));
+            }
+            plan.points.push_back(worldPoint(x, y));
+            plan.horizon_s = time;
+        }
+        if (previous + 2 < samples.size())
+            throw std::runtime_error("Incomplete local plan sequence");
+    }
+
     std::filesystem::path summary_path(summary_json);
     if (summary_path.empty())
         summary_path = std::filesystem::path(route_csv).parent_path() / "summary.json";
@@ -109,6 +158,13 @@ std::shared_ptr<NavigationOverlay> NavigationOverlay::load(
         std::ifstream input(summary_path);
         nlohmann::json summary;
         input >> summary;
+        if (summary.contains("recording_duration_s")) {
+            const auto& duration = summary.at("recording_duration_s");
+            if (!duration.is_number() ||
+                !std::isfinite(duration.get<double>()) || duration.get<double>() < 0.0)
+                throw std::runtime_error("Invalid navigation recording_duration_s");
+            overlay->recording_duration_ = duration.get<double>();
+        }
         if (summary.contains("vehicle")) {
             const auto& vehicle = summary.at("vehicle");
             overlay->vehicle_length_ =
@@ -123,6 +179,14 @@ std::shared_ptr<NavigationOverlay> NavigationOverlay::load(
         throw std::runtime_error("Cannot open navigation summary: " + summary_json);
     }
     return overlay;
+}
+
+const NavigationLocalPlan* NavigationOverlay::local_at_progress(float progress) const {
+    if (plans_.empty() || progress < trajectory_.front().route_s) return nullptr;
+    const auto next = std::upper_bound(trajectory_.begin(), trajectory_.end(), progress,
+        [](float s, const Sample& sample) { return s < sample.route_s; });
+    const auto& plan = plans_[size_t(next - trajectory_.begin() - 1)];
+    return plan.points.empty() ? nullptr : &plan;
 }
 
 float NavigationOverlay::progress_at(float x, float y) const {
@@ -151,6 +215,43 @@ NavigationVehiclePose NavigationOverlay::pose_at_progress(float progress) const 
     if (route_.size() < 2 || trajectory_.empty())
         throw std::runtime_error("Navigation overlay is not initialized");
     progress = std::clamp(progress, 0.0f, length());
+    const auto& trajectory = trajectory_;
+    auto sample_it = std::lower_bound(
+        trajectory.begin(), trajectory.end(), progress,
+        [](const Sample& sample, float s) { return sample.route_s < s; });
+    size_t next = std::min(trajectory.size() - 1, size_t(sample_it - trajectory.begin()));
+    size_t previous = next ? next - 1 : 0;
+    const auto& a = trajectory[previous];
+    const auto& b = trajectory[next];
+    const float span = b.route_s - a.route_s;
+    const float t = span > 1e-8f ? std::clamp((progress - a.route_s) / span, 0.0f, 1.0f)
+                                 : 0.0f;
+    return interpolate(next, t, progress);
+}
+
+NavigationVehiclePose NavigationOverlay::pose_at_time(float time) const {
+    if (duration() < 0 || !std::isfinite(time))
+        throw std::invalid_argument("Time replay requires time_s and a finite timestamp");
+    time = std::clamp(time, 0.f, duration());
+    auto it = std::lower_bound(trajectory_.begin(), trajectory_.end(), time,
+        [](const Sample& sample, float t) { return sample.time < t; });
+    const size_t next = it - trajectory_.begin();
+    const auto& a = trajectory_[next ? next - 1 : 0];
+    const float t = next ? (time - a.time) / (it->time - a.time) : 0;
+    return interpolate(next, t, a.route_s + t * (it->route_s - a.route_s));
+}
+
+const NavigationLocalPlan* NavigationOverlay::local_at_time(float time) const {
+    if (plans_.empty() || duration() < 0 || !(time >= 0 && time <= duration())) return nullptr;
+    auto next = std::upper_bound(trajectory_.begin(), trajectory_.end(), time,
+        [](float t, const Sample& sample) { return t < sample.time; });
+    const auto& plan = plans_[size_t(next - trajectory_.begin() - 1)];
+    return plan.points.empty() ? nullptr : &plan;
+}
+
+NavigationVehiclePose NavigationOverlay::interpolate(size_t next, float t, float progress) const {
+    const auto& a = trajectory_[next ? next - 1 : 0];
+    const auto& b = trajectory_[next];
     auto route_it = std::upper_bound(
         route_.begin(), route_.end(), progress,
         [](float s, const NavigationRoutePoint& point) { return s < point.arc; });
@@ -165,17 +266,6 @@ NavigationVehiclePose NavigationOverlay::pose_at_progress(float progress) const 
                         : 0.0f;
     const float z = ra.z + (rb.z - ra.z) * route_fraction;
 
-    const auto& trajectory = trajectory_;
-    auto sample_it = std::lower_bound(
-        trajectory.begin(), trajectory.end(), progress,
-        [](const Sample& sample, float s) { return sample.route_s < s; });
-    size_t next = std::min(trajectory.size() - 1, size_t(sample_it - trajectory.begin()));
-    size_t previous = next ? next - 1 : 0;
-    const auto& a = trajectory[previous];
-    const auto& b = trajectory[next];
-    const float span = b.route_s - a.route_s;
-    const float t = span > 1e-8f ? std::clamp((progress - a.route_s) / span, 0.0f, 1.0f)
-                                 : 0.0f;
     auto mix = [t](float x, float y) { return x + (y - x) * t; };
     NavigationVehiclePose out;
     out.x = mix(a.x, b.x);

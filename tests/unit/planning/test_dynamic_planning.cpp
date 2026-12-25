@@ -1,6 +1,8 @@
 #include "lidar_core/core/node_factory.h"
 #include "lidar_core/messages/prediction.hpp"
 #include <gtest/gtest.h>
+#include <fstream>
+#include <unistd.h>
 #ifdef TEST_CONTROL
 #include "nodes/control/pid/pid_controller.h"
 #endif
@@ -362,6 +364,46 @@ TEST(Dynamic, OfflineLongitudinalPidLoopStopsBeforeWall) {
     EXPECT_EQ(pid.getLatestCommand().brake, 1);
 }
 #endif
+
+TEST(Dynamic, GlobalRouteRequiresLocalizationAndStopsAtGoal) {
+    char path[] = "/tmp/navigation-route-XXXXXX";
+    const int fd = mkstemp(path);
+    ASSERT_GE(fd, 0);
+    close(fd);
+    std::ofstream(path) << "index,x,y,z,clearance_m,heading_rad,arc_length_m\n"
+                        << "0,10,20,0,3,0,0\n1,30,21,0,3,0,20.024984\n";
+    Fixture<PlanningPacket> planner("spacetime_planner", {{"global_route_csv", std::string(path)}});
+    std::remove(path);
+    PredictionPacket p;
+    p.ego_speed = 5;
+    p.pose.valid = true;
+    auto m = emptyMap();
+    EXPECT_FALSE(planner.send(m, p)->is_feasible);
+    p.pose.relocalized = true;
+    auto& t = p.pose.map_from_lidar;
+    t[0] = t[5] = t[10] = t[15] = 1;
+    t[3] = 10;
+    t[7] = 20;
+    auto plan = planner.send(m, p, 2);
+    ASSERT_TRUE(plan->is_feasible);
+    EXPECT_GT(plan->goal_y, .1);
+    EXPECT_GT(plan->trajectory.back().y, .5);
+    t[3] = 24;
+    t[7] = 20.7f;
+    auto braking = planner.send(m, p, 3);
+    ASSERT_TRUE(braking->is_feasible);
+    EXPECT_NEAR(braking->trajectory.back().speed, 0, 1e-3);
+    EXPECT_LE(braking->trajectory.back().x, 6.);
+    t[3] = 30;
+    t[7] = 21;
+    p.ego_speed = 0;
+    auto end = planner.send(m, p, 4);
+    ASSERT_TRUE(end->is_feasible);
+    EXPECT_EQ(end->planning_status, "Stop");
+    EXPECT_FLOAT_EQ(end->trajectory.back().x, 0);
+    p.pose.degraded = true;
+    EXPECT_FALSE(planner.send(m, p, 5)->is_feasible);
+}
 
 TEST(Dynamic, RoadPriorOnlyRanksFeasibleTrajectoriesAfterRelocalization) {
     Fixture<PlanningPacket> planner("spacetime_planner");

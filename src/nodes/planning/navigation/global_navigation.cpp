@@ -1,4 +1,5 @@
 #include "global_navigation.h"
+#include "../dynamic/replay.h"
 
 #include <algorithm>
 #include <array>
@@ -242,67 +243,162 @@ struct GlobalNavigationMap::Impl {
         return out;
     }
 
-    struct Projection {
-        double x = 0.0;
-        double y = 0.0;
-        double tx = 1.0;
-        double ty = 0.0;
-        double s = 0.0;
-        double cross_track = 0.0;
-        size_t segment = 0;
+    struct Motion {
+        Pose2D pose;
+        double speed, steering, throttle, brake;
     };
 
-    Projection project(const GlobalRoute& route, const Pose2D& pose,
-                       double minimum_s) const {
-        Projection best;
-        if (route.points.size() == 1) {
-            const auto& p = route.points.front();
-            best = {p.x, p.y, 1.0, 0.0, 0.0,
-                    pose.y - p.y, 0};
-            return best;
+    Motion advance(Pose2D pose, double speed, double steering, Position2D target,
+                   double remaining, double cruise, const VehicleConfig& vehicle,
+                   const RouteTrackerConfig& tracker, bool emergency = false) const {
+        const double target_distance = std::hypot(target.x, target.y);
+        double steering_target = steering;
+        if (target_distance > 1e-4) {
+            const double alpha = std::atan2(target.y, target.x);
+            steering_target = std::atan2(
+                2.0 * vehicle.wheelbase_m * std::sin(alpha), target_distance);
+            steering_target = std::clamp(
+                steering_target, -vehicle.max_steer_angle_rad,
+                vehicle.max_steer_angle_rad);
         }
-        double best_distance = std::numeric_limits<double>::infinity();
-        for (size_t i = 0; i + 1 < route.points.size(); ++i) {
-            const auto& a = route.points[i];
-            const auto& b = route.points[i + 1];
-            const double dx = b.x - a.x;
-            const double dy = b.y - a.y;
-            const double len2 = dx * dx + dy * dy;
-            if (len2 <= 1e-12) continue;
-            const double t = std::clamp(
-                ((pose.x - a.x) * dx + (pose.y - a.y) * dy) / len2, 0.0, 1.0);
-            const double candidate_s = a.arc_length_m +
-                                       t * (b.arc_length_m - a.arc_length_m);
-            if (candidate_s + 1e-6 < minimum_s) continue;
-            const double px = a.x + t * dx;
-            const double py = a.y + t * dy;
-            const double distance = std::hypot(pose.x - px, pose.y - py);
-            if (distance < best_distance) {
-                const double length = std::sqrt(len2);
-                const double tx = dx / length;
-                const double ty = dy / length;
-                best = {px, py, tx, ty, candidate_s,
-                        tx * (pose.y - py) - ty * (pose.x - px), i};
-                best_distance = distance;
+        const double steer_delta = std::clamp(
+            steering_target - steering,
+            -vehicle.steering_rate_radps * vehicle.dt_s,
+            vehicle.steering_rate_radps * vehicle.dt_s);
+        steering += steer_delta;
+
+        const double curvature =
+            std::abs(std::tan(steering)) / vehicle.wheelbase_m;
+        double speed_target = cruise;
+        if (curvature > 1e-4)
+            speed_target = std::min(
+                speed_target,
+                std::sqrt(vehicle.max_lateral_accel_mps2 / curvature));
+        const double stopping_remaining =
+            std::max(0.0, remaining - (tracker.local_planning ? 0.5 : 1.0) * vehicle.goal_tolerance_m);
+        const double braking_decel = 0.8 * vehicle.max_decel_mps2;
+        speed_target = std::min(
+            speed_target,
+            std::sqrt(2.0 * braking_decel * stopping_remaining));
+        const bool final_stop = stopping_remaining <= 0.0;
+        if (final_stop) speed_target = 0.0;
+
+        double acceleration_command =
+            tracker.speed_gain * (speed_target - speed);
+        if (speed > speed_target + 0.01)
+            acceleration_command =
+                std::min(acceleration_command, -braking_decel);
+        if (emergency || (final_stop && speed > tracker.stopped_speed_mps))
+            acceleration_command = -vehicle.max_decel_mps2;
+        acceleration_command = std::clamp(
+            acceleration_command, -vehicle.max_decel_mps2,
+            vehicle.max_accel_mps2);
+        const double throttle =
+            acceleration_command > 0.0
+                ? acceleration_command / vehicle.max_accel_mps2
+                : 0.0;
+        const double brake =
+            acceleration_command < 0.0
+                ? -acceleration_command / vehicle.max_decel_mps2
+                : 0.0;
+
+        speed = std::max(
+            0.0, speed + acceleration_command * vehicle.dt_s);
+        const double yaw_rate =
+            speed * std::tan(steering) / vehicle.wheelbase_m;
+        const double mid_yaw = pose.yaw + yaw_rate * vehicle.dt_s * 0.5;
+        pose.x += speed * std::cos(mid_yaw) * vehicle.dt_s;
+        pose.y += speed * std::sin(mid_yaw) * vehicle.dt_s;
+        pose.yaw = wrapAngle(pose.yaw + yaw_rate * vehicle.dt_s);
+
+        return {pose, speed, steering, throttle, brake};
+    }
+
+    // Keep the crop aligned to the original cells so that rotation and
+    // resampling cannot erase narrow unknown regions.
+    core::CostmapPacket crop(const Pose2D& pose, double radius) const {
+        core::CostmapPacket grid;
+        const int cells = int(std::ceil(radius / resolution)) + 1;
+        const int x0 = worldCellX(pose.x) - cells;
+        const int y0 = worldCellY(pose.y) - cells;
+        grid.resolution = resolution;
+        grid.origin_x = x0 * resolution - pose.x;
+        grid.origin_y = y0 * resolution - pose.y;
+        grid.width = grid.height = 2 * cells + 1;
+        grid.cost_2d.reserve(size_t(grid.width) * grid.height);
+        for (int x = 0; x < grid.width; ++x)
+            for (int y = 0; y < grid.height; ++y) {
+                const int ix = x0 + x - min_x, iy = y0 + y - min_y;
+                grid.cost_2d.push_back(inBounds(ix, iy) && road[index(ix, iy)] ? 0.f : 1.f);
+            }
+        return grid;
+    }
+
+    std::vector<Motion> localPlan(const GlobalRoute& route, double progress, Motion initial,
+                                  const VehicleConfig& vehicle, const RouteTrackerConfig& tracker,
+                                  const dynamic::PerceptionReplay* replay,
+                                  dynamic::Rejections& rejected, bool emergency = false) const {
+        // Emergency mode authorizes just one checked braking interval.
+        // The next step must be re-evaluated with fresh observations.
+        const int requested = emergency ? 1 : int(std::ceil(2.0 / vehicle.dt_s));
+        const int steps = replay ? replay->planningSteps(requested, vehicle.dt_s) : requested;
+        if (steps == 0) return {};
+        const double radius = vehicle.max_speed_mps * steps * vehicle.dt_s +
+                              std::hypot(vehicle.length_m, vehicle.width_m);
+        const auto grid = crop(initial.pose, radius);
+        auto state = [&](const Pose2D& pose, double yaw, double margin) {
+            return dynamic::State{float(pose.x - initial.pose.x), float(pose.y - initial.pose.y),
+                                  float(yaw), float(margin)};
+        };
+        double best_cost = std::numeric_limits<double>::infinity();
+        std::vector<Motion> best, trial;
+        trial.reserve(steps);
+        for (double offset : {0., -0.5, 0.5, -1., 1., -1.5, 1.5, -2., 2., -2.5, 2.5, -3., 3.}) {
+            if (emergency && offset != 0) break;
+            if (std::abs(offset) > (replay ? tracker.max_cross_track_m : 1.5)) continue;
+            for (double ratio : {1., 0.65, 0.35, 0.}) {
+                if (emergency && ratio != 0) continue;
+                trial.clear();
+                Motion m = initial;
+                double s = progress, cost = 0;
+                for (int i = 0; i < steps; ++i) {
+                    const auto target = GlobalRouteTracker::localTarget(route, m.pose, s, m.speed, tracker, offset);
+                    const auto next = advance(m.pose, m.speed, m.steering, target, route.length_m - s,
+                                              ratio * vehicle.max_speed_mps, vehicle, tracker, emergency);
+                    const double turn = wrapAngle(next.pose.yaw - m.pose.yaw);
+                    const double distance = next.speed * vehicle.dt_s;
+                    const double margin = distance * std::abs(turn) * 0.25;
+                    if (!dynamic::sweep(grid, state(m.pose, m.pose.yaw, margin),
+                                        state(next.pose, m.pose.yaw + turn, margin),
+                                        vehicle.length_m, vehicle.width_m, radius, -radius, false,
+                                        [&](size_t k) { return grid.cost_2d[k] < grid.lethal_threshold; })) {
+                        ++rejected.road;
+                        break;
+                    }
+                    float risk = 0;
+                    if (replay && !replay->clear(
+                            replay->local(m.pose.x, m.pose.y, m.pose.yaw, margin),
+                            replay->local(next.pose.x, next.pose.y, m.pose.yaw + turn, margin),
+                            vehicle.length_m, vehicle.width_m, i * vehicle.dt_s,
+                            (i + 1) * vehicle.dt_s, risk, &rejected, emergency))
+                        break;
+                    s = std::min(route.length_m, s + distance);
+                    const auto ref = GlobalRouteTracker::pointAt(route, s);
+                    const double error = std::hypot(next.pose.x - ref.x, next.pose.y - ref.y);
+                    cost += vehicle.dt_s * (replay ? 0.25 * error * error + 0.15 * offset * offset + 3 * risk
+                                                   : 2.0 * error * error + 2.0 * offset * offset);
+                    trial.push_back(next);
+                    m = next;
+                }
+                if (int(trial.size()) != steps) continue;
+                cost -= 2 * (s - progress);
+                if (cost < best_cost) {
+                    best_cost = cost;
+                    best = trial;
+                }
             }
         }
         return best;
-    }
-
-    Position2D pointAt(const GlobalRoute& route, double s) const {
-        if (route.points.empty()) return {};
-        if (s <= 0.0) return {route.points.front().x, route.points.front().y};
-        if (s >= route.length_m) return {route.points.back().x, route.points.back().y};
-        auto it = std::lower_bound(
-            route.points.begin(), route.points.end(), s,
-            [](const RoutePoint& p, double value) { return p.arc_length_m < value; });
-        if (it == route.points.begin()) return {it->x, it->y};
-        if (it == route.points.end()) return {route.points.back().x, route.points.back().y};
-        const auto& b = *it;
-        const auto& a = *(it - 1);
-        const double length = b.arc_length_m - a.arc_length_m;
-        const double t = length > 1e-9 ? (s - a.arc_length_m) / length : 0.0;
-        return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
     }
 
     bool footprintOnRoad(const Pose2D& pose, const VehicleConfig& vehicle) const {
@@ -649,6 +745,16 @@ ClosedLoopResult GlobalNavigationMap::simulate(
     const GlobalRoute& route, const Pose2D& start,
     const VehicleConfig& vehicle, const RouteTrackerConfig& tracker) const {
     ClosedLoopResult result;
+    if (route.frame != impl_->frame) {
+        result.status = "Route frame mismatch";
+        return result;
+    }
+    if (tracker.local_planning && !(vehicle.dt_s >= 0.05 && vehicle.dt_s <= 0.5 &&
+            vehicle.max_speed_mps <= 30 && vehicle.length_m <= 15 && vehicle.width_m <= 5 &&
+            impl_->resolution >= 0.05)) {
+        result.status = "Unsupported local planning limits";
+        return result;
+    }
     if (!route.feasible || route.points.empty()) {
         result.status = "Route is infeasible or empty";
         return result;
@@ -672,9 +778,24 @@ ClosedLoopResult GlobalNavigationMap::simulate(
     }
 
     Pose2D pose = start;
-    double speed = 0.0;
+    if (!(tracker.initial_speed_mps >= 0 && tracker.initial_speed_mps <= vehicle.max_speed_mps) ||
+        (!tracker.perception_file.empty() && !tracker.local_planning))
+        throw std::invalid_argument("Invalid initial speed or perception without local planning");
+    std::unique_ptr<dynamic::PerceptionReplay> replay;
+    if (!tracker.perception_file.empty())
+        replay = std::make_unique<dynamic::PerceptionReplay>(tracker.perception_file, route.frame);
+    if (tracker.world_replay) {
+        if (!replay) throw std::invalid_argument("World replay requires a recording");
+        dynamic::Map bounds;
+        bounds.width = impl_->width;
+        bounds.height = impl_->height;
+        bounds.resolution = impl_->resolution;
+        bounds.origin_x = impl_->min_x * impl_->resolution;
+        bounds.origin_y = impl_->min_y * impl_->resolution;
+        result.recording_duration_s = replay->buildWorld(std::move(bounds), tracker.world_tail_s);
+    }
+    double speed = tracker.initial_speed_mps;
     double steering = 0.0;
-    double minimum_progress = 0.0;
     double maximum_progress = 0.0;
     if (!impl_->footprintOnRoad(pose, vehicle)) {
         result.collision = true;
@@ -684,7 +805,7 @@ ClosedLoopResult GlobalNavigationMap::simulate(
         return result;
     }
 
-    auto append_step = [&](int step, const Impl::Projection& projection,
+    auto append_step = [&](int step, const GlobalRouteTracker::Projection& projection,
                            double throttle, double brake) {
         ClosedLoopStep out;
         out.step = step;
@@ -698,15 +819,55 @@ ClosedLoopResult GlobalNavigationMap::simulate(
         out.cross_track_m = projection.cross_track;
         out.remaining_m = std::max(0.0, route.length_m - projection.s);
         out.route_segment = projection.segment;
+        out.heading_error_rad = wrapAngle(pose.yaw - std::atan2(projection.ty, projection.tx));
+        out.target_local = GlobalRouteTracker::localTarget(route, pose, projection.s, speed, tracker, 0);
         result.steps.push_back(out);
         result.max_cross_track_m =
             std::max(result.max_cross_track_m, std::abs(projection.cross_track));
         maximum_progress = std::max(maximum_progress, projection.s);
     };
 
-    auto initial_projection = impl_->project(route, pose, 0.0);
+    auto initial_projection = GlobalRouteTracker::project(route, pose);
     append_step(0, initial_projection, 0.0, 0.0);
-    if (route.length_m <= vehicle.goal_tolerance_m &&
+    const auto goalDistance = [&]() {
+        return std::hypot(pose.x - route.points.back().x, pose.y - route.points.back().y);
+    };
+    if (tracker.local_planning && std::hypot(initial_projection.x - pose.x,
+                                             initial_projection.y - pose.y) > tracker.max_cross_track_m) {
+        result.status = "Initial pose too far from route";
+        result.goal_error_m = goalDistance();
+        return result;
+    }
+    auto checkPerception = [&]() {
+        if (!replay) return true;
+        auto& current = result.steps.back();
+        const double horizon = std::ceil(2.0 / vehicle.dt_s) * vehicle.dt_s;
+        result.status = replay->update(current.time_s, horizon);
+        if (!result.status.empty()) return false;
+        current.perception_frame = replay->frame_id();
+        const auto q = replay->local(pose.x, pose.y, pose.yaw, 0);
+        float risk = 0;
+        dynamic::Rejections rejected;
+        if (replay->clear(q, q, vehicle.length_m, vehicle.width_m, 0, 1e-6, risk, &rejected, true)) {
+            current.history_used = rejected.used_history;
+            if (current.history_used) ++result.history_steps;
+            return true;
+        }
+        current.conflict_object = rejected.object_id;
+        current.conflict_s = rejected.conflict_s;
+        result.status = rejected.coverage ? "Outside perception grid" :
+                        rejected.occupancy ? "Current footprint overlaps occupancy" :
+                                              "Current footprint overlaps object interval";
+        result.collision = rejected.occupancy > 0;
+        result.diagnostics = rejected.describe();
+        return false;
+    };
+    if (!checkPerception()) {
+        result.goal_error_m = goalDistance();
+        result.route_error_m = result.steps.back().remaining_m;
+        return result;
+    }
+    if (goalDistance() <= vehicle.goal_tolerance_m && route.length_m <= vehicle.goal_tolerance_m &&
         speed <= tracker.stopped_speed_mps) {
         result.reached = true;
         result.status = "Reached";
@@ -716,94 +877,97 @@ ClosedLoopResult GlobalNavigationMap::simulate(
         return result;
     }
 
+    bool braking = false;
+    int clear_cycles = 0;
     for (int step = 1; step <= vehicle.max_steps; ++step) {
-        const double previous_s = maximum_progress;
-        const auto projection =
-            impl_->project(route, pose, std::max(0.0, previous_s - 0.75));
-        double remaining = std::max(0.0, route.length_m - projection.s);
-        const double lookahead = std::clamp(
-            tracker.lookahead_min_m + tracker.lookahead_speed_gain_s * speed,
-            tracker.lookahead_min_m, tracker.lookahead_max_m);
-        const auto target_position =
-            impl_->pointAt(route, std::min(route.length_m,
-                                          projection.s + lookahead));
-        const double dx = target_position.x - pose.x;
-        const double dy = target_position.y - pose.y;
-        const double target_distance = std::hypot(dx, dy);
-        double steering_target = steering;
-        if (target_distance > 1e-4) {
-            const double alpha = wrapAngle(std::atan2(dy, dx) - pose.yaw);
-            steering_target = std::atan2(
-                2.0 * vehicle.wheelbase_m * std::sin(alpha), target_distance);
-            steering_target = std::clamp(
-                steering_target, -vehicle.max_steer_angle_rad,
-                vehicle.max_steer_angle_rad);
+        auto& current = result.steps.back();
+        double remaining = current.remaining_m;
+        Impl::Motion next;
+        if (tracker.local_planning) {
+            if (replay && !replay->planningSteps(1, vehicle.dt_s)) {
+                result.status = "World replay ended";
+                break;
+            }
+            dynamic::Rejections rejected;
+            const auto begin = std::chrono::steady_clock::now();
+            const Impl::Motion initial{pose, speed, steering, 0, 0};
+            auto plan = impl_->localPlan(route, current.route_distance_m, initial, vehicle,
+                                         tracker, replay.get(), rejected);
+            if (replay) {
+                if (plan.empty()) {
+                    braking = true;
+                    clear_cycles = 0;
+                    current.conflict_object = rejected.object_id;
+                    current.conflict_s = rejected.conflict_s;
+                } else if (braking && ++clear_cycles >= 2) {
+                    braking = false;
+                    ++result.recoveries;
+                }
+                if (braking) {
+                    dynamic::Rejections stop;
+                    plan = impl_->localPlan(route, current.route_distance_m, initial, vehicle,
+                                            tracker, replay.get(), stop, true);
+                    if (plan.empty()) {
+                        current.action = "blocked";
+                        result.diagnostics = rejected.describe() + " brake: " + stop.describe();
+                        result.status = stop.coverage ? "Insufficient braking coverage" :
+                                                       "Braking interval blocked";
+                    } else {
+                        if (stop.used_history && !current.history_used) ++result.history_steps;
+                        current.history_used |= stop.used_history;
+                        current.action = speed > 0 ? "emergency_brake" : "hold";
+                        if (speed > 0) ++result.emergency_steps;
+                        else ++result.hold_steps;
+                    }
+                } else if (speed == 0 && plan.front().speed == 0) {
+                    current.action = "hold";
+                    ++result.hold_steps;
+                } else {
+                    current.action = "track";
+                }
+            }
+            const double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - begin).count();
+            result.max_plan_ms = std::max(result.max_plan_ms, ms);
+            result.total_plan_ms += ms;
+            if (plan.empty()) {
+                if (result.status.empty()) {
+                    result.status = "No feasible local trajectory";
+                    result.diagnostics = rejected.describe();
+                }
+                break;
+            }
+            for (size_t i = 0; i < plan.size(); ++i)
+                result.local_plans.push_back({step - 1, (i + 1) * vehicle.dt_s,
+                                              plan[i].pose, plan[i].speed});
+            next = plan.front();
+            if (!replay && speed == 0 && next.speed == 0 && remaining > vehicle.goal_tolerance_m) {
+                result.status = "Local path blocked";
+                break;
+            }
+        } else {
+            next = impl_->advance(pose, speed, steering, current.target_local,
+                                  remaining, vehicle.max_speed_mps, vehicle, tracker);
         }
-        const double steer_delta = std::clamp(
-            steering_target - steering,
-            -vehicle.steering_rate_radps * vehicle.dt_s,
-            vehicle.steering_rate_radps * vehicle.dt_s);
-        steering += steer_delta;
-
-        const double curvature =
-            std::abs(std::tan(steering)) / vehicle.wheelbase_m;
-        double speed_target = vehicle.max_speed_mps;
-        if (curvature > 1e-4)
-            speed_target = std::min(
-                speed_target,
-                std::sqrt(vehicle.max_lateral_accel_mps2 / curvature));
-        const double stopping_remaining =
-            std::max(0.0, remaining - vehicle.goal_tolerance_m);
-        const double braking_decel = 0.8 * vehicle.max_decel_mps2;
-        speed_target = std::min(
-            speed_target,
-            std::sqrt(2.0 * braking_decel * stopping_remaining));
-        const bool final_stop = remaining <= vehicle.goal_tolerance_m;
-        if (final_stop) speed_target = 0.0;
-
-        double acceleration_command =
-            tracker.speed_gain * (speed_target - speed);
-        if (speed > speed_target + 0.01)
-            acceleration_command =
-                std::min(acceleration_command, -braking_decel);
-        if (final_stop && speed > tracker.stopped_speed_mps)
-            acceleration_command = -vehicle.max_decel_mps2;
-        acceleration_command = std::clamp(
-            acceleration_command, -vehicle.max_decel_mps2,
-            vehicle.max_accel_mps2);
-        const double throttle =
-            acceleration_command > 0.0
-                ? acceleration_command / vehicle.max_accel_mps2
-                : 0.0;
-        const double brake =
-            acceleration_command < 0.0
-                ? -acceleration_command / vehicle.max_decel_mps2
-                : 0.0;
-
-        speed = std::max(
-            0.0, speed + acceleration_command * vehicle.dt_s);
-        const double yaw_rate =
-            speed * std::tan(steering) / vehicle.wheelbase_m;
-        const double mid_yaw = pose.yaw + yaw_rate * vehicle.dt_s * 0.5;
-        pose.x += speed * std::cos(mid_yaw) * vehicle.dt_s;
-        pose.y += speed * std::sin(mid_yaw) * vehicle.dt_s;
-        pose.yaw = wrapAngle(pose.yaw + yaw_rate * vehicle.dt_s);
+        pose = next.pose;
+        speed = next.speed;
+        steering = next.steering;
 
         const auto after =
-            impl_->project(route, pose, std::max(0.0, projection.s - 0.75));
-        append_step(step, after, throttle, brake);
-        minimum_progress = std::min(minimum_progress, after.s);
+            GlobalRouteTracker::project(route, pose, maximum_progress);
+        append_step(step, after, next.throttle, next.brake);
         remaining = std::max(0.0, route.length_m - after.s);
         if (!impl_->footprintOnRoad(pose, vehicle)) {
             result.collision = true;
             result.status = "Vehicle footprint left mapped road";
             break;
         }
+        if (!checkPerception()) break;
         if (std::abs(after.cross_track) > tracker.max_cross_track_m) {
             result.status = "Cross-track error exceeded limit";
             break;
         }
-        if (remaining <= vehicle.goal_tolerance_m &&
+        if (goalDistance() <= vehicle.goal_tolerance_m && remaining <= vehicle.goal_tolerance_m &&
             speed <= tracker.stopped_speed_mps) {
             result.reached = true;
             result.status = "Reached";
@@ -818,7 +982,6 @@ ClosedLoopResult GlobalNavigationMap::simulate(
                                : route.length_m - maximum_progress;
     result.goal_error_m = std::hypot(
         pose.x - route.points.back().x, pose.y - route.points.back().y);
-    (void)minimum_progress;
     return result;
 }
 

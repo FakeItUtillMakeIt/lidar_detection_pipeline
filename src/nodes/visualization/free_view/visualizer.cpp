@@ -10,10 +10,12 @@
 #include <opencv2/opencv.hpp>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -31,8 +33,10 @@ public:
           navigation_route_(j.value("view3d_navigation_route", "")),
           navigation_trajectory_(j.value("view3d_navigation_trajectory", "")),
           navigation_summary_(j.value("view3d_navigation_summary", "")),
+          navigation_local_(j.value("view3d_navigation_local_plans", "")),
           navigation_enabled_(j.value("view3d_navigation_overlay", true)) {
-        if (navigation_route_.empty() != navigation_trajectory_.empty())
+        if (navigation_route_.empty() != navigation_trajectory_.empty() ||
+            (!navigation_local_.empty() && navigation_route_.empty()))
             throw std::invalid_argument("navigation overlay requires route and trajectory CSV");
         const double hz=j.value("view3d_render_hz",0.);
         const int delay=j.value("view3d_delay_ms",200);
@@ -51,6 +55,10 @@ public:
         if (device!="auto" && device!="cuda" && device!="cpu")
             throw std::invalid_argument("invalid view3d_device");
         gaussian_ = renderer=="gaussian";
+        simulation_ = j.value("view3d_navigation_simulation", false);
+        if (simulation_ && (!navigation_enabled_ || navigation_route_.empty() || !gaussian_ ||
+                            !initial_.follow || interactive_ || paced_))
+            throw std::invalid_argument("Simulation requires offline Gaussian follow, navigation CSV and view3d_render_hz=0");
         if (j.value("view3d_local_map",false)) {
             measured_only_=j.value("view3d_measured_only",false);
             inset_size_=std::min({200,initial_.lens.height/3,initial_.lens.width/3});
@@ -98,7 +106,7 @@ public:
         navigation_.reset();
         if (navigation_enabled_ && !navigation_route_.empty()) {
             navigation_=NavigationOverlay::load(
-                navigation_route_,navigation_trajectory_,navigation_summary_);
+                navigation_route_,navigation_trajectory_,navigation_summary_,navigation_local_);
             LOG_INFO_FMT("[FreeView] navigation overlay route={} length={:.1f} m trajectory={} vehicle={}x{}",
                          navigation_route_,navigation_->length(),
                          navigation_trajectory_.substr(navigation_trajectory_.find_last_of('/')+1),
@@ -106,6 +114,12 @@ public:
         }
         received_ = false;
         LOG_INFO_FMT("[FreeView] renderer={} device={}", gaussian_?"gaussian":"raycast", gpu_?"cuda":"cpu");
+        if (simulation_ && (navigation_->duration() < 0 ||
+                            !std::isfinite(navigation_->recording_duration()) ||
+                            navigation_->recording_duration() < 0))
+            throw std::invalid_argument(
+                "Simulation requires trajectory time_s and recording_duration_s in summary");
+        output_frame_ = 0;
         recording_ = initial_;
         running_ = true;
         if (interactive_ && !std::getenv("DISPLAY") && !std::getenv("WAYLAND_DISPLAY")) {
@@ -129,13 +143,23 @@ public:
     }
 
     void stop() override {
+        bool was_running = false;
         {
             std::lock_guard<std::mutex> guard(queue_);
+            was_running = running_;
             running_=false;
         }
         changed_.notify_all();
         if (worker_.joinable()) worker_.join();
         std::lock_guard<std::mutex> lock(input_);
+        if (was_running && simulation_ && previous_ && navigation_) {
+            try {
+                render_frames(std::numeric_limits<double>::infinity(), nullptr, true);
+            } catch (const std::exception& e) {
+                LOG_ERROR_FMT("[FreeView] Simulation flush failed: {}", e.what());
+            }
+        }
+        previous_.reset();
         writer_.release();
         frames_.clear();
     }
@@ -195,6 +219,12 @@ public:
         }
         scene->navigation=navigation_;
         if (inset_size_) LOG_INFO_FMT("[LocalMap] paired frame={}",data->frame_id);
+        if (simulation_) {
+            static std::atomic<std::uint64_t> next_upload{1};
+            scene->upload_id=next_upload.fetch_add(1,std::memory_order_relaxed);
+            replay(scene);
+            return;
+        }
         if (open_ || paced_) {
             std::lock_guard<std::mutex> guard(queue_);
             if (!accepting_) return;
@@ -233,6 +263,41 @@ public:
     }
 
 private:
+    // Hold the latest recorded geometry while sampling the car at video rate.
+    void replay(const std::shared_ptr<Scene>& scene) {
+        const auto stamp = scene->pose.timestamp_ns;
+        if (!previous_) first_stamp_ = stamp;
+        else if (stamp <= previous_->pose.timestamp_ns)
+            throw std::runtime_error("Simulation requires increasing map timestamps");
+        const double elapsed = (stamp - first_stamp_) * 1.e-9;
+        render_frames(elapsed, scene.get(), false);
+        previous_ = scene;
+    }
+
+    void render_frames(double elapsed, const Scene* newest, bool finish) {
+        const double end =
+            std::max<double>(navigation_->duration(), navigation_->recording_duration());
+        while (output_frame_ / fps_ <= end + 1.e-5) {
+            const double t = output_frame_ / fps_;
+            if (!finish && t > elapsed + 1.e-9) break;
+            const Scene& source =
+                finish || (previous_ && t < elapsed - 1.e-9) ? *previous_ : *newest;
+            Scene frame = source;
+            frame.simulation_time = float(t);
+            const auto car = navigation_->pose_at_time(frame.simulation_time);
+            auto& pose = frame.pose;
+            const auto ground = navigation_->pose_at_progress(
+                navigation_->progress_at(pose.ego_x, pose.ego_y)).z;
+            pose.ego_z += car.z - ground;
+            pose.ego_x = car.x;
+            pose.ego_y = car.y;
+            pose.ego_yaw = car.yaw;
+            // The local inset is centred on the recorded car.
+            frame.inset.release();
+            write(frame.render(recording_, gpu_), output_frame_++);
+        }
+    }
+
     void write(const cv::Mat& img,uint64_t id) {
         if (!dir_.empty()) {
             const auto file=dir_+"/view_"+cv::format("%06llu",static_cast<unsigned long long>(id))+".png";
@@ -392,8 +457,10 @@ private:
     History frames_;
     LocalMap local_;
     std::shared_ptr<const NavigationOverlay> navigation_;
-    std::string navigation_route_,navigation_trajectory_,navigation_summary_;
-    bool navigation_enabled_=true;
+    std::string navigation_route_,navigation_trajectory_,navigation_summary_,navigation_local_;
+    bool navigation_enabled_=true, simulation_=false;
+    std::shared_ptr<Scene> previous_;
+    uint64_t output_frame_=0, first_stamp_=0;
     bool measured_only_=false;
     int inset_size_=0;
     PerceptionHistory perception_;

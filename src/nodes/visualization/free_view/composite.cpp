@@ -487,14 +487,15 @@ MeshView meshView(const Render3DConfig& view) {
 void paintNavigationOverlay(const NavigationOverlay& navigation,
                             const core::TemporalOccupancyPacket& pose,
                             const Render3DConfig& view, const cv::Mat1f& depth,
-                            cv::Mat& image) {
+                            cv::Mat& image, float time) {
     if (!(view.width > 0 && view.height > 0 && view.fov_deg > 0.0f) ||
         image.empty() || navigation.route().size() < 2)
         return;
     const Lens lens(view);
     cv::Mat1f limit = depth.empty() ? cv::Mat1f(image.size(), 1.0e30f) : depth.clone();
-    const float progress = navigation.progress_at(pose.ego_x, pose.ego_y);
-    const auto simulated = navigation.pose_at_progress(progress);
+    const auto simulated = time >= 0 ? navigation.pose_at_time(time)
+        : navigation.pose_at_progress(navigation.progress_at(pose.ego_x, pose.ego_y));
+    const float progress = simulated.route_s;
     // Route elevations come from semantic road voxels. Align their vertical
     // offset to the recorded vehicle's road plane, preserving route slope.
     const float ground_bias =
@@ -599,6 +600,31 @@ void paintNavigationOverlay(const NavigationOverlay& navigation,
     marker(route.back().x, route.back().y, route.back().z,
            cv::Vec3f(242, 168, 72), "GOAL");
 
+    const auto* local = time >= 0 ? navigation.local_at_time(time) : navigation.local_at_progress(progress);
+    if (local) {
+        const cv::Vec3f green(90, 244, 94);
+        const auto& points = local->points;
+        for (size_t i = 1; i < points.size(); ++i) {
+            const auto& a = points[i - 1];
+            const auto& b = points[i];
+            const float dx = b[0] - a[0], dy = b[1] - a[1];
+            const float length = std::hypot(dx, dy);
+            if (length < 1e-5f) continue;
+            const cv::Vec3f side(-dy * .15f / length, dx * .15f / length, 0);
+            const cv::Vec3f lift(0, 0, ground_bias + .16f);
+            const auto al = lens.project(a + lift + side, green);
+            const auto ar = lens.project(a + lift - side, green);
+            const auto bl = lens.project(b + lift + side, green);
+            const auto br = lens.project(b + lift - side, green);
+            if (std::min({al.z, ar.z, bl.z, br.z}) <= 0) continue;
+            route_canvas.triangle(al, ar, br);
+            route_canvas.triangle(al, br, bl);
+        }
+        const auto& target = local->target;
+        if (navigation.length() - progress > 1.f)
+            marker(target[0], target[1], target[2], {45, 221, 255}, "TARGET");
+    }
+
     // Draw closed-loop vehicle as a raised cyan wireframe. The recorded ego
     // vehicle remains rendered by the existing solid model below this layer.
     const float c = std::cos(simulated.yaw), s = std::sin(simulated.yaw);
@@ -643,7 +669,9 @@ void paintNavigationOverlay(const NavigationOverlay& navigation,
         }
     }
 
-    const std::string status = cv::format(
+    const bool frozen = navigation.recording_duration() >= 0 && time > navigation.recording_duration();
+    const std::string status = (time >= 0 ? cv::format("SIM %.2fs%s  |  ", time,
+        frozen ? " FROZEN BACKGROUND" : "") : std::string{}) + cv::format(
         "GLOBAL ROUTE %.1f m  |  SIM PROGRESS %.1f m  |  SPEED %.1f km/h  |  CTE %.2f m",
         navigation.length(), progress, simulated.speed * 3.6f,
         std::abs(simulated.cross_track));
@@ -665,7 +693,7 @@ void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& p
                const CameraSurfaces* surfaces,bool vehicle,cv::Mat1b from_map,cv::Mat& img,cv::Mat1f& depth,
                const Perception* perception,Layers layers,
                const std::vector<core::TextureViews>& tiles,
-               const NavigationOverlay* navigation) {
+               const NavigationOverlay* navigation, float time) {
     const Lens lens(view);
     if (surfaces && !surfaces->grids.empty()) {
         // Prefer current camera texture over nearby map samples. Keep closer
@@ -690,8 +718,8 @@ void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& p
         cv::addWeighted(img,1.35,soft,-.35,0,img);
     }
     if (perception) paintPerception(*perception,layers,meshView(view),depth,img);
-    if (vehicle) drawVehicle(pose,surfaces && !surfaces->grids.empty() ? -surfaces->plane[2] : 1.84f,
+    if (vehicle) drawVehicle(pose,time < 0 && surfaces && !surfaces->grids.empty() ? -surfaces->plane[2] : 1.84f,
                              lens,{img,depth});
-    if (navigation) paintNavigationOverlay(*navigation,pose,view,depth,img);
+    if (navigation) paintNavigationOverlay(*navigation,pose,view,depth,img,time);
 }
 } // namespace lidar_core::nodes::view

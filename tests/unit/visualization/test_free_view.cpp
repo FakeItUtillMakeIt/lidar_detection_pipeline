@@ -469,18 +469,21 @@ TEST(FreeView, LoadsAndProjectsGlobalNavigationOverlay) {
     {
         std::ofstream out(trajectory);
         out << "step,time_s,x,y,yaw_rad,speed_mps,steering_rad,throttle,brake,"
-               "route_s,cross_track_m,remaining_m,route_segment\n"
-            << "0,0,0,0,0,0,0,0,0,0,0,10,0\n"
-            << "1,1,5,.2,0,3,.1,1,0,5,.2,5,0\n"
-            << "2,2,10,0,0,0,0,0,1,10,0,0,0\n";
+               "route_s,cross_track_m,remaining_m,route_segment,"
+               "target_forward_m,target_left_m\n"
+            << "0,0,0,0,0,0,0,0,0,0,0,10,0,3,0\n"
+            << "1,1,5,.2,0,3,.1,1,0,5,.2,5,0,2,1\n"
+            << "2,2,10,0,0,0,0,0,1,10,0,0,0,0,0\n";
     }
     {
         std::ofstream out(summary);
-        out << R"({"vehicle":{"length_m":4.2,"width_m":1.8}})";
+        out << R"({"recording_duration_s":1.8,"vehicle":{"length_m":4.2,"width_m":1.8}})";
     }
     const auto navigation = NavigationOverlay::load(
         route.string(), trajectory.string(), summary.string());
     EXPECT_FLOAT_EQ(navigation->length(), 10);
+    EXPECT_FLOAT_EQ(navigation->duration(), 2);
+    EXPECT_DOUBLE_EQ(navigation->recording_duration(), 1.8);
     EXPECT_FLOAT_EQ(navigation->vehicle_length(), 4.2f);
     EXPECT_FLOAT_EQ(navigation->vehicle_width(), 1.8f);
     EXPECT_NEAR(navigation->progress_at(2.5f, .4f), 2.5f, 1e-5f);
@@ -489,6 +492,16 @@ TEST(FreeView, LoadsAndProjectsGlobalNavigationOverlay) {
     EXPECT_NEAR(pose.y, .2f, 1e-5f);
     EXPECT_NEAR(pose.speed, 3.0f, 1e-5f);
     EXPECT_NEAR(pose.cross_track, .2f, 1e-5f);
+    const auto timed = navigation->pose_at_time(.5f);
+    EXPECT_NEAR(timed.x, 2.5f, 1e-5f);
+    EXPECT_NEAR(timed.y, .1f, 1e-5f);
+    EXPECT_NEAR(timed.route_s, 2.5f, 1e-5f);
+    EXPECT_NEAR(timed.speed, 1.5f, 1e-5f);
+    EXPECT_NEAR(timed.steering, .05f, 1e-5f);
+    EXPECT_NEAR(timed.cross_track, .1f, 1e-5f);
+    EXPECT_NEAR(navigation->pose_at_time(-1).x, 0.0f, 1e-5f);
+    EXPECT_NEAR(navigation->pose_at_time(99).x, 10.0f, 1e-5f);
+    EXPECT_EQ(navigation->local_at_time(.5f), nullptr);
 
     Render3DConfig view;
     view.width = 320;
@@ -505,6 +518,79 @@ TEST(FreeView, LoadsAndProjectsGlobalNavigationOverlay) {
     cv::Mat1f depth;
     paintNavigationOverlay(*navigation, ego, view, depth, image);
     EXPECT_GT(cv::countNonZero(image.reshape(1)), 1000);
+    EXPECT_EQ(navigation->local_at_progress(2), nullptr);
+    const auto timed_plans = directory / "timed_local_plans.csv";
+    {
+        std::ofstream local(timed_plans);
+        local << "step,time_ahead_s,x,y\n"
+              << "0,1,5,.2\n"
+              << "0,2,8,.1\n"
+              << "1,1,10,0\n";
+    }
+    const auto timed_guided = NavigationOverlay::load(
+        route.string(), trajectory.string(), summary.string(), timed_plans.string());
+    ASSERT_NE(timed_guided->local_at_time(.5f), nullptr);
+    EXPECT_EQ(timed_guided->local_at_time(.5f)->points.size(), 3u);
+    EXPECT_FLOAT_EQ(timed_guided->local_at_time(.5f)->horizon_s, 2);
+    EXPECT_NEAR(timed_guided->local_at_time(.5f)->target[0], 3, 1e-5);
+    EXPECT_NEAR(timed_guided->local_at_time(.5f)->target[1], 0, 1e-5);
+    ASSERT_NE(timed_guided->local_at_time(1.5f), nullptr);
+    EXPECT_EQ(timed_guided->local_at_time(1.5f)->points.size(), 2u);
+    EXPECT_FLOAT_EQ(timed_guided->local_at_time(1.5f)->horizon_s, 1);
+    EXPECT_NEAR(timed_guided->local_at_time(1.5f)->target[0], 7, 1e-5);
+    EXPECT_NEAR(timed_guided->local_at_time(1.5f)->target[1], 1.2, 1e-5);
+    EXPECT_EQ(timed_guided->local_at_time(2), nullptr);
+    cv::Mat timed_image = cv::Mat::zeros(image.size(), image.type());
+    paintNavigationOverlay(*timed_guided, ego, view, depth, timed_image, .5f);
+    EXPECT_GT(cv::countNonZero(timed_image.reshape(1)), 1000);
+
+    const auto bad_time = directory / "bad_time.csv";
+    {
+        std::ofstream out(bad_time);
+        out << "step,time_s,x,y,yaw_rad,speed_mps,steering_rad,throttle,brake,"
+               "route_s,cross_track_m,remaining_m,route_segment,"
+               "target_forward_m,target_left_m\n"
+            << "0,0,0,0,0,0,0,0,0,0,0,10,0,0,0\n"
+            << "1,1,5,0,0,0,0,0,0,5,0,5,0,0,0\n"
+            << "2,1,10,0,0,0,0,0,0,10,0,0,0,0,0\n";
+    }
+    EXPECT_THROW(NavigationOverlay::load(route.string(), bad_time.string()),
+                 std::runtime_error);
+    const auto bad_summary = directory / "bad_summary.json";
+    std::ofstream(bad_summary) << R"({"recording_duration_s":-1})";
+    EXPECT_THROW(NavigationOverlay::load(
+                     route.string(), trajectory.string(), bad_summary.string()),
+                 std::runtime_error);
+
+    const auto plans = directory / "local_plans.csv";
+    {
+        std::ofstream out(trajectory);
+        out << "step,x,y,yaw_rad,speed_mps,steering_rad,route_s,cross_track_m,"
+               "target_forward_m,target_left_m\n"
+            << "0,0,0,0,0,0,0,0,3,0\n"
+            << "1,5,.2,1.570796,3,.1,5,.2,2,1\n"
+            << "2,10,0,0,0,0,10,0,0,0\n";
+        std::ofstream local(plans);
+        local << "step,time_ahead_s,x,y\n0,1,5,.2\n0,2,8,.1\n1,1,10,0\n";
+    }
+    auto guided = NavigationOverlay::load(route.string(), trajectory.string(), "", plans.string());
+    const auto* first = guided->local_at_progress(4.9f);
+    ASSERT_NE(first, nullptr);
+    EXPECT_EQ(first->points.size(), 3u);
+    EXPECT_FLOAT_EQ(first->horizon_s, 2);
+    const auto* second = guided->local_at_progress(5);
+    ASSERT_NE(second, nullptr);
+    EXPECT_NEAR(second->target[0], 4, 1e-5);
+    EXPECT_NEAR(second->target[1], 2.2, 1e-5);
+    EXPECT_EQ(guided->local_at_progress(10), nullptr);
+    cv::Mat guided_image = cv::Mat::zeros(image.size(), image.type());
+    paintNavigationOverlay(*guided, ego, view, depth, guided_image);
+    cv::Mat green;
+    cv::inRange(guided_image, cv::Scalar(85, 235, 85), cv::Scalar(100, 255, 105), green);
+    EXPECT_GT(cv::countNonZero(green), 0);
+    std::ofstream(plans) << "step,time_ahead_s,x,y\n0,1,9,.2\n1,1,10,0\n";
+    EXPECT_THROW(NavigationOverlay::load(route.string(), trajectory.string(), "", plans.string()),
+                 std::runtime_error);
     std::filesystem::remove_all(directory);
 }
 

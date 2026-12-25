@@ -25,6 +25,7 @@ using lidar_core::nodes::navigation::VehicleConfig;
 
 struct Options {
     std::string database;
+    std::string route_csv;
     std::string output = "output/navigation/offline";
     std::string frame;
     Pose2D start;
@@ -38,13 +39,15 @@ struct Options {
 
 void usage(std::ostream& out) {
     out <<
-        "Usage: navigation_sim --database <map.sqlite3> --goal <x,y>\n"
+        "Usage: navigation_sim --database <map.sqlite3> (--goal <x,y> | --route <route.csv>) [--local-planning]\n"
         "       [--start <x,y,yaw>] [--output <directory>] [--map-frame <name>]\n"
         "       [--vehicle-width <m>] [--vehicle-length <m>] [--wheelbase <m>]\n"
         "       [--safety-margin <m>] [--snap-radius <m>]\n"
         "       [--max-speed <m/s>] [--max-accel <m/s2>] [--max-decel <m/s2>]\n"
         "       [--max-lateral-accel <m/s2>] [--max-steer <rad>]\n"
         "       [--steering-rate <rad/s>] [--dt <s>] [--goal-tolerance <m>]\n"
+        "       [--perception <frames.jsonl> | --world-replay <frames.jsonl>]\n"
+        "       [--world-tail-s <s>] [--initial-speed <m/s>]\n"
         "       [--max-steps <count>] [--lookahead-min <m>]\n"
         "       [--lookahead-gain <s>] [--lookahead-max <m>]\n"
         "       [--speed-gain <1/s>] [--max-cross-track <m>]\n"
@@ -100,6 +103,19 @@ Options parseOptions(int argc, char** argv) {
             return argv[++i];
         };
         if (arg == "--database") options.database = value();
+        else if (arg == "--perception" || arg == "--world-replay") {
+            if (!options.tracker.perception_file.empty())
+                throw std::invalid_argument("select only one perception mode");
+            options.tracker.world_replay = arg == "--world-replay";
+            options.tracker.perception_file = value();
+            if (options.tracker.perception_file.empty()) throw std::invalid_argument("empty replay path");
+            options.tracker.local_planning = true;
+        } else if (arg == "--world-tail-s") {
+            options.tracker.world_tail_s = number(value(), "--world-tail-s");
+        } else if (arg == "--initial-speed")
+            options.tracker.initial_speed_mps = number(value(), "--initial-speed");
+        else if (arg == "--route") options.route_csv = value();
+        else if (arg == "--local-planning") options.tracker.local_planning = true;
         else if (arg == "--output") options.output = value();
         else if (arg == "--map-frame") options.frame = value();
         else if (arg == "--start") {
@@ -170,8 +186,12 @@ Options parseOptions(int argc, char** argv) {
     }
     if (options.database.empty())
         throw std::invalid_argument("--database is required");
-    if (!options.has_goal)
-        throw std::invalid_argument("--goal is required");
+    if (options.has_goal == !options.route_csv.empty())
+        throw std::invalid_argument("provide exactly one of --goal or --route");
+    if (!options.route_csv.empty() && options.frame.empty())
+        throw std::invalid_argument("--route requires --map-frame");
+    if (options.tracker.world_tail_s < 0 || (options.tracker.world_tail_s && !options.tracker.world_replay))
+        throw std::invalid_argument("--world-tail-s requires --world-replay and a nonnegative duration");
     options.routing.expected_frame = options.frame;
     return options;
 }
@@ -202,7 +222,30 @@ nlohmann::json summaryJson(const Options& options, const GlobalRoute& route,
         {"max_steer_angle_rad", options.vehicle.max_steer_angle_rad},
         {"steering_rate_radps", options.vehicle.steering_rate_radps},
         {"dt_s", options.vehicle.dt_s}};
+    if (!options.route_csv.empty()) out["route_csv"] = options.route_csv;
+    if (!options.tracker.perception_file.empty()) out["perception"] = options.tracker.perception_file;
+    if (options.tracker.world_replay) {
+        out["world_replay"] = true;
+        out["world_tail_s"] = options.tracker.world_tail_s;
+        if (loop) {
+            out["recording_duration_s"] = loop->recording_duration_s;
+            out["simulated_tail_s"] = std::max(0., loop->elapsed_s - loop->recording_duration_s);
+        }
+    }
+    out["initial_speed_mps"] = options.tracker.initial_speed_mps;
+    out["local_planning"] = options.tracker.local_planning;
     if (loop) {
+        if (options.tracker.local_planning) {
+            out["local_plan_max_ms"] = loop->max_plan_ms;
+            out["local_plan_total_ms"] = loop->total_plan_ms;
+        }
+        if (!options.tracker.perception_file.empty()) {
+            out["replay"] = {{"emergency_steps", loop->emergency_steps},
+                             {"hold_steps", loop->hold_steps},
+                             {"history_steps", loop->history_steps},
+                             {"recoveries", loop->recoveries}};
+        }
+        if (!loop->diagnostics.empty()) out["rejections"] = loop->diagnostics;
         out["closed_loop"] = {
             {"reached", loop->reached}, {"collision", loop->collision},
             {"status", loop->status}, {"elapsed_s", loop->elapsed_s},
@@ -229,14 +272,17 @@ void writeTrajectoryCsv(const std::filesystem::path& path,
                         const lidar_core::nodes::navigation::ClosedLoopResult& loop) {
     std::ofstream out(path);
     out << "step,time_s,x,y,yaw_rad,speed_mps,steering_rad,throttle,brake,"
-           "route_s,cross_track_m,remaining_m,route_segment\n";
+           "route_s,cross_track_m,remaining_m,route_segment,heading_error_rad,target_forward_m,target_left_m,perception_frame,"
+           "action,history_used,conflict_object,conflict_s\n";
     out << std::fixed << std::setprecision(6);
     for (const auto& s : loop.steps) {
         out << s.step << ',' << s.time_s << ',' << s.pose.x << ',' << s.pose.y
             << ',' << s.pose.yaw << ',' << s.speed_mps << ','
             << s.steering_angle_rad << ',' << s.throttle << ',' << s.brake << ','
             << s.route_distance_m << ',' << s.cross_track_m << ','
-            << s.remaining_m << ',' << s.route_segment << '\n';
+            << s.remaining_m << ',' << s.route_segment << ',' << s.heading_error_rad << ','
+            << s.target_local.x << ',' << s.target_local.y << ',' << s.perception_frame << ','
+            << s.action << ',' << s.history_used << ',' << s.conflict_object << ',' << s.conflict_s << '\n';
     }
 }
 
@@ -254,10 +300,20 @@ int main(int argc, char** argv) {
 
     try {
         GlobalNavigationMap map(options.database, options.routing);
-        const auto route = map.plan(
-            options.start, {options.goal_x, options.goal_y});
+        GlobalRoute route;
+        if (options.route_csv.empty()) {
+            route = map.plan(options.start, {options.goal_x, options.goal_y});
+        } else {
+            route = lidar_core::nodes::navigation::loadRouteCsv(options.route_csv, options.frame);
+            route.resolution_m = map.resolution();
+            options.goal_x = route.points.back().x;
+            options.goal_y = route.points.back().y;
+        }
         std::filesystem::create_directories(options.output);
-        writeRouteCsv(std::filesystem::path(options.output) / "route.csv", route);
+        const auto destination = std::filesystem::path(options.output) / "route.csv";
+        if (options.route_csv.empty() || !std::filesystem::exists(destination) ||
+            !std::filesystem::equivalent(destination, options.route_csv))
+            writeRouteCsv(destination, route);
         if (!route.feasible) {
             std::ofstream json(std::filesystem::path(options.output) / "summary.json");
             json << std::setw(2) << summaryJson(options, route, nullptr) << '\n';
@@ -267,6 +323,13 @@ int main(int argc, char** argv) {
 
         const auto loop = map.simulate(
             route, options.start, options.vehicle, options.tracker);
+        if (options.tracker.local_planning) {
+            std::ofstream plans(std::filesystem::path(options.output) / "local_plans.csv");
+            plans << "step,time_ahead_s,x,y,yaw_rad,speed_mps\n" << std::fixed << std::setprecision(6);
+            for (const auto& p : loop.local_plans)
+                plans << p.step << ',' << p.time_ahead_s << ',' << p.pose.x << ',' << p.pose.y
+                      << ',' << p.pose.yaw << ',' << p.speed_mps << '\n';
+        }
         writeTrajectoryCsv(
             std::filesystem::path(options.output) / "trajectory.csv", loop);
         std::ofstream json(std::filesystem::path(options.output) / "summary.json");

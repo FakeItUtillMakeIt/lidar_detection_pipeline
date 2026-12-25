@@ -253,8 +253,9 @@ def rasterize_map(database, route, max_map_width, scale_limit):
                 continue
             xv = np.where(valid_x)[0]
             yv = np.where(valid_y)[0]
-            sub_priority = best_priority[np.ix_(yv, xv)]
-            sub_label = best_label[np.ix_(yv, xv)]
+            # SQLite tiles are [x,y,z], while image matrices are [row,column].
+            sub_priority = best_priority[np.ix_(xv, yv)].T
+            sub_label = best_label[np.ix_(xv, yv)].T
             dest_y, dest_x = iy[yv], ix[xv]
             dst = cells[np.ix_(dest_y, dest_x)]
             dst_priority = PRIORITY[dst]
@@ -272,7 +273,7 @@ def rasterize_map(database, route, max_map_width, scale_limit):
     scale = max(scale, 1.0)
     width_px = max(2, int(round(width_m * scale)))
     height_px = max(2, int(round(height_m * scale)))
-    cell_image = PALETTE[cells]
+    cell_image = PALETTE[cells[::-1]]
     image = cv2.resize(cell_image, (width_px, height_px), interpolation=cv2.INTER_NEAREST)
     return MapRaster(frame, 1.0, resolution, min_x, min_y, max_x, max_y,
                      scale, image, road_cells)
@@ -491,13 +492,14 @@ def follow_transform(raster, state, width, height, follow_width):
 
 def draw_follow_map(view, raster, transform, state):
     h, w = view.shape[:2]
+    view_w_m = w / transform.ppm
     view_h_m = h / transform.ppm
     source_scale = transform.ppm / raster.scale
     sx = (state.x - raster.min_x) * raster.scale
     sy = (raster.max_y - state.y) * raster.scale
-    src_x0 = max(0, int(np.floor(sx - view_h_m * raster.scale * 0.5)))
+    src_x0 = max(0, int(np.floor(sx - view_w_m * raster.scale * 0.5)))
     src_y0 = max(0, int(np.floor(sy - view_h_m * raster.scale * 0.5)))
-    src_x1 = min(raster.image.shape[1], int(np.ceil(sx + view_h_m * raster.scale * 0.5)))
+    src_x1 = min(raster.image.shape[1], int(np.ceil(sx + view_w_m * raster.scale * 0.5)))
     src_y1 = min(raster.image.shape[0], int(np.ceil(sy + view_h_m * raster.scale * 0.5)))
     if src_x1 <= src_x0 or src_y1 <= src_y0:
         view[:] = PANEL
@@ -516,12 +518,53 @@ def panel_background(image, x, y, w, h):
     cv2.rectangle(image, (x, y), (x + w - 1, y + h - 1), BORDER, 1, cv2.LINE_AA)
 
 
+def load_world_traffic(summary):
+    """Recorded boxes at their measurement times in the navigation frame."""
+    if not summary.get("world_replay"):
+        return []
+    traffic = []
+    with Path(summary["perception"]).open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            if row["frame"] != summary["frame"]:
+                raise ValueError("Traffic map frame mismatch")
+            if not traffic:
+                start = row["time_ns"]
+            time = (row["time_ns"] - start) * 1e-9
+            if traffic and time <= traffic[-1][0]:
+                raise ValueError("Traffic timestamps must increase")
+            x, y, yaw = row["pose"]
+            c, s = np.cos(yaw), np.sin(yaw)
+            boxes = []
+            for u, v, angle, length, width in row["stationary"] + [
+                    [*a["samples"][0][:3], a["w"], a["l"]] for a in row["moving"]]:
+                center = np.array([x + c * u - s * v, y + s * u + c * v])
+                ca, sa = np.cos(yaw + angle), np.sin(yaw + angle)
+                offsets = np.array([[1, 1], [1, -1], [-1, -1], [-1, 1]]) * (length / 2, width / 2)
+                corners = offsets @ np.array([[ca, sa], [-sa, ca]]) + center
+                boxes.append(corners.round(4).tolist())
+            traffic.append([time, boxes])
+    if not traffic or abs(traffic[-1][0] - summary["recording_duration_s"]) > 1e-5:
+        raise ValueError("Traffic duration does not match world replay")
+    return traffic
+
+
+def draw_traffic(view, transform, boxes):
+    for box in boxes:
+        points = np.asarray(box)
+        pixels = transform.points(points[:, 0], points[:, 1])
+        cv2.polylines(view, [pixels], True, INK, 4, cv2.LINE_AA)
+        cv2.polylines(view, [pixels], True, rgb(212, 152, 251), 2, cv2.LINE_AA)
+
+
 class VideoRenderer:
     def __init__(self, raster, route, trajectory, summary, follow_width=64.0):
         self.raster = raster
         self.route = route
         self.trajectory = trajectory
         self.summary = summary
+        self.traffic = load_world_traffic(summary)
+        self.times = [t for t, _ in self.traffic]
         self.width, self.height = 1440, 900
         self.overview_rect = (24, 84, 840, 792)
         self.overview_content = (40, 132, 808, 728)
@@ -566,6 +609,8 @@ class VideoRenderer:
         overview = self.overview_base.copy()
         draw_navigation_layers(overview, self.overview_transform, self.raster, self.route,
                                self.trajectory, state, state.time)
+        boxes = self.traffic[bisect.bisect_right(self.times, state.time) - 1][1] if self.traffic else []
+        draw_traffic(overview, self.overview_transform, boxes)
         draw_map_legend(overview)
         draw_vehicle(overview, self.overview_transform, state,
                      self.vehicle_length, self.vehicle_width)
@@ -578,6 +623,7 @@ class VideoRenderer:
         draw_follow_map(follow, self.raster, transform, state)
         draw_navigation_layers(follow, transform, self.raster, self.route,
                                self.trajectory, state, state.time)
+        draw_traffic(follow, transform, boxes)
         draw_map_legend(follow)
         draw_vehicle(follow, transform, state, self.vehicle_length, self.vehicle_width)
         frame[fy:fy + fh, fx:fx + fw] = follow
@@ -593,6 +639,11 @@ class VideoRenderer:
             f"{self.raster.frame}  |  {self.route_length:.1f} m planned  |  "
             f"{self.duration:.1f} s closed-loop  |  static class-9 road map"
         )
+        if self.traffic:
+            subtitle = f"{self.raster.frame}  |  {self.route_length:.1f} m  |  Offline world replay"
+            frozen = state.time > self.times[-1]
+            message = "FROZEN FINAL FRAME" if frozen else "RECORDED OBJECTS"
+            draw_text(frame, message, 930, 43, .56, AMBER if frozen else rgb(212, 152, 251), 2)
         draw_text(frame, subtitle, 29, 57, 0.46, MUTED)
         status = "REACHED" if self.simulation_ok and state.time >= self.duration - 0.06 else (
             "DRIVING" if self.simulation_ok else "SIMULATION FAILED")
@@ -857,6 +908,14 @@ function renderMapView(canvas, state, mode) {
   const future = [pt(...pointOnRoute(state.route_s))];
   for (const p of route) if (p[2] + 1e-6 >= state.route_s) future.push(pt(p[0], p[1]));
   strokePath(ctx, future, "#56c6cf", 4);
+  if (NAV.traffic.length) {
+    let i = 0;
+    while (i+1 < NAV.traffic.length && NAV.traffic[i+1][0] <= state.time) i++;
+    for (const box of NAV.traffic[i][1]) {
+      const poly = box.map(p => pt(...p));
+      strokePath(ctx, [...poly, poly[0]], "#d498fb", 2);
+    }
+  }
   const c = Math.cos(state.yaw), s = Math.sin(state.yaw), l = NAV.vehicle.length_m, wd = NAV.vehicle.width_m;
   const corners = [[l/2,wd/2],[l/2,-wd/2],[-l/2,-wd/2],[-l/2,wd/2]].map(([lx,ly]) => pt(state.x + c*lx - s*ly, state.y + s*lx + c*ly));
   ctx.fillStyle = "#ecf0e7"; ctx.strokeStyle = "#0c100e"; ctx.lineWidth = 2;
@@ -874,6 +933,12 @@ function niceScale(v) { const p=10**Math.floor(Math.log10(Math.max(v,1))); retur
 function update(time) {
   currentTime = Math.max(0, Math.min(duration, time));
   const state = interpolation(currentTime);
+  if (NAV.traffic.length) {
+    const frozen = currentTime > NAV.traffic[NAV.traffic.length-1][0];
+    const info = document.getElementById("sceneInfo");
+    info.textContent = NAV.frame+"  |  Offline world replay  |  "+(frozen ? "FROZEN FINAL FRAME" : "RECORDED OBJECTS");
+    info.style.color = frozen ? "#f2a848" : "#d498fb";
+  }
   renderMapView(overview, state, "overview"); renderMapView(follow, state, "follow");
   document.getElementById("speed").textContent = (state.speed*3.6).toFixed(1)+" km/h";
   document.getElementById("cross").textContent = Math.abs(state.cross).toFixed(2)+" m";
@@ -920,12 +985,13 @@ requestAnimationFrame(frame);
 """
 
 
-def write_html(path, raster, route, trajectory, summary, follow_width):
+def write_html(path, raster, route, trajectory, summary, follow_width, traffic):
     loop = summary.get("closed_loop", {})
     route_summary = summary.get("route", {})
     vehicle = summary.get("vehicle", {})
     payload = {
         "frame": raster.frame,
+        "traffic": traffic,
         "map": {
             "image": encode_map_jpeg(raster),
             "min_x": raster.min_x, "min_y": raster.min_y,
@@ -987,7 +1053,7 @@ def render(database, route_path, trajectory_path, output, *, summary_path=None,
         if not video_path.is_file() or video_path.stat().st_size == 0:
             raise RuntimeError("Navigation video was not written")
     html_path = output / "navigation.html"
-    write_html(html_path, raster, route, trajectory, summary, follow_width)
+    write_html(html_path, raster, route, trajectory, summary, follow_width, renderer.traffic)
     manifest = {
         "database": str(Path(database)),
         "frame": raster.frame,
