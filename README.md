@@ -264,12 +264,12 @@ Detection[]
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `cloud_fanout` | 按连线顺序分发同帧点云 | 可选 `timestamp_manifest` |
 | `occupancy_fusion` | 融合点云、激光时刻的 FlashOCC 和可选 SSC-RS | `require_sscrs`、`overlap_sscrs`、`sensor_height_m`、`ground_clearance_m`、`min_free_rays`、`vision_threshold` |
-| `occupancy_instance_extractor` | 从语义占用的连通区域拟合三维框 | `range_m`、`max_instances`、`adaptive` |
+| `occupancy_instance_extractor` | 从语义占用的连通区域拟合三维框，并吸收与已确认聚类连通的单层薄边缘 | `range_m`、`max_instances`、`adaptive` |
 | `instance_fusion` | 匹配占用聚类框与 PointPillars 检测框，去重并补框 | `range_m`、`max_instances`、`min_scores` |
 | `occupancy_instance_tracker` | 结合外部位姿，分三类运行 OC-SORT 并估算速度 | `iou_threshold`、`max_missed`、`motion_association` |
 | `motion_predictor` | 结合位姿和目标速度预测未来位置 | `steps`、`dt`、`coast_seconds`、`confirm_motion`、`stable_motion`、可选 `evaluation_file` |
-| `static_occupancy` | 分离已确认的移动目标，保留短期静态观测 | `history_seconds` |
-| `spacetime_planner` | 按时间区间检查预测占用，联合选择路径与速度 | `vehicle_length`、`vehicle_width`、`min_turn_radius`、`half_corridor`、`cruise_speed`、`max_accel`、`max_decel`、`max_lateral_accel` |
+| `static_occupancy` | 分离已确认的移动目标，保留短期静态观测 | `history_seconds`、`clear_all_classes`、`moving_clear_margin_m` |
+| `spacetime_planner` | 按时间区间检查预测占用，支持跟驰、减速和换道 | `vehicle_length`、`vehicle_width`、`min_turn_radius`、`half_corridor`、`cruise_speed`、`max_accel`、`max_decel`、`max_lateral_accel`、`standstill_gap`、`desired_headway`、`comfort_decel`、`static_stop_margin` |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
 | `pose_estimator` | 外部位姿优先 + LiDAR 点云 ICP 里程计兜底，输出 `EgoPosePacket` | `pose_source`, `pose_file`, `pose_format`, `odom_*`, `pose_reset_translation`, `pose_reset_rotation_deg` |
 | `temporal_occupancy_map` | 跨帧滚动局部占用地图（融合/空闲清除/衰减/回中/相机着色） | `resolution`, `map_width`, `map_height`, `map_depth`, `recenter_threshold_cells`, `z_recenter_threshold_cells`, `hit_alpha`, `conflict_alpha`, `miss_alpha`, `occupied_threshold`, `min_confidence`, `decay_half_life_s`, `decay_sweep_interval_frames`, `nominal_frame_dt_s`, `use_free_space_clearing`, `max_pending_frames`, `enable_color`, `color_surface_only`, `reject_sky_colors`, `camera_image_dir`, `calib_velo_to_cam`, `calib_cam_to_cam`, `camera_index`, `camera_image_digits`, `camera_min_depth`, `camera_manifest` |

@@ -49,6 +49,9 @@ public:
     float cost(int interval, size_t index) const {
         return occupied[interval * cells + index] ? map.lethal_threshold : map.cost_2d[index];
     }
+    bool dynamic(size_t interval, size_t index) const {
+        return occupied[interval * cells + index] != 0;
+    }
     const Map& map;
 
 private:

@@ -74,6 +74,10 @@ FlashOCC + 融合占用 ──→ 跟踪与预测 ──→ 静态代价地图 �
 - `pose_estimator` 直接接收 `cloud_fanout` 分发的点云，以 `pose_source=lidar_submap` 运行局部子图配准。`history_database` 和 `history_clouds` 用于历史回访确认，并生成 `map_from_lidar` 与道路参考。方向、连续性或配准失败时不会沿用无效历史定位。
 - `spacetime_planner` 使用 `global_route_csv` 投影地图坐标位姿。规划结果仍是当前 LiDAR 坐标系中的局部轨迹，供控制器直接使用。
 
+在线配置让静态层接管已确认移动目标框内的全部障碍和语义冲突，并在框外 0.8 米范围内清理同类别边缘。规划器不会在自车速度高于 `cruise_speed` 时强制选择制动，而是保留保持当前速度的候选。当前车道存在前车时，规划器按 `standstill_gap`、`desired_headway` 和 `comfort_decel` 生成跟驰曲线。前车较慢且侧向空间可用时，±3 米换道候选通过时空碰撞检查后才参与评分。静态停车段和 `static_stop_margin` 用于防止有限时域内持续蠕行。
+
+文件回放中的自车仍按录制位姿前进，不执行规划器输出。若录制车辆接近路线终点时仍保持约 15 m/s，剩余距离小于制动距离后，规划器会分别报告终点停车约束拒绝并返回不可行轨迹，控制器随后全制动。该现象来自开环回放，闭环车辆应在进入该状态前已经减速。
+
 ## 安全控制
 
 `pid_controller` 不再只消费规划轨迹。启用 `require_pose=true` 后，它同时接收同一帧的 `PlanningPacket` 和 `EgoPosePacket`，允许规划结果和位姿以任意先后顺序到达。控制器按帧号和时间戳严格配对，使用前后位姿估计自车速度，并按 `preview_seconds` 选择轨迹点。
@@ -99,7 +103,7 @@ FlashOCC + 融合占用 ──→ 跟踪与预测 ──→ 静态代价地图 �
 |---|---:|---|
 | `require_pose` | `true` | 要求计划与同帧位姿严格配对 |
 | `preview_seconds` | `0.4` | 轨迹前视时间 |
-| `max_speed_mps` | `15.0` | 拒绝超过上限的规划速度 |
+| `max_speed_mps` | `20.0` | 拒绝超过上限的规划速度 |
 | `max_plan_latency_ms` | `350.0` | 从点云分发到收齐计划的处理时限，`0` 关闭 |
 | `watchdog_timeout_ms` | `500.0` | 无新控制包时触发看门狗，`0` 关闭 |
 | `watchdog_interval_ms` | `100.0` | 看门狗重复制动的周期 |

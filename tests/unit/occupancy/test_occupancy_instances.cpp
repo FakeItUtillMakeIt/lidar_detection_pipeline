@@ -197,6 +197,38 @@ TEST(OccupancyInstances, AdaptiveSeparatesNarrowBridgeAndKeepsShortPerson) {
     EXPECT_GT(b[2].x - b[0].x, 4.f);
 }
 
+TEST(OccupancyInstances, WeakSurfaceEdgeExtendsConfirmedClusterOnly) {
+    auto node = NodeFactory::instance().create("occupancy_instance_extractor",
+                                               {{"range_m", 40}, {"adaptive", false}});
+    auto sink = std::make_shared<Sink>();
+    node->addDownstream(sink);
+    ASSERT_TRUE(node->start());
+    auto g = std::make_shared<OccupancyPacket>();
+    g->width = 50;
+    g->height = 20;
+    g->depth = 6;
+    g->voxel_size = .4f;
+    g->origin_x = g->origin_y = g->origin_z = 0;
+    g->classes.assign(g->cellCount(), 0);
+    for (int x = 8; x < 14; ++x)
+        for (int y = 6; y < 12; ++y)
+            for (int z = 1; z <= 4; ++z)
+                g->classes[g->cellIndex(x, y, z)] = 1;
+    // A single visible layer connected to the dense body belongs to the same
+    // vehicle. A separate single layer has no seed and must remain noise.
+    for (int x = 14; x < 23; ++x)
+        for (int y = 8; y < 11; ++y)
+            g->classes[g->cellIndex(x, y, 1)] = 1;
+    g->classes[g->cellIndex(35, 4, 1)] = 1;
+    node->pushData(g);
+    ASSERT_TRUE(sink->last);
+    ASSERT_EQ(sink->last->detections.size(), 1u);
+    const auto& b = sink->last->detections.front();
+    const float extent_x =
+        std::abs(std::cos(b.rt)) * b.w * .5f + std::abs(std::sin(b.rt)) * b.l * .5f;
+    EXPECT_GE(b.x + extent_x, 8.8f);
+}
+
 TEST(OccupancyInstances, FusionPairsBothOrdersWithoutDuplicatingOrMutatingInputs) {
     using Source = DetectionPacket::Source;
     auto node = NodeFactory::instance().create("instance_fusion", nlohmann::json::object());

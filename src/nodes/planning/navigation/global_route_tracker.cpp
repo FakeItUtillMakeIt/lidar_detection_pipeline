@@ -46,8 +46,10 @@ GlobalRoute loadRouteCsv(const std::string& path, const std::string& frame) {
 }
 
 GlobalRouteTracker::Projection GlobalRouteTracker::project(
-    const GlobalRoute& route, const Pose2D& pose, double previous_s) {
+    const GlobalRoute& route, const Pose2D& pose, double previous_s, double lookahead_m) {
     if (route.points.empty()) throw std::invalid_argument("Cannot match an empty route");
+    if (!(std::isfinite(lookahead_m) && lookahead_m >= 0))
+        throw std::invalid_argument("Invalid route lookahead");
     const double minimum_s = std::clamp(previous_s - 0.75, 0.0, route.length_m);
     Projection best;
     if (route.points.size() == 1) {
@@ -61,7 +63,7 @@ GlobalRouteTracker::Projection GlobalRouteTracker::project(
         [](const RoutePoint& point, double value) { return point.arc_length_m < value; });
     const size_t start = first == route.points.begin() ? 0 : size_t(first - route.points.begin() - 1);
     for (size_t i = start; i + 1 < route.points.size(); ++i) {
-        if (previous_s >= 0 && route.points[i].arc_length_m > previous_s + 40.0) break;
+        if (previous_s >= 0 && route.points[i].arc_length_m > previous_s + lookahead_m) break;
         const auto& a = route.points[i];
         const auto& b = route.points[i + 1];
         const double dx = b.x - a.x;
@@ -72,7 +74,7 @@ GlobalRouteTracker::Projection GlobalRouteTracker::project(
         if (span <= 0) continue;
         const double lower = std::clamp((minimum_s - a.arc_length_m) / span, 0.0, 1.0);
         const double upper = previous_s < 0 ? 1.0 :
-            std::clamp((previous_s + 40.0 - a.arc_length_m) / span, lower, 1.0);
+            std::clamp((previous_s + lookahead_m - a.arc_length_m) / span, lower, 1.0);
         const double t = std::clamp(
             ((pose.x - a.x) * dx + (pose.y - a.y) * dy) / len2, lower, upper);
         const double candidate_s = a.arc_length_m +

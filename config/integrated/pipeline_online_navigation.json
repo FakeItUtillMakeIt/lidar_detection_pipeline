@@ -109,7 +109,9 @@
       "id": "static",
       "type": "static_occupancy",
       "params": {
-        "history_seconds": 0.75
+        "history_seconds": 0.75,
+        "clear_all_classes": true,
+        "moving_clear_margin_m": 0.8
       }
     },
     {
@@ -137,7 +139,11 @@
         "cruise_speed": 6.0,
         "max_accel": 1.5,
         "max_decel": 2.5,
-        "max_lateral_accel": 1.2
+        "max_lateral_accel": 1.2,
+        "standstill_gap": 2.0,
+        "desired_headway": 1.2,
+        "comfort_decel": 1.25,
+        "static_stop_margin": 0.5
       }
     },
     {
@@ -158,7 +164,7 @@
         "max_integral": 1.0,
         "preview_seconds": 0.4,
         "dt": 0.1,
-        "max_speed_mps": 15.0,
+        "max_speed_mps": 20.0,
         "max_plan_latency_ms": 350.0,
         "watchdog_timeout_ms": 500.0,
         "watchdog_interval_ms": 100.0

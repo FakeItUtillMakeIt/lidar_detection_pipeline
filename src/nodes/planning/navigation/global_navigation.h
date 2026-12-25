@@ -95,8 +95,11 @@ public:
         size_t segment = 0;
     };
 
+    // previous_s limits ambiguous forward matching after the first frame.
+    // lookahead_m widens that forward search for callers that track actors
+    // beyond the default navigation target window.
     static Projection project(const GlobalRoute& route, const Pose2D& pose,
-                              double previous_s = -1.0);
+                              double previous_s = -1.0, double lookahead_m = 40.0);
     static Position2D pointAt(const GlobalRoute& route, double s);
     static Position2D localTarget(const GlobalRoute& route, const Pose2D& pose, double progress,
                                   double speed, const RouteTrackerConfig& tracker, double offset = 0.0);

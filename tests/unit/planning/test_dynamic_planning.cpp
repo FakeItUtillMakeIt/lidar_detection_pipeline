@@ -188,6 +188,48 @@ TEST(Dynamic, StaticRetentionUsesPoseFreeRaysAndClassGates) {
     EXPECT_THROW(split.send(g, p, 4), std::invalid_argument);
 }
 
+TEST(Dynamic, StaticTransferCanResolveConflictsInsideConfirmedMovingBox) {
+    Fixture<OccupancyPacket> split(
+        "static_occupancy",
+        {{"clear_all_classes", true}, {"moving_clear_margin_m", 1.f}});
+    PredictionPacket p;
+    p.pose.valid = true;
+    p.pose.frame_id = 1;
+    p.pose.timestamp_ns = 500000000ULL;
+    p.moving.push_back({1, 0, 4, 2, .9f, false, .5f, 1, {{5, .5f, 0, 0}}});
+    OccupancyPacket g;
+    g.width = 12;
+    g.height = g.depth = 1;
+    g.origin_x = g.origin_y = g.origin_z = 0;
+    g.voxel_size = 1;
+    g.classes.assign(12, 0);
+    g.classes[1] = 1;   // outside the moving-box margin
+    g.classes[2] = 1;   // same-class target edge in the margin
+    g.classes[3] = 15;  // semantic conflict inside the fitted box
+    g.classes[4] = 1;
+    g.classes[5] = 0;   // unlabelled return inside the fitted box
+    g.classes[6] = 1;
+    g.classes[7] = 15;  // structural class in the margin stays blocking
+    g.classes[8] = 15;  // outside the moving-box margin
+    g.evidence.assign(12, 0);
+    g.evidence[5] = OccupancyPacket::LidarHit;
+    auto out = split.send(g, p);
+    EXPECT_EQ(out->classes[1], 1);
+    for (int i : {2, 3, 4, 5, 6}) EXPECT_EQ(out->classes[i], 0);
+    EXPECT_FALSE(out->obstacleEvidence(5));
+    EXPECT_EQ(out->classes[7], 15);
+    EXPECT_EQ(out->classes[8], 15);
+
+    g.classes.assign(12, 0);
+    g.evidence.assign(12, 0);
+    p.moving.clear();
+    p.pose.frame_id = 2;
+    p.pose.timestamp_ns = 1000000000ULL;
+    auto next = split.send(g, p, 2);
+    EXPECT_EQ(next->classes[3], 0);
+    EXPECT_EQ(next->classes[8], 15);
+}
+
 TEST(Dynamic, LargeGridRetainsHistoryWithoutRefreshingExpiredVoxels) {
     Fixture<OccupancyPacket> split("static_occupancy");
     PredictionPacket p;
@@ -228,6 +270,17 @@ CostmapPacket emptyMap() {
     m.origin_y = -10;
     m.resolution = .2f;
     m.cost_2d.resize(m.width * m.height);
+    return m;
+}
+
+CostmapPacket wideMap() {
+    CostmapPacket m;
+    m.width = 400;
+    m.height = 120;
+    m.origin_x = -20;
+    m.origin_y = -12;
+    m.resolution = .2f;
+    m.cost_2d.assign(m.width * m.height, 0);
     return m;
 }
 
@@ -307,6 +360,78 @@ TEST(Dynamic, SweepChecksBodyAndTimeOfCrossing) {
     p.moving.clear();
     m.cost_2d[50 * 100 + 54] = 1;
     EXPECT_FALSE(planner.send(m, p)->is_feasible);
+}
+
+TEST(Dynamic, FasterLeaderKeepsCurrentSpeedAboveCruiseTarget) {
+    Fixture<PlanningPacket> planner("spacetime_planner",
+                                    {{"cruise_speed", 6.f},
+                                     {"max_accel", 1.5f},
+                                     {"max_decel", 2.5f},
+                                     {"max_lateral_accel", 1.2f}});
+    PredictionPacket p;
+    p.ego_speed = 15;
+    Forecast leader{5, 0, 4, 2, 1, false, -1, 1.6f, {}};
+    for (int i = 0; i <= p.steps; ++i)
+        leader.samples.push_back({25.f + 3.f * i, 0, 0, .2f});
+    p.moving.push_back(leader);
+    auto plan = planner.send(wideMap(), p);
+    ASSERT_TRUE(plan->is_feasible);
+    EXPECT_EQ(plan->planning_status, "Progress");
+    EXPECT_NEAR(plan->trajectory.back().speed, 15.f, .1f);
+    EXPECT_GT(plan->trajectory.back().x, 44.f);
+    EXPECT_NEAR(plan->trajectory.back().y, 0.f, .1f);
+}
+
+TEST(Dynamic, SlowerLeaderTriggersLaneChangeWhenAdjacentLaneIsOpen) {
+    Fixture<PlanningPacket> planner("spacetime_planner",
+                                    {{"cruise_speed", 10.f},
+                                     {"max_accel", 2.f},
+                                     {"max_decel", 4.f},
+                                     {"max_lateral_accel", 2.f}});
+    PredictionPacket p;
+    p.ego_speed = 10;
+    Detection leader{};
+    leader.x = 30;
+    leader.w = 4;
+    leader.l = 2;
+    leader.h = 1.6f;
+    leader.score = 1;
+    leader.class_id = 0;
+    p.stationary.push_back(leader);
+    auto plan = planner.send(wideMap(), p);
+    ASSERT_TRUE(plan->is_feasible);
+    EXPECT_GT(std::abs(plan->trajectory.back().y), 2.f);
+    EXPECT_GT(plan->trajectory.back().speed, 8.f);
+    EXPECT_GT(plan->trajectory.back().x, 24.f);
+}
+
+TEST(Dynamic, SlowerLeaderIsFollowedWhenAdjacentLanesBlocked) {
+    Fixture<PlanningPacket> planner("spacetime_planner",
+                                    {{"cruise_speed", 10.f},
+                                     {"max_accel", 2.f},
+                                     {"max_decel", 4.f},
+                                     {"max_lateral_accel", 2.f}});
+    auto m = wideMap();
+    for (int ix = 0; ix < m.width; ++ix) {
+        const float x = m.origin_x + (ix + .5f) * m.resolution;
+        if (x < 8 || x > 50) continue;
+        for (int iy = 0; iy < m.height; ++iy) {
+            const float y = m.origin_y + (iy + .5f) * m.resolution;
+            if (std::abs(y) >= 1.7f && std::abs(y) <= 2.8f)
+                m.cost_2d[ix * m.height + iy] = 1;
+        }
+    }
+    PredictionPacket p;
+    p.ego_speed = 10;
+    Forecast leader{5, 0, 4, 2, 1, false, -1, 1.6f, {}};
+    for (int i = 0; i <= p.steps; ++i)
+        leader.samples.push_back({18.f + .8f * i, 0, 0, .2f});
+    p.moving.push_back(leader);
+    auto plan = planner.send(m, p);
+    ASSERT_TRUE(plan->is_feasible);
+    EXPECT_LT(std::abs(plan->trajectory.back().y), .5f);
+    EXPECT_LT(plan->trajectory.back().speed, 6.f);
+    EXPECT_GT(plan->trajectory.back().speed, 3.f);
 }
 
 TEST(Dynamic, RejectStaleAndTruncatedInputs) {

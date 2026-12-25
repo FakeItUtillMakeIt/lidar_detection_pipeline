@@ -54,7 +54,8 @@ private:
     void extract(const Grid& g, std::vector<core::Detection>& boxes) const {
         std::vector<Column> columns(g.width*g.height);
         std::vector<int> seeds;
-        // A single stray voxel must not bridge two vehicles in BEV.
+        // A single vertical voxel cannot seed a target, but it can be the
+        // visible edge of a surface attached to a confirmed cluster.
         for (int i=0; i<g.width*g.height; ++i) {
             const auto* labels = g.classes.data() + i*g.depth;
             std::array<int,3> counts{};
@@ -63,17 +64,18 @@ private:
                 if (c && c<=8) ++counts[category[c]];
             }
             const int type = std::max_element(counts.begin(), counts.end()) - counts.begin();
-            if (counts[type] < 2) continue;
+            if (!counts[type]) continue;
             auto& col = columns[i];
             col.type = type;
             col.bottom = g.depth;
+            col.top = -1;
             for (int z=0; z<g.depth; ++z) {
                 if (labels[z] <= 8 && category[labels[z]] == type) {
                     col.bottom = std::min(col.bottom,z);
                     col.top = z;
                 }
             }
-            seeds.push_back(i);
+            if (counts[type] >= 2) seeds.push_back(i);
         }
         std::vector<int> queue;
         std::vector<cv::Point2f> footprint;
