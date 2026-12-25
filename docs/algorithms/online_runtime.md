@@ -43,6 +43,30 @@ FlashOCC + 融合占用 ──→ 跟踪与预测 ──→ 静态代价地图 �
 | `control_commands.jsonl` | 每帧一条控制指令和分段延迟 |
 | `control_commands.jsonl.summary.json` | 指令、制动、跟踪状态和延迟汇总 |
 
+## 3DGS 可视化
+
+纯控制配置不启动高斯建图和视频编码，避免显示负载影响车辆控制链路。需要查看画面时使用[在线导航可视化配置](../../config/integrated/pipeline_online_navigation_view.json)。它在同一条控制链上增加 `gaussian_map`、`temporal_occupancy_map` 和 `free_view_visualizer`：
+
+```bash
+(cd build && ./lidar_app --async --queue 1 \
+  --config ../config/integrated/pipeline_online_navigation_view.json)
+```
+
+输出视频为 `build/out/online_navigation/online_navigation_3d.mp4`，分辨率为 960 × 540，视频帧率 30 FPS。渲染线程按相邻 10 Hz 地图插值，视频帧数约为地图帧数的三倍。
+
+画面包含：
+
+- 六路相机融合的三维高斯背景和左下角局部占用地图。
+- 绿色道路、红色占用障碍和黄色未知区域的表面叠加。
+- 紫色三维目标框、跟踪编号、速度和历史轨迹。
+- 橙色未来轨迹、当前规划路径和路径长度。
+- 左上角状态栏中的规划长度与轨迹首尾速度。
+- 状态栏下方的实时控制条。跟踪时显示 `CTRL TRACKING`、当前与目标速度、油门 `T`、制动 `B`、转向 `S` 和总处理延迟。制动、保持和紧急停止分别显示 `BRAKING`、`HOLD` 和红色 `EMERGENCY`。
+
+控制条从 `ControlCommandPacket` 取得数据，与轨迹、占用和跟踪框使用同一个帧号和时间戳。按 `P` 切换占用与轨迹图层时，控制条仍保留，便于只观察控制状态或只观察场景。
+
+一次 `scene-0103` 实测处理 40 帧并输出 118 帧视频，地图更新 10.08 Hz，渲染 30.19 Hz，未漏渲染。`[ReplayLatency]` 平均总延迟约 505 ms，包含配置中的 225 ms 显示缓冲。`[EncodeLatency]` 单独报告视频写入耗时。显示延迟不参与规划和控制，车辆控制链仍以纯配置的 `ControlCommandPacket` 为准。
+
 ## 输入边界
 
 - `bin_source` 支持读取 KITTI `.bin`，也支持 `raw_udp` 或 `velodyne` 实时 LiDAR 读取。原始 UDP 帧使用接收时刻补全时间戳，Velodyne 读取器为每次输出分配递增帧号。

@@ -2,6 +2,7 @@
 
 #include "nodes/visualization/gaussian/gaussian_packet.h"
 #include "raster.h"
+#include "lidar_core/messages/control.hpp"
 #include "lidar_core/messages/prediction.hpp"
 #include <opencv2/core.hpp>
 #include <map>
@@ -33,6 +34,7 @@ struct Perception {
     std::vector<Motion> instances;
     size_t trails=0, speeds=0;
     std::shared_ptr<const core::PredictionPacket> predictions;
+    std::shared_ptr<const core::ControlCommandPacket> control;
     float start_speed=0,end_speed=0;
     float length=0;
     float ground(float x,float y) const { return plane[0]*x+plane[1]*y+plane[2]; }
@@ -50,6 +52,7 @@ private:
         std::shared_ptr<const core::PredictionPacket> predictions;
         std::shared_ptr<const core::DetectionPacket> tracks;
         std::shared_ptr<const core::OccupancyPacket> occupancy;
+        std::shared_ptr<const core::ControlCommandPacket> control;
     };
     std::map<uint64_t,Inputs> pending_;
     std::map<int,std::vector<cv::Vec3f>> trails_;

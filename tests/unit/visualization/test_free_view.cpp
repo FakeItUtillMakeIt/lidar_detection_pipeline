@@ -929,8 +929,14 @@ TEST(FreeView, PlanAndOccupancyMatchMapFrameAndTransform) {
     occ->classes[occ->cellIndex(0,1,0)]=9;
     occ->classes[occ->cellIndex(0,1,1)]=1;
     occ->classes[occ->cellIndex(1,1,1)]=11;
+    auto control=std::make_shared<core::ControlCommandPacket>();
+    control->frame_id=4;
+    control->command.is_valid=true;
+    control->command.status="Tracking";
+    control->command.throttle=.4f;
     ASSERT_TRUE(history.push(plan));
     ASSERT_TRUE(history.push(occ));
+    ASSERT_TRUE(history.push(control));
     GaussianPacket frame;
     frame.frame_id=3;
     EXPECT_EQ(history.sample(frame)->state,PlanState::Missing);
@@ -948,6 +954,7 @@ TEST(FreeView, PlanAndOccupancyMatchMapFrameAndTransform) {
     EXPECT_EQ(overlay->labels(0,1),Perception::Obstacle);
     EXPECT_EQ(overlay->labels(1,1),Perception::Other);
     EXPECT_EQ(overlay->labels(1,2),Perception::Unknown);
+    EXPECT_EQ(overlay->control.get(),control.get());
     frame.frame_id=plan->frame_id=5;
     plan->is_feasible=false;
     history.push(plan);
@@ -957,6 +964,26 @@ TEST(FreeView, PlanAndOccupancyMatchMapFrameAndTransform) {
     EXPECT_TRUE(blocked->labels.empty());
     ++frame.frame_id;
     EXPECT_EQ(history.sample(frame)->state,PlanState::Missing);
+}
+
+TEST(FreeView, ControlStatusShowsEmergencyBrakeOverlay) {
+    Camera cam({{"view3d_perception",true},{"render3d_width",640},
+                {"render3d_height",240}});
+    Scene scene;
+    scene.points=std::make_shared<Points>();
+    auto overlay=std::make_shared<Perception>();
+    auto control=std::make_shared<core::ControlCommandPacket>();
+    control->emergency=true;
+    control->command.is_valid=false;
+    control->command.brake=1.0f;
+    control->command.status="EmergencyStop: Localization degraded";
+    control->total_latency_ms=123.0;
+    overlay->control=control;
+    scene.perception=overlay;
+    const auto image=scene.render(cam,false);
+    cv::Mat red;
+    cv::inRange(image,cv::Scalar(30,30,200),cv::Scalar(80,80,255),red);
+    EXPECT_GT(cv::countNonZero(red),20);
 }
 
 TEST(FreeView, InstanceOverlayUsesOnlyMatchingSamplesAndRetainsStationaryBoxes) {

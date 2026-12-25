@@ -78,7 +78,7 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | 激光与视觉融合占用 | `full` | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) · [加入 SSC-RS](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | nuScenes 六相机、点云、位姿、FlashOCC 双引擎和深度引擎，后者另需 SSC-RS |
 | 动态避障与速度规划 | `full` | [动态规划](config/integrated/pipeline_dynamic_planning.json) | 与 SSC-RS 融合共用场景、位姿和模型 |
 | 检测与占用联合规划 | `full` | [轻量版](config/integrated/pipeline_dynamic_detection_fast.json) · [完整版](config/integrated/pipeline_dynamic_detection.json) | 基础融合加 PointPillars，完整版另需 SSC-RS |
-| 在线导航与安全控制 | `full` | [在线导航闭环](config/integrated/pipeline_online_navigation.json) | 点云、六相机、全局地图、历史点云与全局路线 |
+| 在线导航与安全控制 | `full` | [控制链路](config/integrated/pipeline_online_navigation.json) · [3DGS 可视化](config/integrated/pipeline_online_navigation_view.json) | 点云、六相机、全局地图、历史点云与全局路线 |
 | 随车滚动建图 | `full` | [轻量版](config/mapping/pipeline_local_mapping_fast.json) · [完整版](config/mapping/pipeline_local_mapping.json) | 与对应的检测融合配置共用输入和模型 |
 | 全局增量建图 | `full` | [分块持久化](config/mapping/pipeline_global_mapping.json) | 轻量版输入、固定坐标系外部位姿、SQLite3 开发库 |
 | 激光自主定位建图 | `full` | [局部点云配准](config/mapping/pipeline_lidar_mapping.json) | 六路图像、激光点云、SQLite3 开发库，无需外部位姿 |
@@ -524,6 +524,8 @@ python3 tools/visualization/render_navigation.py \
 [在线导航配置](config/integrated/pipeline_online_navigation.json)把点云分发、FlashOCC 融合占用、LiDAR 子图定位与历史回访、目标跟踪和预测、静态代价地图、时空规划、安全控制器及控制遥测接入同一条异步流水线。控制器严格配对同帧规划和位姿，允许两者以任意顺序到达，并检查规划时限、轨迹有效性、帧号连续性和看门狗超时。
 
 定位降级、匹配位姿缺失、规划不可行、轨迹非有限或超时都会输出 `emergency=true`、`valid=false`、`brake=1`、`throttle=0` 的安全制动包。正常跟踪、制动和保持指令写入 `build/out/online_navigation/control_commands.jsonl` 及汇总文件。控制链路与 3DGS 显示分支保持独立。运行前需准备历史地图和 `global_route_csv`，命令与实测结果见[在线导航运行链路](docs/algorithms/online_runtime.md)。
+
+需要画面时使用[在线导航 3DGS 配置](config/integrated/pipeline_online_navigation_view.json)，除车辆控制链外增加高斯背景、局部占用地图、规划路径、目标预测和控制状态条。视频输出为 `build/out/online_navigation/online_navigation_3d.mp4`，顶部控制条实时显示 `TRACKING`、`BRAKING`、`HOLD` 或红色 `EMERGENCY` 以及速度、油门、制动、转向和延迟。
 
 ### 激光自主定位建图
 

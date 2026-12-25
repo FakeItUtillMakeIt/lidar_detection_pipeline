@@ -101,6 +101,17 @@ cd build
 
 [动态规划示例](../../README.md#动态规划与预测回放)单独启用卡尔曼滤波、短时目标恢复和在线预测。高斯地图按跟踪 ID 维护框内点的局部历史。显示节点按帧号和采集时间匹配预测包，收到新帧时丢弃过期预测。黄色线连接历史位置，橙色虚线表示未来中心轨迹，半透明橙色框表示每隔 1 秒的预测范围。左上角速度为规划轨迹的首尾速度，单位为 m/s。按 `P` 可只看蓝色路径。
 
+## 在线控制状态叠加
+
+[在线导航可视化配置](../../config/integrated/pipeline_online_navigation_view.json)把 `ControlCommandPacket` 同时送入自由视角节点。画面在路径状态栏下方显示一行控制状态，内容来自与当前地图同帧号、同时间戳的控制包。
+
+- `CTRL TRACKING` 显示当前速度、目标速度、油门 `T`、制动 `B` 和转向 `S`。
+- `CTRL BRAKING` 和 `CTRL HOLD` 分别表示规划目标减速和停车保持。
+- `CTRL EMERGENCY` 使用红色标记，显示制动量和具体原因，例如 `Localization degraded`、`No feasible trajectory` 或 `Command watchdog timeout`。
+- 最后一项显示从点云分发到生成控制包的总处理延迟，单位毫秒。
+
+控制条与控制、占用、预测和跟踪数据按帧号配对，不读取上一帧状态。按 `P` 关闭占用和路径图层时，控制条仍保留，只隐藏场景中的感知叠加。
+
 ## 占用与规划路径叠加
 
 [规划配置](../../config/integrated/pipeline_gaussian_planning.json)使用 scene-0103。先按上节准备 294 档深度引擎，再按 [README](../../README.md#flashocc-原生占用与三维可视化) 准备 `data/replay/flashocc/` 下的场景与 `tracks.json`，以及 `model/flashocc/` 下的双引擎。六路图像、点云、位姿和目标标注从文件回放。占用预测、六路深度估计、代价地图和 A* 规划在运行时计算。`[FlashOCC]` 日志中的 `inference_ms` 包含传输、图像预处理、两个引擎、鸟瞰投影和类别映射，`total_ms` 还包括六路图像读取与解码。该示例未连接控制器。

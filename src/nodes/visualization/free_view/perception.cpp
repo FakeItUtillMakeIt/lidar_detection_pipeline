@@ -70,6 +70,8 @@ void addPlan(Perception& out,const core::PlanningPacket& plan) {
 bool PerceptionHistory::push(const std::shared_ptr<core::BasePacket>& packet) {
     if (auto plan=std::dynamic_pointer_cast<core::PlanningPacket>(packet))
         pending_[packet->frame_id].plan=plan;
+    else if (auto control=std::dynamic_pointer_cast<core::ControlCommandPacket>(packet))
+        pending_[packet->frame_id].control=control;
     else if (auto predictions=std::dynamic_pointer_cast<core::PredictionPacket>(packet))
         pending_[packet->frame_id].predictions=predictions;
     else if (auto occ=std::dynamic_pointer_cast<core::OccupancyPacket>(packet))
@@ -92,6 +94,8 @@ std::shared_ptr<const Perception> PerceptionHistory::sample(const GaussianPacket
             instances=it->second.tracks;
         if (it->second.predictions && it->second.predictions->timestamp_ns==frame.timestamp_ns)
             out->predictions=it->second.predictions;
+        if (it->second.control && it->second.control->timestamp_ns==frame.timestamp_ns)
+            out->control=it->second.control;
         if (it->second.occupancy) classify(*out,*it->second.occupancy);
         if (it->second.plan) addPlan(*out,*it->second.plan);
     }
@@ -337,39 +341,91 @@ void paintPerception(const Perception& data,Layers layers,const MeshView& camera
 }
 
 void paintLegend(const Perception& data,Layers layers,cv::Mat& image) {
-    if (layers==Layers::Off || image.cols<200 || image.rows<100) return;
-    const bool active=data.state==PlanState::Ready;
-    const std::string status=active ? cv::format("PATH   %.1f m",data.length) :
-        data.state==PlanState::Infeasible ? "NO PATH" : "NO PLAN";
-    const auto panel=[&](int x,int w) {
-        auto region=image(cv::Rect(x,14,w,32));
+    if (image.cols<200 || image.rows<100) return;
+    const auto panel=[&](int x,int y,int w,int h) {
+        auto region=image(cv::Rect(x,y,w,h));
         cv::addWeighted(region,.22,cv::Mat(region.size(),region.type(),cv::Scalar(36,26,16)),
                         .78,0,region);
     };
-    const bool timed=data.predictions && active && image.cols>=830;
-    panel(14,timed ? 288 : 156);
-    cv::rectangle(image,{14,14,4,32},active ? route : unknown,-1);
-    cv::putText(image,status,{28,36},cv::FONT_HERSHEY_SIMPLEX,.53,{252,252,252},1,cv::LINE_AA);
-    if (timed) {
-        const auto speeds=cv::format("%.1f > %.1f m/s",data.start_speed,data.end_speed);
-        cv::putText(image,speeds,{162,35},cv::FONT_HERSHEY_SIMPLEX,.44,{245,245,245},1,cv::LINE_AA);
+    if (layers!=Layers::Off) {
+        const bool active=data.state==PlanState::Ready;
+        const std::string status=active ? cv::format("PATH   %.1f m",data.length) :
+            data.state==PlanState::Infeasible ? "NO PATH" : "NO PLAN";
+        const bool timed=data.predictions && active && image.cols>=830;
+        panel(14,14,timed ? 288 : 156,32);
+        cv::rectangle(image,{14,14,4,32},active ? route : unknown,-1);
+        cv::putText(image,status,{28,36},cv::FONT_HERSHEY_SIMPLEX,.53,{252,252,252},1,cv::LINE_AA);
+        if (timed) {
+            const auto speeds=cv::format("%.1f > %.1f m/s",data.start_speed,data.end_speed);
+            cv::putText(image,speeds,{162,35},cv::FONT_HERSHEY_SIMPLEX,.44,{245,245,245},1,cv::LINE_AA);
+        }
+        if (layers==Layers::All && image.cols>=600) {
+            const bool forecast=data.predictions && image.cols>=740;
+            int x=image.cols-(forecast ? 503 : 393);
+            panel(x,14,forecast ? 489 : 379,32);
+            auto mark=[&](const char* text,Pixel color,int advance) {
+                cv::circle(image,{x+14,30},4,color,-1,cv::LINE_AA);
+                cv::putText(image,text,{x+24,35},cv::FONT_HERSHEY_SIMPLEX,.42,{247,247,247},1,cv::LINE_AA);
+                x+=advance;
+            };
+            if (data.labels.empty()) mark("OCC unavailable",unknown,291);
+            else {
+                mark("Road",road,72);
+                mark("Occupied",obstacle,107);
+                mark("Unknown",unknown,106);
+            }
+            mark("Tracks",motion,92);
+            if (forecast) mark("Forecast",Pixel(24,148,255),0);
+        }
     }
-    if (layers!=Layers::All || image.cols<600) return;
-    const bool forecast=data.predictions && image.cols>=740;
-    int x=image.cols-(forecast ? 503 : 393);
-    panel(x,forecast ? 489 : 379);
-    auto mark=[&](const char* text,Pixel color,int advance) {
-        cv::circle(image,{x+14,30},4,color,-1,cv::LINE_AA);
-        cv::putText(image,text,{x+24,35},cv::FONT_HERSHEY_SIMPLEX,.42,{247,247,247},1,cv::LINE_AA);
-        x+=advance;
+    if (!data.control) return;
+    const auto& packet=*data.control;
+    const auto& command=packet.command;
+    const char* state="TRACKING";
+    cv::Vec3f accent(100,225,100);
+    if (packet.emergency) {
+        state="EMERGENCY";
+        accent={52,52,244};
+    } else if (!command.is_valid) {
+        state="INVALID";
+        accent={48,132,246};
+    } else if (command.status=="Braking") {
+        state="BRAKING";
+        accent={50,170,245};
+    } else if (command.status=="Hold") {
+        state="HOLD";
+        accent={196,166,70};
+    }
+    std::string text;
+    if (packet.emergency) {
+        std::string reason=command.status;
+        const auto colon=reason.find(": ");
+        if (colon!=std::string::npos) reason=reason.substr(colon+2);
+        text=cv::format("CTRL %s | BRK %.2f | %s",
+                        state,command.brake,reason.c_str());
+    } else {
+        text=cv::format("CTRL %s | %.1f > %.1f m/s | T %.2f B %.2f S %+.2f",
+                        state,packet.current_speed_mps,packet.target_speed_mps,
+                        command.throttle,command.brake,command.steering);
+    }
+    if (packet.total_latency_ms>=0)
+        text+=cv::format(" | %.0f ms",packet.total_latency_ms);
+    double scale=.44;
+    const int available=image.cols-48;
+    auto width=[&](const std::string& value) {
+        return cv::getTextSize(value,cv::FONT_HERSHEY_SIMPLEX,scale,1,nullptr).width;
     };
-    if (data.labels.empty()) mark("OCC unavailable",unknown,291);
-    else {
-        mark("Road",road,72);
-        mark("Occupied",obstacle,107);
-        mark("Unknown",unknown,106);
+    if (width(text)>available) scale=.36;
+    if (width(text)>available) {
+        while (text.size()>8 && width(text+"...")>available) text.pop_back();
+        text+="...";
     }
-    mark("Tracks",motion,92);
-    if (forecast) mark("Forecast",Pixel(24,148,255),0);
+    const int y=layers==Layers::Off ? 14 : 52;
+    if (y+26>=image.rows) return;
+    const int w=std::min(image.cols-28,width(text)+20);
+    panel(14,y,w,26);
+    cv::rectangle(image,{14,y,4,26},cv::Scalar(accent[0],accent[1],accent[2]),-1);
+    cv::putText(image,text,{26,y+18},cv::FONT_HERSHEY_SIMPLEX,scale,
+                {247,247,247},1,cv::LINE_AA);
 }
 } // namespace lidar_core::nodes::view
