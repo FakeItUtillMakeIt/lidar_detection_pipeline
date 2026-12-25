@@ -118,6 +118,35 @@ private:
                           origin_.y + s * q.x + c * q.y - ref.y);
     }
 
+    std::pair<float, float> routeReference(float distance, float offset, float transition,
+                                           float blend) const {
+        const double s = std::clamp(progress_ + distance, 0.0, route_.length_m);
+        const auto center = navigation::GlobalRouteTracker::pointAt(route_, s);
+        const auto before = navigation::GlobalRouteTracker::pointAt(
+            route_, std::max(0.0, s - .75));
+        const auto after = navigation::GlobalRouteTracker::pointAt(
+            route_, std::min(route_.length_m, s + .75));
+        double tx = after.x - before.x, ty = after.y - before.y;
+        double length = std::hypot(tx, ty);
+        if (length < 1e-6) {
+            tx = std::cos(origin_.yaw);
+            ty = std::sin(origin_.yaw);
+        } else {
+            tx /= length;
+            ty /= length;
+        }
+        const float u = blend > 1e-4f ? std::clamp(distance / blend, 0.f, 1.f) : 1.f;
+        const float decay = 1.f - std::clamp(u * u * u * (10.f + u * (-15.f + 6.f * u)), 0.f, 1.f);
+        const float v = transition > 1e-4f ? std::clamp(distance / transition, 0.f, 1.f) : 1.f;
+        const float lane = offset * v * v * v * (10.f + v * (-15.f + 6.f * v));
+        const float cross = ego_cross_ * decay + lane;
+        const double wx = center.x - ty * cross;
+        const double wy = center.y + tx * cross;
+        const double dx = wx - origin_.x, dy = wy - origin_.y;
+        const float c = std::cos(origin_.yaw), sn = std::sin(origin_.yaw);
+        return {float(c * dx + sn * dy), float(-sn * dx + c * dy)};
+    }
+
     float routeTangentSpeed(const Prediction& p, const core::Forecast& f,
                             const navigation::GlobalRouteTracker::Projection& match) const {
         const float elapsed = p.dt * p.steps;
@@ -242,6 +271,31 @@ private:
         const float lateral_accel = std::max(lateral_, .1f);
         const float transition = std::max(
             8.f, reference_speed * std::sqrt(kLaneShapePeak * std::abs(offset) / lateral_accel));
+        const float blend = route_.feasible
+            ? std::min(std::max(1.f, remaining_),
+                       std::clamp(reference_speed * 1.2f, 8.f, 25.f))
+            : 0.f;
+        const auto base = route_.feasible
+            ? routeReference(0, offset, transition, blend)
+            : std::pair<float, float>{0, 0};
+        const auto relative = [&](float distance) {
+            auto point = routeReference(distance, offset, transition, blend);
+            point.first -= base.first;
+            point.second -= base.second;
+            return point;
+        };
+        const auto blend_end = relative(blend);
+        const auto blend_before = relative(std::max(0.f, blend - .25f));
+        const auto blend_after = relative(std::min(std::max(0.f, remaining_), blend + .25f));
+        const float blend_dx = blend_after.first - blend_before.first;
+        const float blend_dy = blend_after.second - blend_before.second;
+        const float blend_heading = std::hypot(blend_dx, blend_dy) > 1e-5f
+            ? std::atan2(blend_dy, blend_dx)
+            : std::atan2(blend_end.second, blend_end.first);
+        const float chord = std::max(.05f, std::hypot(blend_end.first, blend_end.second));
+        const float m0x = chord, m0y = 0;
+        const float m1x = chord * std::cos(blend_heading);
+        const float m1y = chord * std::sin(blend_heading);
         float score = 0, distance = 0;
         for (int i = 0; i < p.steps; ++i) {
             const auto& prev = path.back();
@@ -266,9 +320,49 @@ private:
             q.acceleration = (q.speed - prev.speed) / p.dt;
             const float ds = (prev.speed + q.speed) * .5f * p.dt;
             distance += ds;
-            const float t = std::min(1.f, distance / transition);
-            const float slope = offset * 30 * t * t * (1 - t) * (1 - t) / transition;
-            q.heading = std::asin(std::clamp(slope, -1.f, 1.f));
+            if (route_.feasible) {
+                if (distance < blend) {
+                    const float u = std::clamp(distance / blend, 0.f, 1.f);
+                    const float u2 = u * u, u3 = u2 * u;
+                    const float h10 = u3 - 2 * u2 + u;
+                    const float h01 = -2 * u3 + 3 * u2;
+                    const float h11 = u3 - u2;
+                    q.x = h10 * m0x + h01 * blend_end.first + h11 * m1x;
+                    q.y = h10 * m0y + h01 * blend_end.second + h11 * m1y;
+                    const float dh10 = 3 * u2 - 4 * u + 1;
+                    const float dh01 = -6 * u2 + 6 * u;
+                    const float dh11 = 3 * u2 - 2 * u;
+                    q.heading = std::atan2(dh10 * m0y + dh01 * blend_end.second + dh11 * m1y,
+                                           dh10 * m0x + dh01 * blend_end.first + dh11 * m1x);
+                } else {
+                    const auto point = relative(distance);
+                    const auto before = relative(std::max(0.f, distance - .15f));
+                    const auto after = relative(std::min(std::max(0.f, remaining_), distance + .15f));
+                    q.x = point.first;
+                    q.y = point.second;
+                    const float dx = after.first - before.first;
+                    const float dy = after.second - before.second;
+                    q.heading = std::hypot(dx, dy) > 1e-5f
+                        ? std::atan2(dy, dx)
+                        : prev.heading;
+                }
+                const float bu = blend > 1e-4f ? std::clamp(distance / blend, 0.f, 1.f) : 1.f;
+                const float decay =
+                    1.f - bu * bu * bu * (10.f + bu * (-15.f + 6.f * bu));
+                const float lv = std::clamp(distance / transition, 0.f, 1.f);
+                const float lane = offset * lv * lv * lv * (10.f + lv * (-15.f + 6.f * lv));
+                if (std::abs(ego_cross_ * decay + lane) + width_ * .5f > lane_ + 1e-4f) {
+                    ++rejected.bounds;
+                    return invalid;
+                }
+            } else {
+                const float t = std::min(1.f, distance / transition);
+                const float slope = offset * 30 * t * t * (1 - t) * (1 - t) / transition;
+                q.heading = std::asin(std::clamp(slope, -1.f, 1.f));
+                const float mid = .5f * (q.heading + prev.heading);
+                q.x = prev.x + ds * std::cos(mid);
+                q.y = prev.y + ds * std::sin(mid);
+            }
             q.curvature = ds > 1e-5f ? std::remainder(q.heading - prev.heading, 2 * kPi) / ds : 0;
             const float peak = std::max(q.speed, prev.speed);
             if (std::abs(q.curvature) > 1.f / radius_ ||
@@ -276,14 +370,13 @@ private:
                 ++rejected.lateral;
                 return invalid;
             }
-            const float mid = .5f * (q.heading + prev.heading);
-            q.x = prev.x + ds * std::cos(mid);
-            q.y = prev.y + ds * std::sin(mid);
             const float sag = ds * std::abs(q.heading - prev.heading) * .25f;
             bool blocked = false;
+            const float left = route_.feasible ? 1e5f : lane_;
+            const float right = route_.feasible ? -1e5f : -lane_;
             const bool dynamic_clear = sweep(
                 grid.map, {prev.x, prev.y, prev.heading, sag}, {q.x, q.y, q.heading, sag},
-                length_, width_, lane_, -lane_, false, [&](size_t k) {
+                length_, width_, left, right, false, [&](size_t k) {
                     if (grid.dynamic(i, k)) {
                         blocked = true;
                         ++rejected.moving;
@@ -305,7 +398,7 @@ private:
             float risk = 0;
             blocked = false;
             const bool static_clear = sweep(
-                grid.map, shifted(prev), shifted(q), length_ + path_margin, width_, lane_, -lane_,
+                grid.map, shifted(prev), shifted(q), length_ + path_margin, width_, left, right,
                 false, [&](size_t k) {
                     const float cost = grid.map.cost_2d[k];
                     if (cost >= grid.map.lethal_threshold) {
@@ -321,7 +414,8 @@ private:
                 return invalid;
             }
             const float deviation = route_.feasible ? routeError(q, distance) : .16f * std::abs(q.y);
-            score += p.dt * (risk * 3.f + .1f * std::abs(q.y) + .12f * deviation +
+            const float lateral_penalty = route_.feasible ? 0.f : .1f * std::abs(q.y);
+            score += p.dt * (risk * 3.f + lateral_penalty + .12f * deviation +
                              .2f * q.acceleration * q.acceleration);
             path.push_back(q);
         }

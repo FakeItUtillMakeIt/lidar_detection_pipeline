@@ -10,7 +10,8 @@ MODEL_FILES = {"model_path", "weights_path", "camera_engine", "depth_engine"}
 FILES = MODEL_FILES | {"history_database", "timestamp_manifest", "pose_file", "camera_manifest",
          "calib_velo_to_cam", "calib_cam_to_cam", "tracks_file",
          "view3d_navigation_route", "view3d_navigation_trajectory",
-         "view3d_navigation_summary", "view3d_navigation_local_plans", "global_route_csv"}
+         "view3d_navigation_summary", "view3d_navigation_local_plans", "global_route_csv",
+         "reference_pose_file"}
 DIRECTORIES = {"history_clouds", "input_dir", "camera_image_dir", "depth_dir", "surface_dir"}
 REQUIRED = {
     "detection_infer": ("model_path",),
@@ -21,6 +22,8 @@ REQUIRED = {
     "track_replay": ("tracks_file",),
     "gaussian_map": ("camera_manifest",),
     "control_output": ("output_path",),
+    "closed_loop_source": ("input_path",),
+    "frame_rebase": ("reference_pose_file",),
 }
 
 
@@ -44,6 +47,8 @@ def validate(config, work_dir, models_only=False):
             elif mode != "camera" or params.get("camera_manifest"):
                 raise ValueError(f"invalid camera input mode for {name}")
         if kind == "bin_source" and params.get("input_type", "bin") == "bin":
+            required.add("input_path")
+        if kind == "closed_loop_source":
             required.add("input_path")
         if "history_database" in params or "history_clouds" in params:
             if kind != "pose_estimator" or params.get("pose_source") != "lidar_submap":
@@ -91,7 +96,7 @@ def validate(config, work_dir, models_only=False):
             if not valid:
                 hint = ", run git lfs pull" if key in MODEL_FILES else ""
                 raise ValueError(f"{name}.{key} missing or invalid at {path.resolve()}{hint}")
-    if nodes.get("source") not in {"bin_source", "flashocc_camera_source"} or "infer" not in nodes:
+    if nodes.get("source") not in {"bin_source", "flashocc_camera_source", "closed_loop_source"} or "infer" not in nodes:
         raise ValueError("lidar_app requires source and infer entry nodes")
     camera_source = nodes["source"] == "flashocc_camera_source"
     entry = next(n for n in config["nodes"] if n["id"] == "infer")
@@ -138,11 +143,14 @@ def validate(config, work_dir, models_only=False):
                     params[src]["camera_manifest"] != params["infer"].get("timestamp_manifest")):
                 raise ValueError(f"{name} requires LiDAR-time camera alignment and matching manifests")
     pairs = {
-        'instance_fusion': ['detection_infer', 'occupancy_instance_extractor'],
-        'motion_predictor': ['occupancy_instance_tracker', 'pose_estimator'],
-        'static_cloud': ['cloud_fanout', 'motion_predictor'],
-        'static_occupancy': ['motion_predictor', 'occupancy_fusion'],
-        'spacetime_planner': ['motion_predictor', 'occupancy_costmap'],
+        'instance_fusion': [['detection_infer', 'occupancy_instance_extractor'],
+                            ['frame_rebase', 'occupancy_instance_extractor']],
+        'motion_predictor': [['occupancy_instance_tracker', 'pose_estimator'],
+                             ['occupancy_instance_tracker', 'vehicle_simulator']],
+        'static_cloud': [['cloud_fanout', 'motion_predictor']],
+        'static_occupancy': [['motion_predictor', 'occupancy_fusion'],
+                             ['frame_rebase', 'motion_predictor']],
+        'spacetime_planner': [['motion_predictor', 'occupancy_costmap']],
     }
     for name, kind in nodes.items():
         if kind == "pose_estimator" and params[name].get("pose_source") == "lidar_submap":
@@ -256,10 +264,10 @@ def validate(config, work_dir, models_only=False):
                 raise ValueError(f"{name}.watchdog_interval_ms must be at least 10")
             if cfg.get("require_pose", False):
                 inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]
-                if "pose_estimator" not in inputs or not any(
+                if not ({"pose_estimator", "vehicle_simulator"} & set(inputs)) or not any(
                         kind in ("spacetime_planner", "astar_planner",
                                  "potential_field_planner") for kind in inputs):
-                    raise ValueError(f"{name} require_pose needs pose_estimator and a planner")
+                    raise ValueError(f"{name} require_pose needs pose_estimator or vehicle_simulator and a planner")
         if kind == "control_output":
             cfg = params[name]
             if not isinstance(cfg.get("output_path"), str) or not cfg["output_path"]:
@@ -270,7 +278,13 @@ def validate(config, work_dir, models_only=False):
         if kind == "occupancy_instance_tracker":
             inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
             if inputs not in (["occupancy_instance_extractor", "pose_estimator"],
-                              ["instance_fusion", "pose_estimator"]):
+                              ["instance_fusion", "pose_estimator"],
+                              ["instance_fusion", "vehicle_simulator"]):
+                raise ValueError(f"unexpected {kind} inputs {inputs}")
+        if kind == "frame_rebase":
+            inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
+            if inputs not in (["occupancy_fusion", "vehicle_simulator"],
+                              ["detection_infer", "vehicle_simulator"]):
                 raise ValueError(f"unexpected {kind} inputs {inputs}")
         if kind == "instance_fusion":
             detectors = [src for src in downstream if name in downstream[src] and nodes[src] == "detection_infer"]
@@ -284,7 +298,7 @@ def validate(config, work_dir, models_only=False):
         if kind not in pairs:
             continue
         inputs = sorted(nodes[e['from']] for e in config['edges'] if e['to']==name)
-        if inputs != pairs[kind] and not (kind == 'static_occupancy'
+        if inputs not in pairs[kind] and not (kind == 'static_occupancy'
                 and inputs == ['flashocc_trt_infer', 'motion_predictor']):
             raise ValueError(f"unexpected {kind} inputs {inputs}")
     reached = set()

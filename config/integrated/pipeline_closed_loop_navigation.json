@@ -1,0 +1,321 @@
+{
+  "pipeline": {
+    "id": "closed_loop_navigation"
+  },
+  "nodes": [
+    {
+      "id": "source",
+      "type": "closed_loop_source",
+      "params": {
+        "input_path": "/home/sevnce/project/lidar_detection_pipeline/output/continuous-80uodd3r/aligned/scene-1077/pointcloud",
+        "loop": true,
+        "max_frames": 340,
+        "start_frame_index": 0,
+        "frame_period_s": 0.1,
+        "start_timestamp_ns": 1000000000
+      }
+    },
+    {
+      "id": "infer",
+      "type": "cloud_fanout",
+      "params": {
+        "timestamp_manifest": "/home/sevnce/project/lidar_detection_pipeline/output/continuous-80uodd3r/aligned/scene-1077/cameras.json"
+      }
+    },
+    {
+      "id": "simulator",
+      "type": "vehicle_simulator",
+      "params": {
+        "start_x": 0.0,
+        "start_y": 0.0,
+        "start_yaw": 0.0,
+        "initial_speed_mps": 0.0,
+        "wheelbase_m": 2.7,
+        "max_speed_mps": 13.0,
+        "max_accel_mps2": 2.5,
+        "max_decel_mps2": 3.0,
+        "max_steer_angle_rad": 0.5,
+        "steering_rate_radps": 1.0,
+        "goal_tolerance_m": 2.5,
+        "stopped_speed_mps": 0.1,
+        "hold_at_goal": true,
+        "global_route_csv": "/home/sevnce/project/lidar_detection_pipeline/output/navigation/local-scene-1077/route.csv",
+        "output_path": "./out/closed_loop_navigation/vehicle_states.jsonl"
+      }
+    },
+    {
+      "id": "pillar",
+      "type": "detection_infer",
+      "params": {
+        "model_path": "../model/pointpillar/pointpillar_7728.engine",
+        "score_thresh": 0.1,
+        "nms_thresh": 0.01,
+        "intensity_divisor": 255,
+        "rear_pass": false
+      }
+    },
+    {
+      "id": "occ_infer",
+      "type": "flashocc_trt_infer",
+      "params": {
+        "model_path": "../model/flashocc/occupancy.plan",
+        "camera_engine": "../model/flashocc/camera.plan",
+        "camera_manifest": "/home/sevnce/project/lidar_detection_pipeline/output/continuous-80uodd3r/aligned/scene-1077/cameras.json",
+        "prefetch_images": true,
+        "share_images": false,
+        "max_camera_skew_ms": 60
+      }
+    },
+    {
+      "id": "fusion",
+      "type": "occupancy_fusion",
+      "params": {
+        "require_sscrs": false,
+        "sensor_height_m": 1.84,
+        "ground_clearance_m": 0.25,
+        "min_free_rays": 4,
+        "vision_threshold": 0.65
+      }
+    },
+    {
+      "id": "rebase_occ",
+      "type": "frame_rebase",
+      "params": {
+        "reference_pose_file": "/home/sevnce/project/lidar_detection_pipeline/output/continuous-80uodd3r/aligned/scene-1077/poses.csv",
+        "reference_frame_count": 200,
+        "reference_start_frame": 0
+      }
+    },
+    {
+      "id": "rebase_det",
+      "type": "frame_rebase",
+      "params": {
+        "reference_pose_file": "/home/sevnce/project/lidar_detection_pipeline/output/continuous-80uodd3r/aligned/scene-1077/poses.csv",
+        "reference_frame_count": 200,
+        "reference_start_frame": 0
+      }
+    },
+    {
+      "id": "instances",
+      "type": "occupancy_instance_extractor",
+      "params": {
+        "range_m": 40,
+        "max_instances": 96,
+        "adaptive": true
+      }
+    },
+    {
+      "id": "objects",
+      "type": "instance_fusion",
+      "params": {
+        "min_scores": [
+          0.65,
+          0.2,
+          0.45
+        ],
+        "range_m": 40,
+        "max_instances": 96
+      }
+    },
+    {
+      "id": "instance_tracks",
+      "type": "occupancy_instance_tracker",
+      "params": {
+        "iou_threshold": 0.12,
+        "max_missed": 2,
+        "motion_association": true
+      }
+    },
+    {
+      "id": "prediction",
+      "type": "motion_predictor",
+      "params": {
+        "steps": 15,
+        "dt": 0.2,
+        "coast_seconds": 0.6,
+        "confirm_motion": true,
+        "stable_motion": true
+      }
+    },
+    {
+      "id": "static",
+      "type": "static_occupancy",
+      "params": {
+        "history_seconds": 0.75,
+        "clear_all_classes": true,
+        "moving_clear_margin_m": 0.8
+      }
+    },
+    {
+      "id": "costmap",
+      "type": "occupancy_costmap",
+      "params": {
+        "resolution": 0.4,
+        "inflation_radius": 0.2,
+        "influence_dist": 1.2,
+        "min_obstacle_z": -1.8,
+        "max_obstacle_z": 1.0
+      }
+    },
+    {
+      "id": "planner",
+      "type": "spacetime_planner",
+      "params": {
+        "vehicle_length": 4.5,
+        "vehicle_width": 1.9,
+        "min_turn_radius": 5.0,
+        "half_corridor": 4.5,
+        "global_route_csv": "/home/sevnce/project/lidar_detection_pipeline/output/navigation/local-scene-1077/route.csv",
+        "record_perception": "",
+        "record_frame": "",
+        "cruise_speed": 12.0,
+        "max_accel": 2.5,
+        "max_decel": 3.0,
+        "max_lateral_accel": 2.5,
+        "standstill_gap": 2.0,
+        "desired_headway": 1.2,
+        "comfort_decel": 1.5,
+        "static_stop_margin": 0.5
+      }
+    },
+    {
+      "id": "controller",
+      "type": "pid_controller",
+      "params": {
+        "controller_type": "pid",
+        "require_pose": true,
+        "kp_speed": 1.0,
+        "ki_speed": 0.05,
+        "kd_speed": 0.02,
+        "kp_heading": 1.0,
+        "ki_heading": 0.0,
+        "kd_heading": 0.1,
+        "kp_lateral": 0.5,
+        "ki_lateral": 0.0,
+        "kd_lateral": 0.05,
+        "max_integral": 1.0,
+        "preview_seconds": 0.4,
+        "dt": 0.1,
+        "max_speed_mps": 20.0,
+        "max_plan_latency_ms": 500.0,
+        "watchdog_timeout_ms": 1000.0,
+        "watchdog_interval_ms": 100.0
+      }
+    },
+    {
+      "id": "control_output",
+      "type": "control_output",
+      "params": {
+        "output_path": "./out/closed_loop_navigation/control_commands.jsonl",
+        "append": false,
+        "flush_each": true
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "source",
+      "to": "infer"
+    },
+    {
+      "from": "infer",
+      "to": "simulator"
+    },
+    {
+      "from": "infer",
+      "to": "pillar"
+    },
+    {
+      "from": "infer",
+      "to": "occ_infer"
+    },
+    {
+      "from": "infer",
+      "to": "fusion"
+    },
+    {
+      "from": "occ_infer",
+      "to": "fusion"
+    },
+    {
+      "from": "fusion",
+      "to": "rebase_occ"
+    },
+    {
+      "from": "pillar",
+      "to": "rebase_det"
+    },
+    {
+      "from": "simulator",
+      "to": "rebase_occ"
+    },
+    {
+      "from": "simulator",
+      "to": "rebase_det"
+    },
+    {
+      "from": "simulator",
+      "to": "instance_tracks"
+    },
+    {
+      "from": "simulator",
+      "to": "prediction"
+    },
+    {
+      "from": "simulator",
+      "to": "controller"
+    },
+    {
+      "from": "rebase_occ",
+      "to": "static"
+    },
+    {
+      "from": "rebase_occ",
+      "to": "instances"
+    },
+    {
+      "from": "instances",
+      "to": "objects"
+    },
+    {
+      "from": "rebase_det",
+      "to": "objects"
+    },
+    {
+      "from": "objects",
+      "to": "instance_tracks"
+    },
+    {
+      "from": "instance_tracks",
+      "to": "prediction"
+    },
+    {
+      "from": "prediction",
+      "to": "static"
+    },
+    {
+      "from": "prediction",
+      "to": "planner"
+    },
+    {
+      "from": "static",
+      "to": "costmap"
+    },
+    {
+      "from": "costmap",
+      "to": "planner"
+    },
+    {
+      "from": "planner",
+      "to": "controller"
+    },
+    {
+      "from": "controller",
+      "to": "simulator"
+    },
+    {
+      "from": "controller",
+      "to": "control_output"
+    }
+  ]
+}

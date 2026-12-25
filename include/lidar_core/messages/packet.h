@@ -62,6 +62,13 @@ public:
         return std::make_shared<PointCloudPacket>(*this);
     }
     std::vector<PointXYZI> points;
+    // Closed-loop replay can present a recorded sensor frame under a new
+    // monotonic simulation frame id and clock. Camera lookup still uses the
+    // original recorded id.
+    uint64_t source_frame_id = 0;
+    bool source_clock_remapped = false;
+    uint64_t next_source_frame_id = 0;
+    bool has_next_source_frame = false;
     // Each branch gets a cloud clone. Share only this frame's decoded image handle.
     struct ReplaySlot { std::shared_ptr<const DecodedImages> images; };
     std::shared_ptr<ReplaySlot> replay;

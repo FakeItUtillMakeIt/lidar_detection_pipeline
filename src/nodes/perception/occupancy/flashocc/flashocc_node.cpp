@@ -143,7 +143,7 @@ public:
         running_ = bool(engine_);
         // Hide the first JPEG decode behind startup and the first detector pass.
         if (running_ && prefetch_ && !frames_.empty() && !pending_.valid()) {
-            pending_id_ = frames_.begin()->first;
+            pending_source_id_ = frames_.begin()->first;
             pending_ = std::async(std::launch::async, flashocc::decode, frames_.begin()->second);
         }
         return running_;
@@ -161,18 +161,37 @@ public:
             auto camera = std::dynamic_pointer_cast<CameraFramePacket>(packet);
             if (manifest_.empty() ? !camera : !std::dynamic_pointer_cast<core::PointCloudPacket>(packet))
                 throw std::runtime_error("unexpected FlashOCC input type");
-            const auto& frame = camera ? camera->frame : frames_.at(id);
-            if (skew_ms_ && frame.timestamp_ns != packet->timestamp_ns)
+            const auto cloud = std::dynamic_pointer_cast<core::PointCloudPacket>(packet);
+            const uint64_t source_id = cloud && cloud->source_clock_remapped
+                ? cloud->source_frame_id : id;
+            const auto found = camera ? frames_.end() : frames_.find(source_id);
+            const auto& frame = camera ? camera->frame
+                                       : (found == frames_.end()
+                                              ? throw std::runtime_error("Missing FlashOCC frame " +
+                                                                         std::to_string(source_id))
+                                              : found->second);
+            if (skew_ms_ && !(cloud && cloud->source_clock_remapped) &&
+                frame.timestamp_ns != packet->timestamp_ns)
                 throw std::runtime_error("LiDAR timestamp mismatch");
             // One bounded lookahead. Decode only files, never enqueue the TRT
             // engine off the inference thread. Discard lookahead after a seek.
-            const auto decoded = pending_.valid() && pending_id_==id ? pending_.get() : decode(frame);
+            const auto decoded = pending_.valid() && pending_source_id_ == source_id
+                ? pending_.get() : decode(frame);
             if (prefetch_) {
                 pending_ = {};
-                auto next=frames_.upper_bound(id);
-                if (next!=frames_.end()) {
-                    pending_id_=next->first;
-                    pending_=std::async(std::launch::async,decode,next->second);
+                if (cloud && cloud->source_clock_remapped) {
+                    if (cloud->has_next_source_frame &&
+                        frames_.count(cloud->next_source_frame_id)) {
+                        pending_source_id_ = cloud->next_source_frame_id;
+                        pending_ = std::async(std::launch::async, decode,
+                                              frames_.at(cloud->next_source_frame_id));
+                    }
+                } else {
+                    auto next=frames_.upper_bound(source_id);
+                    if (next!=frames_.end()) {
+                        pending_source_id_ = next->first;
+                        pending_=std::async(std::launch::async,decode,next->second);
+                    }
                 }
             }
             // The cloud fan-out visits FlashOCC before the Gaussian map.
@@ -225,7 +244,7 @@ private:
     int skew_ms_ = 0;
     bool share_images_ = false;
     bool prefetch_ = false;
-    uint64_t pending_id_ = 0;
+    uint64_t pending_source_id_ = 0;
     std::future<flashocc::Decoded> pending_;
     flashocc::Manifest frames_;
     std::unique_ptr<flashocc::Engine> engine_;

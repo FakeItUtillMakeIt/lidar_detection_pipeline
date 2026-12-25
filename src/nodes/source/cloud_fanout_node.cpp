@@ -70,10 +70,16 @@ void CloudFanoutNode::pushData(std::shared_ptr<core::BasePacket> packet) {
         return;
     }
     if (!times_.empty()) {
-        const auto time = times_.at(packet->frame_id);
-        if (packet->timestamp_ns && packet->timestamp_ns != time)
-            throw std::runtime_error("LiDAR frame timestamp mismatch");
-        packet->timestamp_ns = time;
+        const auto cloud = std::dynamic_pointer_cast<core::PointCloudPacket>(packet);
+        if (cloud && cloud->source_clock_remapped) {
+            if (!times_.count(cloud->source_frame_id))
+                throw std::runtime_error("Missing camera manifest for recorded source frame");
+        } else {
+            const auto time = times_.at(packet->frame_id);
+            if (packet->timestamp_ns && packet->timestamp_ns != time)
+                throw std::runtime_error("LiDAR frame timestamp mismatch");
+            packet->timestamp_ns = time;
+        }
     }
     if (auto cloud=std::dynamic_pointer_cast<core::PointCloudPacket>(packet)) {
         cloud->replay = std::make_shared<core::PointCloudPacket::ReplaySlot>();

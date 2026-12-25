@@ -1,6 +1,7 @@
 add_library(lidar_nodes SHARED
     registry/parameters.cpp
-    source/bin_source_node.cpp source/bin_reader.cpp source/reader.cpp
+    source/bin_source_node.cpp source/bin_reader.cpp source/closed_loop_source_node.cpp
+    source/reader.cpp
     source/raw_udp_reader.cpp source/velodyne_reader.cpp
     source/cloud_fanout_node.cpp source/replay/track_replay.cpp
     localization/pose_estimator_node.cpp localization/lidar_odometry.cpp
@@ -55,6 +56,7 @@ if(WITH_PLANNER)
         planning/dynamic/motion_predictor.cpp planning/dynamic/replay.cpp planning/dynamic/world_scene.cpp
         mapping/temporal_occupancy/static_cloud.cpp
         planning/dynamic/static_occupancy.cpp planning/dynamic/spacetime_planner.cpp
+        planning/dynamic/vehicle_simulator.cpp planning/dynamic/frame_rebase.cpp
         planning/astar/astar_planner.cpp planning/potential_field/potential_field_planner.cpp
         planning/navigation/global_navigation.cpp planning/navigation/global_route_tracker.cpp)
 endif()

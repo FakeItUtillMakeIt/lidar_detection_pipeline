@@ -78,6 +78,66 @@ FlashOCC + 融合占用 ──→ 跟踪与预测 ──→ 静态代价地图 �
 
 文件回放中的自车仍按录制位姿前进，不执行规划器输出。若录制车辆接近路线终点时仍保持约 15 m/s，剩余距离小于制动距离后，规划器会分别报告终点停车约束拒绝并返回不可行轨迹，控制器随后全制动。该现象来自开环回放，闭环车辆应在进入该状态前已经减速。
 
+## 在线感知闭环仿真
+
+[闭环配置](../../config/integrated/pipeline_closed_loop_navigation.json)在在线推理链路上增加车辆运动学反馈，FlashOCC、PointPillars、占用融合、跟踪预测、时空规划、PID 控制和车辆状态在同一帧链路中形成闭环。
+
+```text
+closed_loop_source → cloud_fanout → PointPillars / FlashOCC / fusion
+                           │                         │
+                           ▼                         ▼
+                   vehicle_simulator → frame_rebase → 跟踪、预测与规划
+                           ▲                              │
+                           └──────── PID 控制器 ←─────────┘
+```
+
+`closed_loop_source` 按 10 Hz 生成单调递增的仿真帧号和时间戳，并循环读取录制点云。原始录制帧号保留在点云包中，FlashOCC 按它查找六路相机图像，输出仍使用仿真帧号。`frame_rebase` 读取 `poses.csv` 中同源录制帧的 `T_world_lidar`，再使用车辆仿真节点给出的 `T_world_sim` 计算
+
+```text
+p_sim = inverse(T_world_sim) * T_world_lidar * p_recorded
+```
+
+三维占用采用目标网格反向采样，检测框同时旋转中心、朝向和速度。跟踪、预测和规划随后都收到仿真车当前 LiDAR 坐标系中的观测。`vehicle_simulator` 将 `throttle`、`brake` 和归一化转向转换为加速度及前轮转角，按轴距、最大转角和转向速率积分位姿，再把同帧 `EgoPosePacket` 发给控制器、跟踪器、预测器和坐标重投影节点。
+
+运行默认闭环配置。
+
+```bash
+(cd build && ./lidar_app --async --queue 1 \
+  --config ../config/integrated/pipeline_closed_loop_navigation.json)
+```
+
+自行设置全局地图坐标系中的起点和终点可以使用封装脚本。该脚本先在 SQLite 地图上生成 A* 路线，选择空间位置最近的录制帧作为相机和占用回放起点，生成闭环 JSON 并启动 `lidar_app`。
+
+```bash
+python3 tools/closed_loop/run_closed_loop.py \
+  --start 57.307511,54.195006,0.819952 \
+  --goal 125.533119,127.306335 \
+  --output output/closed_loop/custom-scene-1077 \
+  --render
+```
+
+也可使用 `--database`、`--source-cloud`、`--camera-manifest`、`--reference-poses` 和 `--max-frames` 替换输入及运行长度。`--prepare-only` 只生成路线和配置。`--render` 会把车辆状态转换为通用 `trajectory.csv`，并调用二维导航可视化工具生成 `visualization/navigation.mp4` 和 `visualization/navigation.html`。
+
+输出位于配置指定的目录。
+
+| 文件 | 内容 |
+|---|---|
+| `pipeline.json` | 绑定本次起点、路线和参考帧的完整闭环配置 |
+| `vehicle_states.jsonl` | 每步车辆位姿、速度、轮胎转角、执行量、路线进度和到达状态 |
+| `vehicle_states.jsonl.summary.json` | 到达帧、最终误差、最大横向偏差和紧急制动步数 |
+| `control_commands.jsonl` | PID 输出和规划延迟 |
+| `trajectory.csv`、`summary.json` | 由封装脚本生成的通用导航回放文件 |
+
+默认 `scene-1077` 闭环运行处理 340 帧，FlashOCC 和 PointPillars 各执行 340 次，车辆在第 309 至 311 帧到达终点并保持停车。最高速度约 12.5 m/s，最大横向偏差约 2.3 m，最终终点误差约 1.4 至 1.7 m。自定义 100.02 m 的 `scene-1077` 区段在 240 步运行中于第 168 至 169 帧到达，最大横向偏差约 0.6 至 0.8 m，最终误差约 1.7 至 2.2 m。上述终点误差均在配置的 2.5 m 到达容差内。
+
+自动验收脚本检查车辆状态、控制指令、FlashOCC、PointPillars 和两个坐标重投影分支的帧数完全一致。
+
+```bash
+python3 tests/acceptance/verify_closed_loop_navigation.py
+```
+
+该模式仍以录制相机和点云作为模型输入。`frame_rebase` 会把在线推理得到的三维占用和目标预测放到正确的全局位置，但不会为新视角生成不存在的相机像素。循环超过录制时长后，动态目标按录制序列重复。车辆驶出录制覆盖范围或远离全部录制观测时，占用和目标会稀疏或缺失。要在任意无录制区域进行完整视觉闭环，需要先从全局地图或 3DGS 渲染新的六路相机和激光点云，再接入相同反馈链路。
+
 ## 安全控制
 
 `pid_controller` 不再只消费规划轨迹。启用 `require_pose=true` 后，它同时接收同一帧的 `PlanningPacket` 和 `EgoPosePacket`，允许规划结果和位姿以任意先后顺序到达。控制器按帧号和时间戳严格配对，使用前后位姿估计自车速度，并按 `preview_seconds` 选择轨迹点。

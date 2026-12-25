@@ -263,11 +263,14 @@ Detection[]
 | `occupancy_file_infer` | 离线回放预生成占用栅格（支持 `grid.json` 原生网格元数据） | `input_dir`, `file_pattern`（默认 `%06llu.bin`）, `grid_file`（默认 `grid.json`） |
 | `occupancy_visualizer` | 语义占用 BEV PNG 可视化 | `output_dir`, `output_type` |
 | `cloud_fanout` | 按连线顺序分发同帧点云 | 可选 `timestamp_manifest` |
+| `closed_loop_source` | 为闭环仿真循环读取录制点云，生成单调仿真帧号和时间，并保留原始帧号供相机清单查询 | `input_path`、`loop`、`max_frames`、`start_frame_index`、`frame_period_s`、`start_timestamp_ns` |
 | `occupancy_fusion` | 融合点云、激光时刻的 FlashOCC 和可选 SSC-RS | `require_sscrs`、`overlap_sscrs`、`sensor_height_m`、`ground_clearance_m`、`min_free_rays`、`vision_threshold` |
 | `occupancy_instance_extractor` | 从语义占用的连通区域拟合三维框，并吸收与已确认聚类连通的单层薄边缘 | `range_m`、`max_instances`、`adaptive` |
 | `instance_fusion` | 匹配占用聚类框与 PointPillars 检测框，去重并补框 | `range_m`、`max_instances`、`min_scores` |
 | `occupancy_instance_tracker` | 结合外部位姿，分三类运行 OC-SORT 并估算速度 | `iou_threshold`、`max_missed`、`motion_association` |
 | `motion_predictor` | 结合位姿和目标速度预测未来位置 | `steps`、`dt`、`coast_seconds`、`confirm_motion`、`stable_motion`、可选 `evaluation_file` |
+| `frame_rebase` | 用录制参考位姿和仿真位姿，把三维占用或检测框换算到仿真车当前 LiDAR 坐标系 | `reference_pose_file`、`reference_frame_count`、`reference_start_frame` |
+| `vehicle_simulator` | 接收控制器油门、制动和转向，以自行车运动学积分位姿并反馈给在线规划与控制链路 | 初始位姿、初始速度、轴距、速度与加速度限制、前轮转角、转向速率、路线和遥测路径 |
 | `static_occupancy` | 分离已确认的移动目标，保留短期静态观测 | `history_seconds`、`clear_all_classes`、`moving_clear_margin_m` |
 | `spacetime_planner` | 按时间区间检查预测占用，支持跟驰、减速和换道 | `vehicle_length`、`vehicle_width`、`min_turn_radius`、`half_corridor`、`cruise_speed`、`max_accel`、`max_decel`、`max_lateral_accel`、`standstill_gap`、`desired_headway`、`comfort_decel`、`static_stop_margin` |
 | `occupancy_costmap` | 语义占用栅格生成 2D/3D 代价地图，可选保存 2D 代价图 PNG | `resolution`, `inflation_radius`, `influence_dist`, `min_obstacle_z`, `max_obstacle_z`, `lethal_cost`, `lethal_threshold`, `class_costs`, `output_dir` |
@@ -526,6 +529,27 @@ python3 tools/visualization/render_navigation.py \
 定位降级、匹配位姿缺失、规划不可行、轨迹非有限或超时都会输出 `emergency=true`、`valid=false`、`brake=1`、`throttle=0` 的安全制动包。正常跟踪、制动和保持指令写入 `build/out/online_navigation/control_commands.jsonl` 及汇总文件。控制链路与 3DGS 显示分支保持独立。运行前需准备历史地图和 `global_route_csv`，命令与实测结果见[在线导航运行链路](docs/algorithms/online_runtime.md)。
 
 需要画面时使用[在线导航 3DGS 配置](config/integrated/pipeline_online_navigation_view.json)，除车辆控制链外增加高斯背景、局部占用地图、规划路径、目标预测和控制状态条。视频输出为 `build/out/online_navigation/online_navigation_3d.mp4`，顶部控制条实时显示 `TRACKING`、`BRAKING`、`HOLD` 或红色 `EMERGENCY` 以及速度、油门、制动、转向和延迟。
+
+### 在线感知闭环仿真
+
+[在线感知闭环配置](config/integrated/pipeline_closed_loop_navigation.json)把 FlashOCC、PointPillars、融合占用、跟踪预测、时空规划、PID 控制和自行车模型接成同一闭环。`vehicle_simulator` 用控制指令更新车辆位姿，`frame_rebase` 根据同帧录制位姿把三维占用和目标框重投影到仿真车当前坐标系，使下一帧在线推理继续参与决策。
+
+```bash
+(cd build && ./lidar_app --async --queue 1 \
+  --config ../config/integrated/pipeline_closed_loop_navigation.json)
+```
+
+使用脚本可以自行设置全局地图坐标系中的起点和终点。脚本会调用 `navigation_sim` 生成路线、选择最近的录制起始帧、生成闭环配置并启动 `lidar_app`。增加 `--render` 后还会生成二维 MP4 和可交互 HTML。
+
+```bash
+python3 tools/closed_loop/run_closed_loop.py \
+  --start 57.307511,54.195006,0.819952 \
+  --goal 125.533119,127.306335 \
+  --output output/closed_loop/custom-scene-1077 \
+  --render
+```
+
+默认 `scene-1077` 路线在 340 帧内于约第 310 帧到达终点，在线 FlashOCC 和 PointPillars 各执行 340 次，最高速度约 12.5 m/s，最大横向偏差约 2.3 m。自定义 100 米测试路线约在第 170 帧到达，最大横向偏差约 0.8 m。实现和输入边界见[在线导航运行链路](docs/algorithms/online_runtime.md#在线感知闭环仿真)。
 
 ### 激光自主定位建图
 
