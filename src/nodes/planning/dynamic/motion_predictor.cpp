@@ -61,12 +61,23 @@ private:
     }
 
     void process(const core::DetectionPacket& tracks, const core::EgoPosePacket& pose) override {
-        if (!pose.valid || pose.degraded || !core::isFiniteTransform(pose.transform))
-            throw std::runtime_error("motion prediction requires valid pose");
+        if (!pose.valid || pose.degraded || !core::isFiniteTransform(pose.transform)) {
+            reset();
+            auto out = std::make_shared<core::PredictionPacket>();
+            out->frame_id = pose.frame_id;
+            out->timestamp_ns = pose.timestamp_ns;
+            out->dispatch_time = pose.dispatch_time;
+            out->pose = pose;
+            out->dt = dt_;
+            out->steps = steps_;
+            broadcast(out);
+            return;
+        }
         if (!continuous(pose, previous_)) reset();
         auto out = std::make_shared<core::PredictionPacket>();
         out->frame_id = pose.frame_id;
         out->timestamp_ns = pose.timestamp_ns;
+        out->dispatch_time = pose.dispatch_time;
         out->pose = pose;
         out->dt = dt_;
         out->steps = steps_;

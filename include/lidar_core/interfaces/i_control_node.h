@@ -32,6 +32,13 @@ struct PIDParams {
     float preview_seconds = 0;    // Timed trajectory lookahead (0 preserves nearest point)
     float max_integral = 1.0f;    // 积分限幅
     float dt = 0.1f;              // 控制周期 (s)
+
+    // Online execution requirements. Zero disables deadline/watchdog checks.
+    bool require_pose = false;
+    float max_speed_mps = 30.0f;
+    float max_plan_latency_ms = 0.0f;
+    float watchdog_timeout_ms = 0.0f;
+    float watchdog_interval_ms = 100.0f;
 };
 
 // 控制节点接口

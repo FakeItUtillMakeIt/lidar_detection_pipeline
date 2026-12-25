@@ -402,7 +402,15 @@ TEST(Dynamic, GlobalRouteRequiresLocalizationAndStopsAtGoal) {
     EXPECT_EQ(end->planning_status, "Stop");
     EXPECT_FLOAT_EQ(end->trajectory.back().x, 0);
     p.pose.degraded = true;
-    EXPECT_FALSE(planner.send(m, p, 5)->is_feasible);
+    const auto degraded = planner.send(m, p, 5);
+    EXPECT_FALSE(degraded->is_feasible);
+    EXPECT_TRUE(degraded->trajectory.empty());
+    EXPECT_EQ(degraded->planning_status, "Invalid or degraded pose");
+    p.pose.degraded = false;
+    p.pose.reset_map = true;
+    const auto reset = planner.send(m, p, 6);
+    EXPECT_FALSE(reset->is_feasible);
+    EXPECT_EQ(reset->planning_status, "Invalid or degraded pose");
 }
 
 TEST(Dynamic, RoadPriorOnlyRanksFeasibleTrajectoriesAfterRelocalization) {

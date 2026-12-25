@@ -24,6 +24,7 @@ private:
 
     ReaderConfig config_;
     int sockfd_ = -1;
+    uint64_t next_frame_id_ = 0;
 
     // VLP-16 laser vertical angles (degrees): interleaved upper/lower bank
     static constexpr float kLaserAngles[16] = {

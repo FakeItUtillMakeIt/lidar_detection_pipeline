@@ -1,6 +1,7 @@
 #include "3rd_party/log_mgr/log_mgr.h"
 #include "velodyne_reader.hpp"
 #include <arpa/inet.h>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <errno.h>
@@ -94,7 +95,13 @@ bool VelodyneUdpReader::read(PointCloud& cloud) {
     }
 
     LOG_DEBUG_FMT("[VelodyneReader] Received {} packets, {} points", total_packets, cloud.points.size());
-    return !cloud.points.empty();
+    if (cloud.points.empty())
+        return false;
+    cloud.frame_id = next_frame_id_++;
+    if (!cloud.timestamp_ns)
+        cloud.timestamp_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
+    return true;
 }
 
 bool VelodyneUdpReader::parsePacket(const uint8_t* data, size_t len, PointCloud& cloud) {

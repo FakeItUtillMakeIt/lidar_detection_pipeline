@@ -41,6 +41,7 @@ public:
         out->source = core::DetectionPacket::Source::Occupancy;
         out->frame_id = g->frame_id;
         out->timestamp_ns = g->timestamp_ns;
+        out->dispatch_time = g->dispatch_time;
         extract(*g, out->detections);
         const auto elapsed = std::chrono::duration<double,std::milli>(
             std::chrono::steady_clock::now()-start).count();

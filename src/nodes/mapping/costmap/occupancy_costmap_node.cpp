@@ -125,6 +125,7 @@ void OccupancyCostmapNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     auto out = std::make_shared<core::CostmapPacket>();
     out->frame_id = occupancy->frame_id;
     out->timestamp_ns = occupancy->timestamp_ns;
+    out->dispatch_time = occupancy->dispatch_time;
 
     out->width_3d = width_3d;
     out->height_3d = height_3d;

@@ -8,6 +8,7 @@
 #include "lidar_core/interfaces/i_costmap_node.h"
 #include "lidar_core/interfaces/i_planner_node.h"
 #include "lidar_core/interfaces/i_control_node.h"
+#include <cmath>
 
 namespace lidar_core::nodes {
 
@@ -158,10 +159,30 @@ void configureNode(IControlNode& node, const nlohmann::json& params) {
     pid_params.max_integral = params.value("max_integral", 1.0f);
     pid_params.preview_seconds = params.value("preview_seconds", 0.0f);
     pid_params.dt = params.value("dt", 0.1f);
+    pid_params.require_pose = params.value("require_pose", false);
+    pid_params.max_speed_mps = params.value("max_speed_mps", 30.0f);
+    pid_params.max_plan_latency_ms = params.value("max_plan_latency_ms", 0.0f);
+    pid_params.watchdog_timeout_ms = params.value("watchdog_timeout_ms", 0.0f);
+    pid_params.watchdog_interval_ms = params.value("watchdog_interval_ms", 100.0f);
+    if (!(std::isfinite(pid_params.kp_speed) && std::isfinite(pid_params.ki_speed) &&
+          std::isfinite(pid_params.kd_speed) && std::isfinite(pid_params.kp_heading) &&
+          std::isfinite(pid_params.ki_heading) && std::isfinite(pid_params.kd_heading) &&
+          std::isfinite(pid_params.kp_lateral) && std::isfinite(pid_params.ki_lateral) &&
+          std::isfinite(pid_params.kd_lateral) && pid_params.dt > 0.0f &&
+          pid_params.dt <= 1.0f && pid_params.max_integral >= 0.0f &&
+          pid_params.preview_seconds >= 0.0f && pid_params.preview_seconds <= 5.0f &&
+          pid_params.max_speed_mps > 0.0f && pid_params.max_speed_mps <= 60.0f &&
+          pid_params.max_plan_latency_ms >= 0.0f && pid_params.max_plan_latency_ms <= 5000.0f &&
+          pid_params.watchdog_timeout_ms >= 0.0f && pid_params.watchdog_timeout_ms <= 5000.0f &&
+          pid_params.watchdog_interval_ms >= 10.0f && pid_params.watchdog_interval_ms <= 1000.0f))
+        throw std::invalid_argument("invalid controller gains or online safety limits");
 
     node.setPIDParams(pid_params);
-    LOG_INFO_FMT("[{}] Controller config: type={}, kp_speed={}, kp_heading={}",
-                 node.getName(), ctrl_type, pid_params.kp_speed, pid_params.kp_heading);
+    LOG_INFO_FMT("[{}] Controller config: type={}, kp_speed={}, kp_heading={}, "
+                 "require_pose={}, latency_limit_ms={}, watchdog_ms={}",
+                 node.getName(), ctrl_type, pid_params.kp_speed, pid_params.kp_heading,
+                 pid_params.require_pose, pid_params.max_plan_latency_ms,
+                 pid_params.watchdog_timeout_ms);
 }
 
 } // namespace lidar_core::nodes

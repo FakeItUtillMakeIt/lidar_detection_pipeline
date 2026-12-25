@@ -20,6 +20,7 @@ REQUIRED = {
     "occupancy_file_infer": ("input_dir",),
     "track_replay": ("tracks_file",),
     "gaussian_map": ("camera_manifest",),
+    "control_output": ("output_path",),
 }
 
 
@@ -236,6 +237,36 @@ def validate(config, work_dir, models_only=False):
                     params[name].get("view3d_render_hz", 0) != 0):
                 raise ValueError(
                     f"{name} simulation requires offline Gaussian follow navigation with render_hz=0")
+        if kind == "pid_controller":
+            cfg = params[name]
+            if "require_pose" in cfg and type(cfg["require_pose"]) is not bool:
+                raise ValueError(f"{name}.require_pose must be boolean")
+            for key, high in (("max_speed_mps", 60), ("max_plan_latency_ms", 5000),
+                              ("watchdog_timeout_ms", 5000), ("watchdog_interval_ms", 1000)):
+                if key not in cfg:
+                    continue
+                value = cfg[key]
+                if type(value) not in (int, float):
+                    raise ValueError(f"{name}.{key} must be a number")
+                if (value <= 0 if key == "max_speed_mps" else value < 0) or value > high:
+                    raise ValueError(f"{name}.{key} is outside its supported range")
+            interval = cfg.get("watchdog_interval_ms", 100)
+            timeout = cfg.get("watchdog_timeout_ms", 0)
+            if timeout and interval < 10:
+                raise ValueError(f"{name}.watchdog_interval_ms must be at least 10")
+            if cfg.get("require_pose", False):
+                inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]
+                if "pose_estimator" not in inputs or not any(
+                        kind in ("spacetime_planner", "astar_planner",
+                                 "potential_field_planner") for kind in inputs):
+                    raise ValueError(f"{name} require_pose needs pose_estimator and a planner")
+        if kind == "control_output":
+            cfg = params[name]
+            if not isinstance(cfg.get("output_path"), str) or not cfg["output_path"]:
+                raise ValueError(f"{name}.output_path must be a nonempty string")
+            inputs = [nodes[e["from"]] for e in config["edges"] if e["to"] == name]
+            if inputs != ["pid_controller"]:
+                raise ValueError(f"{name} expects one pid_controller input")
         if kind == "occupancy_instance_tracker":
             inputs = sorted(nodes[e["from"]] for e in config["edges"] if e["to"] == name)
             if inputs not in (["occupancy_instance_extractor", "pose_estimator"],

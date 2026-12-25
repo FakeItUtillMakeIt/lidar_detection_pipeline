@@ -113,7 +113,7 @@ struct EgoState {
 struct ControlCommand {
     float throttle = 0.0f;    // 油门 [0, 1]
     float brake = 0.0f;       // 刹车 [0, 1]
-    float steering = 0.0f;    // 转向 [-1, 1] (左负右正)
+    float steering = 0.0f;    // 转向 [-1, 1] (左正右负)
 
     // 控制状态
     bool is_valid = false;    // 控制指令是否有效

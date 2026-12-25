@@ -129,6 +129,7 @@ void DetectionInferNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     det_packet->source = core::DetectionPacket::Source::PointPillars;
     det_packet->frame_id = cloud_packet->frame_id;
     det_packet->timestamp_ns = cloud_packet->timestamp_ns;
+    det_packet->dispatch_time = cloud_packet->dispatch_time;
     det_packet->detections.reserve(detections.size());
     det_packet->cloud_points = cloud_packet->points;  // 携带点云
     

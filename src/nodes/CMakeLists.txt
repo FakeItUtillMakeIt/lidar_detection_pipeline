@@ -59,7 +59,9 @@ if(WITH_PLANNER)
         planning/navigation/global_navigation.cpp planning/navigation/global_route_tracker.cpp)
 endif()
 if(WITH_CONTROL)
-    target_sources(lidar_nodes PRIVATE control/pid/pid_controller.cpp)
+    target_sources(lidar_nodes PRIVATE
+        control/pid/pid_controller.cpp
+        control/output/control_output_node.cpp)
 endif()
 if(WITH_VISUALIZATION)
     add_subdirectory(visualization)

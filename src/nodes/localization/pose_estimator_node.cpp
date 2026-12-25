@@ -317,15 +317,25 @@ void PoseEstimatorNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     if (submap_) {
         const auto start = std::chrono::steady_clock::now();
         const auto result = submap_->estimate(cloud->points);
-        if (!result.success || result.degraded)
-            throw std::runtime_error("LiDAR submap registration rejected frame " +
-                                     std::to_string(cloud->frame_id));
-        world_prev_ = core::composeTransform(world_prev_, result.transform);
         auto pose = std::make_shared<core::EgoPosePacket>();
         pose->frame_id = cloud->frame_id;
         pose->timestamp_ns = cloud->timestamp_ns;
         pose->dispatch_time = cloud->dispatch_time;
         pose->source = core::PoseSource::LidarOdometry;
+        if (!result.success || result.degraded) {
+            pose->valid = true;
+            pose->degraded = true;
+            pose->transform = world_prev_;
+            if (history_)
+                history_->match(cloud->points, *pose);
+            LOG_WARN_FMT("[Submap] frame={} degraded=1 matches={} odom_ms={:.2f}",
+                         cloud->frame_id, result.correspondences,
+                         std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - start).count());
+            broadcast(pose);
+            return;
+        }
+        world_prev_ = core::composeTransform(world_prev_, result.transform);
         pose->valid = true;
         pose->transform = world_prev_;
         if (history_) {

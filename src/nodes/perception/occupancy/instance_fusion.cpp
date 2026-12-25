@@ -72,6 +72,11 @@ public:
         auto out = std::make_shared<Boxes>();
         out->frame_id = occ->frame_id;
         out->timestamp_ns = occ->timestamp_ns;
+        const auto no_time = std::chrono::steady_clock::time_point{};
+        out->dispatch_time = occ->dispatch_time;
+        if (out->dispatch_time == no_time ||
+            (lidar->dispatch_time != no_time && lidar->dispatch_time < out->dispatch_time))
+            out->dispatch_time = lidar->dispatch_time;
         out->source = Boxes::Source::Fused;
         auto& result = out->detections;
         for (const auto& b : occ->detections)

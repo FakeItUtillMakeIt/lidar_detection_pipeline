@@ -101,9 +101,19 @@ public:
         if (!pose_ || !boxes_) return;
         auto pose = std::move(pose_);
         auto boxes = std::move(boxes_);
-        if (pose->frame_id != boxes->frame_id || pose->timestamp_ns != boxes->timestamp_ns ||
-            !pose->valid || !core::isFiniteTransform(pose->transform))
-            throw std::runtime_error("invalid or misaligned occupancy tracking pose");
+        if (pose->frame_id != boxes->frame_id || pose->timestamp_ns != boxes->timestamp_ns)
+            throw std::runtime_error("misaligned occupancy tracking pose");
+        if (!pose->valid || pose->degraded || !core::isFiniteTransform(pose->transform)) {
+            reset();
+            for (auto& box : boxes->detections) {
+                box.track_id = -1;
+                box.track_age = 0;
+                box.track_active = false;
+                box.vx = box.vy = box.speed = 0.0f;
+            }
+            broadcast(boxes);
+            return;
+        }
         if (pose->reset_map || pose->frame_id != previous_ + 1 || pose->timestamp_ns <= time_ ||
             pose->timestamp_ns - time_ > 1500000000ULL)
             reset();

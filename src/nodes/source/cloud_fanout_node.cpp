@@ -77,7 +77,8 @@ void CloudFanoutNode::pushData(std::shared_ptr<core::BasePacket> packet) {
     }
     if (auto cloud=std::dynamic_pointer_cast<core::PointCloudPacket>(packet)) {
         cloud->replay = std::make_shared<core::PointCloudPacket::ReplaySlot>();
-        cloud->dispatch_time=std::chrono::steady_clock::now();
+        if (cloud->dispatch_time == std::chrono::steady_clock::time_point{})
+            cloud->dispatch_time=std::chrono::steady_clock::now();
     }
     broadcast(packet);
 }

@@ -3,6 +3,7 @@
 #include "bin_source_node.h"
 #include "bin_reader.hpp"
 #include "nodes/registry/register_node.h"
+#include <chrono>
 #include <iostream>
 
 namespace lidar_core {
@@ -86,6 +87,9 @@ bool BinSourceNode::readNext(std::shared_ptr<core::PointCloudPacket> packet) {
     // 转换数据
     packet->frame_id = cloud.frame_id;
     packet->timestamp_ns = cloud.timestamp_ns;
+    if (!packet->timestamp_ns && input_type_ == "raw_udp")
+        packet->timestamp_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count());
     packet->points.reserve(cloud.points.size());
     
     for (const auto& pt : cloud.points) {

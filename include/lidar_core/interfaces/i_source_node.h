@@ -2,6 +2,7 @@
 #pragma once
 
 #include "lidar_core/core/node.h"
+#include <chrono>
 #include <string>
 
 namespace lidar_core {
@@ -21,7 +22,11 @@ public:
     using IPacketSource::IPacketSource;
     std::shared_ptr<core::BasePacket> readPacket() override {
         auto packet = std::make_shared<core::PointCloudPacket>();
-        return readNext(packet) ? packet : nullptr;
+        if (!readNext(packet))
+            return nullptr;
+        if (packet->dispatch_time == std::chrono::steady_clock::time_point{})
+            packet->dispatch_time = std::chrono::steady_clock::now();
+        return packet;
     }
     virtual bool readNext(std::shared_ptr<core::PointCloudPacket> packet) = 0;
 

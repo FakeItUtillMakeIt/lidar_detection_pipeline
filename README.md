@@ -78,6 +78,7 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 | 激光与视觉融合占用 | `full` | [基础融合](config/integrated/pipeline_fusion_gaussian_planning.json) · [加入 SSC-RS](config/integrated/pipeline_fusion_sscrs_gaussian_planning.json) | nuScenes 六相机、点云、位姿、FlashOCC 双引擎和深度引擎，后者另需 SSC-RS |
 | 动态避障与速度规划 | `full` | [动态规划](config/integrated/pipeline_dynamic_planning.json) | 与 SSC-RS 融合共用场景、位姿和模型 |
 | 检测与占用联合规划 | `full` | [轻量版](config/integrated/pipeline_dynamic_detection_fast.json) · [完整版](config/integrated/pipeline_dynamic_detection.json) | 基础融合加 PointPillars，完整版另需 SSC-RS |
+| 在线导航与安全控制 | `full` | [在线导航闭环](config/integrated/pipeline_online_navigation.json) | 点云、六相机、全局地图、历史点云与全局路线 |
 | 随车滚动建图 | `full` | [轻量版](config/mapping/pipeline_local_mapping_fast.json) · [完整版](config/mapping/pipeline_local_mapping.json) | 与对应的检测融合配置共用输入和模型 |
 | 全局增量建图 | `full` | [分块持久化](config/mapping/pipeline_global_mapping.json) | 轻量版输入、固定坐标系外部位姿、SQLite3 开发库 |
 | 激光自主定位建图 | `full` | [局部点云配准](config/mapping/pipeline_lidar_mapping.json) | 六路图像、激光点云、SQLite3 开发库，无需外部位姿 |
@@ -112,6 +113,7 @@ FlashOCC 双引擎、两档在线深度引擎及各自的 ONNX 随 Git LFS 分�
 
 - [模型下载与校验](assets/README.md)
 - [自由视角操作和回放](docs/visualization/free_view.md) · [在线深度引擎](docs/visualization/free_view.md#在线深度估计) · [规划路径叠加](docs/visualization/free_view.md#占用与规划路径叠加)
+- [在线导航运行链路](docs/algorithms/online_runtime.md)
 - [势场法和 A* 的比较](docs/algorithms/compare.md)
 - [历史设计](docs/superpowers/specs/) · [实现计划](docs/superpowers/plans/)
 
@@ -277,7 +279,8 @@ Detection[]
 | `track_replay` | 按帧回放目标框和轨迹 ID | `tracks_file` |
 | `astar_planner` | A* 路径规划 | `goal_x`、`goal_y`、`costmap_only`、`costmap_cost_weight` |
 | `potential_field_planner` | 人工势场规划 | `attractive_gain`、`repulsive_gain`、`obstacle_influence_dist` |
-| `pid_controller` | 根据规划轨迹计算控制量 | `controller_type`、`kp_speed`、`kp_heading`、`dt`、`preview_seconds` |
+| `pid_controller` | 配对规划与同帧位姿，输出控制指令并执行超时制动 | `controller_type`、PID 增益、`preview_seconds`、`require_pose`、`max_speed_mps`、`max_plan_latency_ms`、`watchdog_timeout_ms`、`watchdog_interval_ms` |
+| `control_output` | 写入控制指令 JSONL 和延迟汇总 | `output_path`、可选的 `summary_path`、`append`、`flush_each` |
 | `trajectory_visualizer` | 输出规划轨迹图 | `output_dir` |
 | `gaussian_map` | 融合点云或占用表面、位姿、相机纹理与深度补点 | `geometry_source`（`lidar` 或 `occupancy`）、`camera_manifest`、`depth_engine`、`depth_dir`、`surface_dir`、`map_hz`、`depth_in_map_worker` |
 | `free_view_visualizer` | 独立渲染与交互，叠加占用、目标轨迹和路径 | `view3d_renderer`、`view3d_render_hz`、`view3d_perception`、`video_path_3d` |
@@ -515,6 +518,12 @@ python3 tools/visualization/render_navigation.py \
 输出为 `navigation.mp4`、`navigation.html`、`preview.png` 和 `visualization.json`。页面支持播放、暂停、时间轴和倍速，并同时显示全图路线、车辆跟随区域及遥测数据。详见[全局导航离线可视化](docs/visualization/navigation_replay.md)。
 
 自由视角节点还可把同一份 `route.csv`、`trajectory.csv` 和 `summary.json` 叠加到实际 3DGS 视频：青色贴地路线、橙色闭环轨迹、三维仿真车辆线框和路线进度状态条均按世界坐标投影。在 [全局建图配置](config/mapping/pipeline_global_mapping.json) 的 `map_vis` 中填写 `view3d_navigation_route`、`view3d_navigation_trajectory` 和可选的 `view3d_navigation_summary`。将 `view3d_navigation_local_plans` 指向同一次仿真的 `local_plans.csv`，可显示绿色局部预测轨迹和黄色前视目标。默认叠加使用当前记录车辆在全局路线上的空间进度选择仿真车辆状态。设置 `view3d_navigation_simulation=true` 并保持离线高斯跟随与 `view3d_render_hz=0`，可按轨迹 `time_s` 和 `video_fps` 回放，录制结束后冻结背景并继续显示仿真尾段。叠加不改变规划或控制。详见[3DGS 全局导航叠加](docs/visualization/navigation_3d_overlay.md)。
+
+### 在线导航运行链路
+
+[在线导航配置](config/integrated/pipeline_online_navigation.json)把点云分发、FlashOCC 融合占用、LiDAR 子图定位与历史回访、目标跟踪和预测、静态代价地图、时空规划、安全控制器及控制遥测接入同一条异步流水线。控制器严格配对同帧规划和位姿，允许两者以任意顺序到达，并检查规划时限、轨迹有效性、帧号连续性和看门狗超时。
+
+定位降级、匹配位姿缺失、规划不可行、轨迹非有限或超时都会输出 `emergency=true`、`valid=false`、`brake=1`、`throttle=0` 的安全制动包。正常跟踪、制动和保持指令写入 `build/out/online_navigation/control_commands.jsonl` 及汇总文件。控制链路与 3DGS 显示分支保持独立。运行前需准备历史地图和 `global_route_csv`，命令与实测结果见[在线导航运行链路](docs/algorithms/online_runtime.md)。
 
 ### 激光自主定位建图
 
@@ -975,7 +984,7 @@ python3 tools/to_ply/sscrs_to_ply.py \
 
 三次回放均通过[实时验收](tests/acceptance/verify_free_view_realtime.sh)，没有错过渲染帧。40 帧均使用同帧占用代价地图，36 帧有可行路径，另外 4 帧无解。显示节点收到的路径点数逐帧匹配规划结果。与原离线预测对照，体素类别一致率和非空体素 IoU 均约为 99.90%。
 
-测试从文件读取六路图像、点云、位姿和标注轨迹，按 10 Hz 加速回放原始 2 Hz 关键帧。渲染器在相邻地图之间插值，并使用 250 ms 的显示缓冲。实车传感器到控制器的端到端延迟尚未测量。
+测试从文件读取六路图像、点云、位姿和标注轨迹，按 10 Hz 加速回放原始 2 Hz 关键帧。渲染器在相邻地图之间插值，并使用 250 ms 的显示缓冲。在线控制链路已记录点云分发到规划和控制的处理延迟，真实相机采集、车辆执行器和硬件时钟对齐后的传感器到执行器端到端延迟仍需实车测量。
 
 ### PointPillars 单模型历史数据
 

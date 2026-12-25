@@ -195,6 +195,7 @@ public:
             const auto done = Clock::now();
             out->frame_id = id;
             out->timestamp_ns = packet->timestamp_ns;
+            out->dispatch_time = packet->dispatch_time;
             out->width = out->height = kSide;
             out->depth = kLevels;
             out->voxel_size = kResolution;

@@ -384,7 +384,9 @@ private:
                     displayed=scene;
                     const auto begin=Clock::now();
                     auto img=scene.render(ctrl.camera,gpu_);
+                    const auto render_done=Clock::now();
                     if (paced_) write(img,rendered);
+                    const auto write_done=Clock::now();
                     if (interactive_) {
                         cv::putText(img,paused ? "PAUSED   [ ] step   Space live   Esc exit" :
                             "LIVE   Space pause   F follow   T top   O orbit   P layers   R reset   Esc exit",
@@ -393,7 +395,7 @@ private:
                     }
                     ctrl.dirty=false;
                     if (paced_) {
-                        last_done=Clock::now();
+                        last_done=write_done;
                         if (!rendered) first_done=last_done;
                         // Report the first output using this snapshot, not every interpolated pose.
                         if (!interactive_ && scene.upload_id!=last_profiled &&
@@ -407,6 +409,8 @@ private:
                                          scene.pose.frame_id,ms(scene.build_start-scene.dispatch_time),
                                          ms(scene.queued-scene.build_start),ms(begin-scene.queued),
                                          ms(last_done-begin),ms(last_done-scene.dispatch_time));
+                            LOG_INFO_FMT("[EncodeLatency] frame={} encode_ms={:.2f}",
+                                         scene.pose.frame_id,ms(last_done-render_done));
                         }
                         ++rendered;
                         interpolated+=between;

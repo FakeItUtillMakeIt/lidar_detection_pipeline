@@ -146,12 +146,20 @@ private:
 
     void process(const Map& map, const Prediction& p) override {
         auto start = std::chrono::steady_clock::now();
-        const TimeGrid grid(map, p);
-        if (recorder_) recorder_->write(map, p);
         auto plan = std::make_shared<Plan>();
         plan->frame_id = p.frame_id;
         plan->planning_timestamp_ns = plan->timestamp_ns = p.timestamp_ns;
+        plan->dispatch_time = p.pose.dispatch_time;
         plan->goal_x = cruise_ * p.steps * p.dt;
+        if (!core::isFiniteTransform(p.pose.transform) ||
+            (route_.feasible && (!p.pose.valid || p.pose.degraded || p.pose.reset_map))) {
+            plan->planning_status = "Invalid or degraded pose";
+            LOG_WARN_FMT("[SpaceTime] frame={} status={}", p.frame_id, plan->planning_status);
+            broadcast(plan);
+            return;
+        }
+        const TimeGrid grid(map, p);
+        if (recorder_) recorder_->write(map, p);
         if (route_.feasible && !matchRoute(p, *plan)) {
             reset();
             plan->goal_x = plan->goal_y = 0;

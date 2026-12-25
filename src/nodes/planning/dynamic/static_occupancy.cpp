@@ -26,13 +26,18 @@ private:
 
     void process(const Grid& grid, const core::PredictionPacket& prediction) override {
         const auto& pose = prediction.pose;
-        if (pose.frame_id != grid.frame_id || pose.timestamp_ns != grid.timestamp_ns || !pose.valid ||
-            !core::isFiniteTransform(pose.transform) || !grid.gridValid() ||
+        if (pose.frame_id != grid.frame_id || pose.timestamp_ns != grid.timestamp_ns ||
+            !grid.gridValid() ||
             grid.classes.size() != grid.cellCount() || grid.voxel_size < .05f ||
             (!grid.evidence.empty() && grid.evidence.size() != grid.cellCount()))
             throw std::invalid_argument("invalid static occupancy input");
-        if (!continuous(pose, previous_)) reset();
         auto out = std::make_shared<Grid>(grid);
+        if (!pose.valid || pose.degraded || !core::isFiniteTransform(pose.transform)) {
+            reset();
+            broadcast(out);
+            return;
+        }
+        if (!continuous(pose, previous_)) reset();
         int removed = 0;
         for (const auto& f : prediction.moving) {
             // Only transfer observed, confirmed, class-matched voxels to the
