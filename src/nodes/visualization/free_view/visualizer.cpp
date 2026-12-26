@@ -1,4 +1,5 @@
 #include "timeline.h"
+#include "temporal_resolve.h"
 #include "local_map.h"
 #include <condition_variable>
 #include "raster.h"
@@ -43,6 +44,7 @@ public:
         if (hz!=0 && (!(hz>=1 && hz<=240) || delay<0 || delay>2000 || history_<2))
             throw std::invalid_argument("invalid real-time render rate, delay or history");
         paced_=hz!=0;
+        freshness_=j.value("view3d_freshness",false);
         if (paced_) {
             interval_=std::chrono::nanoseconds(int64_t(std::ceil(1.e9/hz)));
             delay_=std::chrono::milliseconds(delay);
@@ -119,6 +121,7 @@ public:
                             navigation_->recording_duration() < 0))
             throw std::invalid_argument(
                 "Simulation requires trajectory time_s and recording_duration_s in summary");
+        record_history_={};
         output_frame_ = 0;
         recording_ = initial_;
         running_ = true;
@@ -217,6 +220,13 @@ public:
             LOG_ERROR_FMT("[FreeView] Expected a temporal or Gaussian map");
             return;
         }
+        // With no rolling-map pair the transient layer still belongs to the display.
+        if (scene->dense && !scene->dense->empty() && scene->points) {
+            auto combined=std::make_shared<Points>(*scene->points);
+            combined->insert(combined->end(),scene->dense->begin(),scene->dense->end());
+            scene->points=std::move(combined);
+            scene->dense.reset();
+        }
         scene->navigation=navigation_;
         if (inset_size_) LOG_INFO_FMT("[LocalMap] paired frame={}",data->frame_id);
         if (simulation_) {
@@ -229,6 +239,9 @@ public:
             std::lock_guard<std::mutex> guard(queue_);
             if (!accepting_) return;
             const auto now=RenderClock::now();
+            // Count inference time inside the display delay. Never change the latency clock.
+            if (paced_ && freshness_ && scene->dispatch_time!=RenderClock::time_point{} &&
+                scene->dispatch_time<=now) scene->sample_time=scene->dispatch_time;
             if (scene->sample_time==RenderClock::time_point{}) scene->sample_time=now;
             if (!frames_.empty() && scene->sample_time<=frames_.back()->sample_time)
                 frames_.clear();
@@ -238,6 +251,9 @@ public:
             scene->queued=now;
             frames_.push_back(scene);
             if (frames_.size()>size_t(history_)) frames_.pop_front();
+            if (paced_ && freshness_)
+                while (frames_.size()>2 && frames_[1]->sample_time+delay_+interval_<now)
+                    frames_.pop_front();
             if (!maps_++) first_map_=now;
             last_map_=now;
             received_=true;
@@ -257,7 +273,7 @@ public:
                 if (!cv::imwrite(path,reference.render(recording_,gpu_)))
                     throw std::runtime_error("Failed to save reference frame");
             }
-            write(scene->render(recording_,gpu_),data->frame_id);
+            write(scene->render(recording_,gpu_,&record_history_),data->frame_id);
             recording_.advance(1./fps_);
         }
     }
@@ -294,7 +310,7 @@ private:
             pose.ego_yaw = car.yaw;
             // The local inset is centred on the recorded car.
             frame.inset.release();
-            write(frame.render(recording_, gpu_), output_frame_++);
+            write(frame.render(recording_, gpu_,&record_history_), output_frame_++);
         }
     }
 
@@ -310,6 +326,7 @@ private:
         using Clock=RenderClock;
         const std::string win="Free View 3D";
         Controls ctrl{initial_};
+        TemporalResolve history;
         std::shared_ptr<const Scene> current;
         Scene displayed;
         bool paused=false, started=false;
@@ -383,7 +400,7 @@ private:
                 if (draw) {
                     displayed=scene;
                     const auto begin=Clock::now();
-                    auto img=scene.render(ctrl.camera,gpu_);
+                    auto img=scene.render(ctrl.camera,gpu_,&history);
                     const auto render_done=Clock::now();
                     if (paced_) write(img,rendered);
                     const auto write_done=Clock::now();
@@ -466,9 +483,10 @@ private:
     std::shared_ptr<Scene> previous_;
     uint64_t output_frame_=0, first_stamp_=0;
     bool measured_only_=false;
+    TemporalResolve record_history_;
     int inset_size_=0;
     PerceptionHistory perception_;
-    bool paced_=false, accepting_=false;
+    bool freshness_=false, paced_=false, accepting_=false;
     std::condition_variable changed_;
     std::atomic<bool> pending_{false};
     RenderClock::duration interval_{},delay_{};

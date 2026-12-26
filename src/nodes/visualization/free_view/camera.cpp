@@ -15,6 +15,10 @@ float setting(const nlohmann::json& j, const char* key, float fallback, float lo
 
 Camera::Camera(const nlohmann::json& j) {
     if (j.value("view3d_perception",false)) layers=Layers::All;
+    if (j.value("view3d_path_only",false)) layers=Layers::Path;
+    vehicle=VehicleAsset::load(j.value("view3d_vehicle_asset",std::string{}));
+    taa=j.value("view3d_taa",false);
+    show_inset=j.value("view3d_show_inset",true);
     ego_vehicle = j.value("view3d_ego_vehicle",false);
     lens.width = j.value("render3d_width", 960);
     lens.height = j.value("render3d_height", 540);
@@ -23,6 +27,10 @@ Camera::Camera(const nlohmann::json& j) {
     supersample = j.value("view3d_supersample",1);
     if (supersample<1 || supersample>2 || std::max(lens.width,lens.height)*supersample>4096)
         throw std::invalid_argument("invalid view3d_supersample or supersampled size");
+    environment_height=j.value("view3d_environment_height",0);
+    if (environment_height && (environment_height<128 || environment_height>lens.height ||
+        supersample!=1 || int64_t(lens.width)*environment_height/lens.height<8))
+        throw std::invalid_argument("invalid environment resolution");
     lens.fov_deg = setting(j, "view3d_fov", 58, 6, 119);
     lens.max_distance = setting(j, "view3d_max_distance", 100, 1, 10000);
     distance = setting(j, "view3d_distance", distance, 1, 500);

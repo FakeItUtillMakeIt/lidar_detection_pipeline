@@ -4,6 +4,7 @@
 #include "bin_reader.hpp"
 #include "nodes/registry/register_node.h"
 #include <chrono>
+#include <thread>
 #include <iostream>
 
 namespace lidar_core {
@@ -51,6 +52,7 @@ bool BinSourceNode::start() {
         return false;
     }
 
+    next_dispatch_={};
     running_ = true;
     LOG_INFO_FMT("[BinSourceNode] Started, input: {}", input_path_);
     return true;
@@ -84,6 +86,12 @@ bool BinSourceNode::readNext(std::shared_ptr<core::PointCloudPacket> packet) {
     if (!reader_->read(cloud))
         return false;
 
+    if (replay_period_.count()) {
+        const auto now=std::chrono::steady_clock::now();
+        if (now>=next_dispatch_+replay_period_) next_dispatch_=now;
+        std::this_thread::sleep_until(next_dispatch_);
+        next_dispatch_+=replay_period_;
+    }
     // 转换数据
     packet->frame_id = cloud.frame_id;
     packet->timestamp_ns = cloud.timestamp_ns;
@@ -102,6 +110,17 @@ bool BinSourceNode::readNext(std::shared_ptr<core::PointCloudPacket> packet) {
     }
 
     return true;
+}
+
+void BinSourceNode::setReplayRate(double hz) {
+    if (hz!=0 && (!(hz>=1 && hz<=120) || input_type_!="bin"))
+        throw std::invalid_argument("replay_hz requires bin input and 1..120 Hz");
+    replay_period_=std::chrono::nanoseconds(hz?int64_t(1.e9/hz):0);
+}
+
+void configureNode(BinSourceNode& node,const nlohmann::json& params) {
+    configureNode(static_cast<ISourceNode&>(node),params);
+    node.setReplayRate(params.value("replay_hz",0.));
 }
 
 // 注册节点

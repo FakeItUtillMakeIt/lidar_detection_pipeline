@@ -88,7 +88,7 @@ __global__ void projectGrid(const GridVertex* vertices, const uchar4* road, int 
     } else {
         const auto& v=vertices[i+offset];
         position[0]=v.x; position[1]=v.y; position[2]=v.z;
-        color=make_uchar4(v.b,v.g,v.r,0);
+        color=make_uchar4(v.b,v.g,v.r,v.pad);
         source_z=v.camera_z;
     }
     float uvz[3]={};
@@ -109,7 +109,7 @@ __device__ unsigned channel(float x) {
 }
 
 __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
-                          MeshView view, Fragment* fragments) {
+                          MeshView view, Fragment* fragments, bool reality=false) {
     const int id=blockIdx.x*blockDim.x+threadIdx.x;
     const int i=id/2;
     if (i>=count || i%w==0 || (i/w)%h==0) return;
@@ -125,6 +125,13 @@ __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
         const float span=fmaxf(12.f,view.focal*.02f);
         if (w>64 && (stretched(a.x,b.x,c.x,span) || stretched(a.y,b.y,c.y,span))) return;
     }
+    if (reality && !road && w>64) {
+        const float dx=fmaxf(a.x,fmaxf(b.x,c.x))-fminf(a.x,fminf(b.x,c.x));
+        const float dy=fmaxf(a.y,fmaxf(b.y,c.y))-fminf(a.y,fminf(b.y,c.y));
+        if (badBridge(fminf(a.source_z,fminf(b.source_z,c.source_z)),
+                      fmaxf(a.source_z,fmaxf(b.source_z,c.source_z)),fmaxf(dx,dy),view.focal,
+                      a.color.w,b.color.w,c.color.w)) return;
+    }
     const int left=__float2int_ru(fmaxf(0,fminf(a.x,fminf(b.x,c.x))));
     const int top=__float2int_ru(fmaxf(0,fminf(a.y,fminf(b.y,c.y))));
     const int right=__float2int_rd(fminf(view.width-1,fmaxf(a.x,fmaxf(b.x,c.x))));
@@ -133,6 +140,11 @@ __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
     const float bx=b.x-a.x,by=b.y-a.y,cx=c.x-a.x,cy=c.y-a.y;
     const float det=bx*cy-by*cx;
     if (fabsf(det)<1.e-5f) return;
+    unsigned quality=0;
+    if (reality && !road) {
+        fragments+=(i/(w*h))*view.width*view.height;
+        quality=channel(255.f*lensWeight(i%w,w))<<24;
+    }
     for (int y=top;y<=bottom;++y) for (int x=left;x<=right;++x) {
         const float u=((x-a.x)*cy-(y-a.y)*cx)/det;
         const float v=((y-a.y)*bx-(x-a.x)*by)/det;
@@ -142,8 +154,32 @@ __global__ void triangles(const Screen* screen,int w,int h,int count,bool road,
         const unsigned rgb=channel((a.color.x*wa+b.color.x*wb+c.color.x*wc)*z) |
             (channel((a.color.y*wa+b.color.y*wb+c.color.y*wc)*z)<<8) |
             (channel((a.color.z*wa+b.color.z*wb+c.color.z*wc)*z)<<16);
-        atomicMin(fragments+y*view.width+x,(Fragment(__float_as_uint(z))<<32)|rgb);
+        atomicMin(fragments+y*view.width+x,(Fragment(__float_as_uint(z))<<32)|quality|rgb);
     }
+}
+
+// Resolve each camera independently first. Only fragments on the nearest
+// surface may blend. A foreground silhouette must never borrow background colour.
+__global__ void fuseCameras(Fragment* layers,int n,int cameras) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if (i>=n) return;
+    Fragment best=~Fragment(0);
+    for (int k=0;k<cameras;++k) {
+        const Fragment f=layers[k*n+i];
+        if (f<best) best=f;
+    }
+    if (best==~Fragment(0)) return;
+    const float nearest=__uint_as_float(unsigned(best>>32));
+    float b=0,g=0,r=0,weight=0;
+    for (int k=0;k<cameras;++k) {
+        const Fragment f=layers[k*n+i];
+        if (f==~Fragment(0)) continue;
+        const float w=surfaceWeight(__uint_as_float(unsigned(f>>32)),nearest,float((f>>24)&255));
+        b+=(f&255)*w; g+=((f>>8)&255)*w; r+=((f>>16)&255)*w; weight+=w;
+    }
+    if (weight>0)
+        layers[i]=(best&0xffffffff00000000ULL)|channel(b/weight)|
+                  (channel(g/weight)<<8)|(channel(r/weight)<<16);
 }
 
 __global__ void overlay(const Fragment* fragments,int n,float* front,uchar3* image,
@@ -191,9 +227,10 @@ struct Workspace {
     bool drawTexture(const MeshView& view,const TextureInput& t,bool upload) {
         const int n=view.width*view.height;
         const int area=t.width*t.height,count=area*t.cameras,road_count=t.road_width*t.road_height;
+        const size_t pixels_count=size_t(n)*(t.reality?t.cameras:1);
         if (count<=0 || !vertices.resize(count) || !screen.resize(max(count,road_count)) ||
-            !pixels.resize(n) || !mask.resize(n) || !road.resize(road_count) ||
-            cudaMemsetAsync(pixels.ptr,0xff,n*sizeof(Fragment),stream)!=cudaSuccess) return false;
+            !pixels.resize(pixels_count) || !mask.resize(n) || !road.resize(road_count) ||
+            cudaMemsetAsync(pixels.ptr,0xff,pixels_count*sizeof(Fragment),stream)!=cudaSuccess) return false;
         for (int k=0;k<t.cameras;++k) {
             if (upload && cudaMemcpyAsync(vertices.ptr+k*area,t.grids[k],area*sizeof(GridVertex),
                                            cudaMemcpyHostToDevice,stream)!=cudaSuccess) return false;
@@ -201,7 +238,9 @@ struct Workspace {
                                                        view,screen.ptr);
         }
         triangles<<<(2*count+127)/128,128,0,stream>>>(screen.ptr,t.width,t.height,count,false,
-                                                      view,pixels.ptr);
+                                                      view,pixels.ptr,t.reality);
+        if (t.reality)
+            fuseCameras<<<(n+255)/256,256,0,stream>>>(pixels.ptr,n,t.cameras);
         if (road_count) {
             if (upload && cudaMemcpyAsync(road.ptr,t.road,road_count*sizeof(uchar4),
                                            cudaMemcpyHostToDevice,stream)!=cudaSuccess) return false;

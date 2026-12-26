@@ -125,11 +125,47 @@ inline bool stretched(float a,float b,float c,float span) {
     return fmaxf(a,fmaxf(b,c))-fminf(a,fminf(b,c))>span;
 }
 
+// Reject elongated foreground/background bridges while allowing smooth sloped roads.
+// Spans are in output pixels, depths in the source camera coordinate system.
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline bool badBridge(float lo,float hi,float span,float focal,
+                      int a=0,int b=0,int c=0) {
+    // SurfaceVertex::Class is packed in byte 19 on both CPU and CUDA.
+    if ((a==3 || b==3 || c==3) && (hi-lo>.06f+.012f*lo ||
+        span>fmaxf(4.f,.007f*focal))) return true;
+    if ((a==4 || b==4 || c==4) && (a==1 || b==1 || c==1)) return true;
+    if (a==1 && b==1 && c==1 && hi<lo*1.05f) return false;
+    const float jump=hi-lo;
+    const float extent=fmaxf(5.f,focal*.009f);
+    // A large depth change alone is normal on a distant road at grazing incidence.
+    return (span>extent && jump>.035f+.009f*lo) ||
+           (span>.68f*extent && jump>.09f+.045f*lo);
+}
+
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline float lensWeight(int x,int width) {
+    const float u=(2.f*x+1.f)/width-1.f;
+    return .05f+.95f*(1.f-u*u)*(1.f-u*u);
+}
+
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+inline float surfaceWeight(float z,float nearest,float quality) {
+    const float delta=fabsf(z-nearest)/(.075f+.012f*nearest);
+    return quality*fmaxf(0.f,1.f-delta*delta);
+}
+
 struct TextureInput {
     const void* const* grids;
     int cameras,width,height;
     const unsigned char* road;
     int road_width,road_height;
+    bool reality=false;
 };
 
 bool cudaAvailable();

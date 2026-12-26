@@ -3,6 +3,8 @@
 #include "gaussian_packet.h"
 #include <algorithm>
 #include <deque>
+#include "gaussian_head.h"
+#include <array>
 
 namespace lidar_core::nodes::view {
 
@@ -74,9 +76,22 @@ class DenseSplats {
     }
 
 public:
+    // Optional deterministic training export. An empty path never writes samples.
+    using Row=std::array<float,20>;
+    std::ofstream capture;
+    std::shared_ptr<const GaussianHead> network;
+    size_t predicted=0;
+    void record(const std::string& path) {
+        if (path.empty()) return;
+        if (std::ifstream(path).good())
+            throw std::invalid_argument("Use a new file for Gaussian training samples");
+        capture.exceptions(std::ios::badbit|std::ios::failbit);
+        capture.open(path,std::ios::binary);
+    }
     Points build(const CameraSurfaces& surface,const std::vector<core::CameraColorObservation>& cams,
                  const std::vector<core::PointXYZI>& lidar,const core::EgoPosePacket& pose,
                  const std::vector<core::Detection>& boxes,int budget,int limit) {
+        predicted=0;
         const int w=surface.width,h=surface.height;
         if (!pose.valid || pose.degraded || cams.empty() || cams.size()!=surface.grids.size() ||
             w<4 || h<4 || budget<=0) {
@@ -111,6 +126,8 @@ public:
             return false;
         };
         Frame frame(cams.size());
+        std::vector<std::vector<Row>> samples(cams.size());
+        const bool exporting=capture.is_open();
         std::vector<Points> parts(cams.size());
         cv::parallel_for_(cv::Range(0,int(cams.size())),[&](const cv::Range& range) {
             for (int k=range.start;k<range.end;++k) {
@@ -151,7 +168,8 @@ public:
                     // Double the linear sampling rate in unmeasured road gaps
                     // and at colour edges, without bridging depth boundaries.
                     const auto dc=cv::Vec3f(grid[i+1].bgr)-cv::Vec3f(grid[i-1].bgr);
-                    if (supported && dc.dot(dc)<900 && ((x&2) || (y&2))) continue;
+                    const bool edge=v.kind==SurfaceVertex::Discontinuity;
+                    if (!edge && supported && dc.dot(dc)<900 && ((x&2) || (y&2))) continue;
                     if (blocked(q)) continue;
                     // Prefer the uniformly sampled metric road atlas at close range.
                     if (ground && !surface.road.empty() && q[0]>-8 && q[0]<14 &&
@@ -160,12 +178,18 @@ public:
                         if (u<surface.road.cols && v<surface.road.rows && surface.road(v,u)[3]) continue;
                     }
                     auto close=[&](int j){return std::abs(grid[j].camera_z-z)<.06f*z;};
-                    if (!close(i-1)||!close(i+1)||!close(i-w)||!close(i+w)) continue;
-                    auto dx=grid[i+1].world-grid[i-1].world;
-                    auto dy=grid[i+w].world-grid[i-w].world;
+                    const bool split=!close(i-1)||!close(i+1)||!close(i-w)||!close(i+w);
+                    if (split && (!edge || !supported)) continue;
+                    // Only estimate a tangent from neighbours on the same side of a silhouette.
+                    auto tangent=[&](int step) {
+                        int l=close(i-step)?i-step:i,r=close(i+step)?i+step:i;
+                        return (grid[r].world-grid[l].world)*(l==i || r==i ? 2.f : 1.f);
+                    };
+                    auto dx=tangent(1),dy=tangent(w);
                     auto n=unit(dx.cross(dy));
                     if (n.dot(n)<.9f) continue;
                     float radius=std::clamp(.65f*std::sqrt(std::max(dx.dot(dx),dy.dot(dy))),.035f,.19f);
+                    if (edge) radius=std::min(radius,.035f+.003f*z);
                     Splat point{v.world[0],v.world[1],v.world[2],radius,0,0,0};
                     point.nx=std::lround(127*n[0]); point.ny=std::lround(127*n[1]);
                     point.nz=std::lround(127*n[2]); point.normal_scale=.18f;
@@ -174,15 +198,32 @@ public:
                     addHistory(k,v.world,fit);
                     point.opacity=uchar(std::min(235,(supported?155:115)+18*fit.count));
                     fit.finish(point);
+                    const bool sample=exporting && (i+7*k+last_)%8<2;
+                    if (network || sample) {
+                        const auto ray=unit(cam.eye-v.world);
+                        Row row{float(last_),float(k),point.x,point.y,point.z,
+                            fit.mean[0],fit.mean[1],fit.mean[2],z/35.f,
+                            std::clamp((measuredZ-z)/(.35f+.045f*z),-1.f,1.f),
+                            float(supported),float(ground),float(edge),radius*5,
+                            std::min(1.f,std::sqrt(dc.dot(dc))/120),
+                            std::abs(n.dot(ray)),fit.count/6.f,
+                            std::min(1.f,dx.dot(dx)*10),std::min(1.f,dy.dot(dy)*10),
+                            (fit.mean[0]+fit.mean[1]+fit.mean[2])/765.f};
+                        if (sample) samples[k].push_back(row);
+                        if (network) network->apply(point,row.data()+8,ray,ground);
+                    }
                     points.push_back(point);
                 }
             }
         },3);
+        for (const auto& chunk:samples) if (!chunk.empty())
+            capture.write(reinterpret_cast<const char*>(chunk.data()),chunk.size()*sizeof(Row));
         if (save) {
             centre_=origin;
             history_.push_back(std::move(frame));
             while (history_.size()>size_t(limit)) history_.pop_front();
         }
+        if (network) for (const auto& part:parts) predicted+=part.size();
         // The road atlas contains only depth-checked, age-limited camera
         // observations. Seed the near-field blind spot on the fitted plane.
         if (!surface.road.empty()) {

@@ -165,6 +165,64 @@ CUDA 渲染线程使用独立的非阻塞流。连续采样同一张不可变地
 
 验收时查看退出日志 `[FreeView] maps=...` 中实测的 `map_hz`、`render_hz`、插值帧数 `interpolated` 和错过的渲染时刻 `missed`。视频标称帧率只表示播放速度。交互模式下暂停或等待操作会影响平均值，请用无窗口录制测吞吐。
 
+## RealityView 实景跟车
+
+在仓库根目录运行以下命令。示例沿用全局建图的 scene-0103 数据，使用独立的输出目录。重复运行时如需从空地图开始，请为 global_map_path 指定新的文件名。
+
+```bash
+cmake --build build -j4 --target lidar_app test_free_view
+mkdir -p build/out/reality
+(cd build && ./test_free_view && ./lidar_app --config ../config/visualization/pipeline_reality_view.json)
+```
+
+- `gaussian_map.reality_view` 默认为 false。启用后，分相机进行深度测试，只融合与最近表面深度一致的颜色。画面中心获得更高权重。CPU 和 CUDA 都检查虚拟画面中的三角形跨度与源深度跳变，避免把地平线上相邻但深度差大的路面采样全部剔除。没有深度的上半幅像素不再被固定放置到 65 米。
+- 同时开启 `reuse_background` 后，保存最多三帧、每帧至多 65,000 个静态彩色深度样本。超过 450 ms 的记录会过期，跳帧、来源变化、时间倒退、定位退化或重置时清空旧记录。输入间隔超过 450 ms 时不会进行该短时补色。使用 10 Hz 的连续输入验证这个功能。按深度遮挡和当前跟踪框拒绝错误投影，历史颜色只进入空洞插值，不改写实测深度或规划数据。`[RealityView] history_pixels` 是命中的不同空洞像素数，不代表最终修复准确率。
+- `view3d_show_inset=false` 隐藏左下角小地图。保留 `view3d_local_map=true` 以配对全局建图结果和当前帧。启用 `view3d_path_only` 可单独显示路径。关闭它和 `view3d_perception` 会隐藏诊断图层。
+- 建议用相同机位、相同分辨率和新建数据库切换 `reality_view` 做对照。检查细杆、树冠、路沿和转弯处的错位。记录 `[FreeView]` 的 missed 和 `[ReplayLatency]` 的 total_ms，后者仅为内部回放分发到首次写出的延迟，不是实车端到端延迟。
+
+### RealityView V2.0 回放与训练
+
+默认示例依赖已有的 CUDA、TensorRT 引擎、外部位姿、相机标定和六路同步图像。车模由仓库自带脚本生成，需安装 Assimp 开发库并重新配置 CMake。找不到 Assimp 时仍可使用未指定车模的旧配置。若构建目录在 CUDA 头文件进入 CPATH 的环境中创建，重建时也应保留对应的 CPATH。当前机器使用以下命令。
+
+~~~bash
+export CPATH=/usr/local/cuda-12.6/include:$CPATH
+cmake -S . -B build
+cmake --build build -j4 --target lidar_app test_free_view
+(cd build && ./test_free_view)
+scene=output/continuous-80uodd3r/aligned/scene-0796
+python3 tools/visualization/replay_reality.py "$scene"
+python3 tools/visualization/replay_reality.py "$scene" --native
+~~~
+
+脚本每次创建新临时目录，打印目录位置，保存 run.json、run.log、view.mp4 和 map.sqlite3。可通过 --out 指定一个尚不存在的输出目录。省略场景参数时读取 scene-0103。--native 让全画面按 1280×720 渲染。--matched 对每个输入帧只写一帧，使用 10 FPS 编码，适合比较同一帧。用 --version 10、15、20 分别运行，保持 --native --matched 和场景相同。--matched 模式不能用于估算实时吞吐。
+
+| --version | 变化 |
+| --- | --- |
+| 10 | 分相机深度合成、道路纹理和短时补色。 |
+| 11 | 在 3×3 邻域用颜色一致且深度相容的雷达点约束逆深度，限制错误贴地。 |
+| 12 | 区分地面、连续表面、深度突变与远景，按类型限制三角形跨越，边缘使用单侧切向估计。跟踪目标独立遮挡。划分依赖几何，没有单独训练树木、建筑或天空分割。 |
+| 13 | 按相机位姿重投影历史颜色，检查深度、颜色、前后帧跟踪框及连续性。插值只改变相机和自车。 |
+| 14 | 加载自制 GLB 车模，使用顶点光照、近似环境反射、发光灯带和接触阴影。车轮滚动和转向由位姿估计。没有接入转向、制动和车灯总线信号。 |
+| 15 | 文件源按 replay_hz 调度。input_paced 关闭建图节点的重复等待。view3d_freshness 把推理计入显示缓冲并淘汰过时快照。环境 800×450，放大后叠加 1280×720 自车和界面。 |
+| 20 | 在临时 RGB-D 高斯层内运行 12→16→3 模型，预测透明度、尺度和沿观测射线的深度修正。颜色、法向和方向系数仍来自几何与历史观测。 |
+
+reality_version 控制建图侧版本，脚本同时设置显示侧开关。手工编辑配置时请一并设置 view3d_taa、view3d_vehicle_asset、view3d_environment_height 和相应的调度参数。view3d_environment_height 为 0 时使用输出分辨率，非零时不能同时启用超采样。对实时传感器不要启用文件源的 replay_hz。录制回放使用 10 Hz 的固定步长，与数据原始采样率可能不同。
+
+#### 重新训练高斯预测模型
+
+~~~bash
+train=output/continuous-80uodd3r/aligned/scene-1077
+work=$(mktemp -d)
+python3 tools/visualization/replay_reality.py "$train" --capture --out "$work/capture"
+# 以下步骤使用装有 PyTorch、OpenCV 和 NumPy 的环境
+OPENBLAS_NUM_THREADS=1 python3 tools/visualization/train_gaussian_head.py \
+    "$train" "$work/capture/samples.bin" "$work/gaussian_head.json"
+~~~
+
+训练导出只在指定 gaussian_training_file 时启用。每行是 20 个 float32，依次为帧号、相机号、世界坐标 XYZ、RGB 和 12 个模型输入。生成器假设帧号从 0 连续递增、相机顺序固定，点云为小端 float32 XYZI，图像和位姿遵循项目的对齐数据格式。训练使用下一时刻同一相机的中心、四个邻域颜色和下一帧 LiDAR 深度构造监督信号，按时间划分前 80% 训练和末 20% 验证，去掉跨界帧对。固定参数基线使用相同目标。验证损失度量局部投影一致性，不能当作整幅图的质量评分。模型推理仅使用当前和历史信息，回放的时间插值仍需要显示缓冲。
+
+将新模型路径填入 gaussian_network 后才能切换权重。V2.0 检查模型格式、形状、数值与预算，不满足条件就报错。日志 GaussianHead 的 predicted 是预算裁剪前的候选数量。推理结果只参与显示。当前实现属于轻量的混合渲染实验，没有训练端到端场景重建网络。可运行 python3 tools/visualization/make_crossover.py 重新生成仓库内的车模。
+
 ## 纹理与跟车画面
 
 高斯示例默认使用后方跟车视角。鼠标拖动可以检查侧面，按 O 开启环绕。要录制环绕视频，将 `view3d_mode` 设为 `orbit`，建议同时设置 `view3d_target=[0,0,-0.8]`、`view3d_elevation=28`、`view3d_distance=10`。原有 FlashOCC 配置不受影响。

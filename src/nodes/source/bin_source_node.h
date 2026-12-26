@@ -14,6 +14,7 @@ public:
     ~BinSourceNode() override;
 
     // ISourceNode 接口
+    void setReplayRate(double hz);
     void setInputPath(const std::string& path) override;
     void setInputType(const std::string& type) override;
     std::string getInputPath() const override;
@@ -29,6 +30,8 @@ public:
     bool readNext(std::shared_ptr<core::PointCloudPacket> packet) override;
 
 private:
+    std::chrono::steady_clock::duration replay_period_{};
+    std::chrono::steady_clock::time_point next_dispatch_{};
     std::string input_path_;
     std::string input_type_;
     std::shared_ptr<pipeline::PointCloudReader> reader_;

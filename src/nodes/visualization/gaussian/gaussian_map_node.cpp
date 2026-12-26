@@ -89,6 +89,7 @@ public:
         if (source!="occupancy" && source!="lidar")
             throw std::invalid_argument("geometry_source must be lidar or occupancy");
         from_occupancy_=source=="occupancy";
+        input_paced_=p.value("input_paced",false);
         const double hz=p.value("map_hz",0.);
         if (hz!=0 && !(hz>=1 && hz<=120)) throw std::invalid_argument("invalid map_hz");
         if (hz) period_=std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1/hz));
@@ -114,6 +115,18 @@ public:
             throw std::invalid_argument("surface_constraints requires textured LiDAR and online depth");
         road_history_=p.value("road_history_frames",options_.history);
         if (road_history_<1) throw std::invalid_argument("invalid road_history_frames");
+        reality_=p.value("reality_view",false);
+        version_=p.value("reality_version",10);
+        training_path_=p.value("gaussian_training_file",std::string{});
+        if ((version_!=20 && (version_<10 || version_>15)) || (version_>10 && !reality_))
+            throw std::invalid_argument("reality_version expects 10..15 or 20 with reality_view");
+        if (version_==20) {
+            const auto path=p.value("gaussian_network",std::string{});
+            std::ifstream input(path);
+            if (!dense_budget_ || !input)
+                throw std::invalid_argument("V2 requires dense_splat_budget and gaussian_network");
+            network_=std::make_shared<GaussianHead>(nlohmann::json::parse(input));
+        }
         textured_=p.value("textured_surfaces",false);
         sensor_height_=p.value("sensor_height_m",1.84f);
         if (!(sensor_height_>0 && sensor_height_<=10))
@@ -160,6 +173,8 @@ public:
             }
 #endif
         }
+        dense_.network=network_;
+        if (!training_path_.empty()) dense_.record(training_path_);
         next_={};
         running_=true;
         return true;
@@ -234,7 +249,7 @@ public:
         // The caller is the map producer. Pace complete inputs only, never
         // the independent renderer. Re-anchor after stalls instead of bursting.
         auto sample=Clock::now();
-        if (period_!=Clock::duration::zero()) {
+        if (!input_paced_ && period_!=Clock::duration::zero()) {
             if (sample>=next_+period_) next_=sample;
             std::this_thread::sleep_until(next_);
             // Backdating a late input consumes the renderer's interpolation
@@ -337,7 +352,7 @@ private:
         out->sample_time=sample;
         out->dispatch_time=frame.cloud->dispatch_time;
         out->build_start=started;
-        out->reset_map=pose.reset_map;
+        out->reset_map=pose.reset_map || (version_>=13 && pose.degraded);
         out->frame_id=out->pose.frame_id=id;
         out->timestamp_ns=out->pose.timestamp_ns=frame.cloud->timestamp_ns;
         out->pose.ego_x=pose.transform[3];
@@ -374,11 +389,12 @@ private:
                 if (std::filesystem::exists(file)) depth=cv::imread(file.string(),cv::IMREAD_UNCHANGED);
             }
             auto surfaces=std::make_shared<CameraSurfaces>(buildSurfaces(
-                cameras,frame.cloud->points,pose.transform,depth,sensor_height_));
+                cameras,frame.cloud->points,pose.transform,depth,sensor_height_,reality_,version_));
             road_.update(*surfaces,pose.transform,cameras,id,road_history_);
             if (dense_budget_) {
                 const auto begin=Clock::now();
                 auto points=dense_.build(*surfaces,cameras,frame.cloud->points,pose,boxes,dense_budget_,dense_limit_);
+                if (network_) LOG_INFO_FMT("[GaussianHead] frame={} predicted={}",id,dense_.predicted);
                 size_t repeated=0,directional=0;
                 for (const auto& point:points) {
                     repeated+=point.dense_support>1;
@@ -415,16 +431,20 @@ private:
         return out;
     }
 
+    bool input_paced_=false;
     Clock::duration period_{};
     Clock::time_point next_{};
     MapOptions options_;
     GaussianMap map_;
     RoadMemory road_;
+    int version_=10;
     int road_history_;
-    bool temporal_depth_, constrain_, reuse_background_;
+    bool temporal_depth_, constrain_, reuse_background_, reality_=false;
     VehicleTextureMemory vehicle_textures_;
     int vehicle_frames_;
     BackgroundMemory background_;
+    std::string training_path_;
+    std::shared_ptr<const GaussianHead> network_;
     DenseSplats dense_;
     int dense_budget_=0,dense_limit_=0;
     DepthHistory depth_history_;

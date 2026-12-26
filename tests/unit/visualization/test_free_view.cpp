@@ -20,6 +20,59 @@ namespace lidar_core::nodes::view {
 namespace {
 
 
+TEST(FreeView, GaussianHeadShapeAndBoundedCorrections) {
+    auto layer=[](int a,int b) {
+        return nlohmann::json{{"weight",std::vector<std::vector<float>>(b,std::vector<float>(a))},
+                              {"bias",std::vector<float>(b)}};
+    };
+    nlohmann::json model={{"format","rv-gs-12-16-3-v1"},{"layers",{layer(12,16),layer(16,3)}}};
+    model["layers"][1]["bias"][2]=10;
+    GaussianHead head(model);
+    float x[12]{};
+    auto out=head.predict(x);
+    EXPECT_NEAR(out[0],.5f,.0001);
+    EXPECT_NEAR(out[1],1.1f,.0001);
+    Splat p{1,2,3,.1f,20,30,40};
+    head.apply(p,x,{0,0,1},true);
+    EXPECT_FLOAT_EQ(p.z,3);
+    head.apply(p,x,{0,0,1},false);
+    EXPECT_NEAR(p.z,2.925f,.0001);
+    model["layers"][0]["weight"][1]=false;
+    EXPECT_THROW((void)GaussianHead(model),std::invalid_argument);
+}
+TEST(FreeView, VehicleWheelMotionUsesSignedTravel) {
+    VehicleMotion wheels;
+    wheels.update(0,0,0);
+    wheels.update(.35,0,.02);
+    EXPECT_NEAR(wheels.roll,1,.001);
+    EXPECT_GT(wheels.steer,0);
+    wheels.update(0,0,0);
+    EXPECT_NEAR(wheels.roll,0,.001);
+}
+TEST(FreeView, LayerBoundariesAndGround) {
+    EXPECT_TRUE(badBridge(9,9.3,3,600,2,3,2));
+    EXPECT_FALSE(badBridge(9,9.3,6,600,1,1,1));
+    EXPECT_TRUE(badBridge(36,37,3,600,1,4,4));
+}
+TEST(FreeView, TemporalMasksRejectOcclusionMotionAndDiscontinuity) {
+    TemporalResolve state;
+    MeshView view{8,8,8,100,{}, {1,0,0,0,1,0,0,0,1},{}};
+    cv::Mat img(8,8,CV_8UC3,cv::Scalar::all(100));
+    cv::Mat1f depth(8,8,5.f),mask(8,8,1.e30f);
+    mask(1,1)=4;
+    state.resolve(view,img,depth,mask,0,0);
+    img.setTo(cv::Scalar::all(110));
+    depth(2,2)=3;
+    mask(1,1)=1.e30f;
+    mask(3,3)=4;
+    state.resolve(view,img,depth,mask,1,0);
+    EXPECT_LT(img.at<cv::Vec3b>(0,0)[0],110);
+    for(int i:{1,2,3}) EXPECT_EQ(img.at<cv::Vec3b>(i,i)[0],110);
+    img.setTo(cv::Scalar::all(115));
+    state.resolve(view,img,depth,mask,5,0);
+    EXPECT_EQ(img.at<cv::Vec3b>(0,0)[0],115);
+}
+
 TEST(FreeView, DirectionalColourUsesViewpointAndRejectsOutliers) {
     DirectionalFit fit;
     fit.observe({-.6f,0,-.8f},{100,100,90});
@@ -1097,6 +1150,33 @@ TEST(FreeView, LocalMapPairsInEitherOrderAndRejectsWrongTime) {
     EXPECT_THROW(overlay.pair(2,nullptr,map,160),std::runtime_error);
 }
 
+TEST(FreeView, RealityPresetsValidateSourceAndNetwork) {
+    auto& factory=core::NodeFactory::instance();
+    EXPECT_THROW(factory.create("bin_source",{{"replay_hz",-1}}),std::invalid_argument);
+    EXPECT_THROW(factory.create("bin_source",{{"input_type","raw_udp"},{"replay_hz",10}}),
+                 std::invalid_argument);
+    EXPECT_NO_THROW(factory.create("bin_source",{{"input_type","bin"},{"replay_hz",10}}));
+    EXPECT_THROW(factory.create("gaussian_map",{{"reality_view",true},{"reality_version",20}}),
+                 std::invalid_argument);
+    EXPECT_THROW(factory.create("gaussian_map",{{"reality_view",true},{"reality_version",17}}),
+                 std::invalid_argument);
+    EXPECT_THROW(Camera(nlohmann::json{{"view3d_environment_height",999}}),std::invalid_argument);
+}
+
+TEST(FreeView, TemporalReprojectionAccountsForRightwardCameraMotion) {
+    TemporalResolve state;
+    MeshView view{8,8,8,100,{}, {1,0,0,0,1,0,0,0,1},{}};
+    cv::Mat img(8,8,CV_8UC3,cv::Scalar::all(100));
+    img.at<cv::Vec3b>(3,4)={120,120,120};
+    cv::Mat1f depth(8,8,4.f);
+    state.resolve(view,img,depth,{},0,0);
+    img.setTo(cv::Scalar::all(100));
+    view.eye[0]=.5f;
+    state.resolve(view,img,depth,{},1,0);
+    EXPECT_GT(img.at<cv::Vec3b>(3,3)[0],100);
+    EXPECT_EQ(img.at<cv::Vec3b>(3,4)[0],100);
+}
+
 TEST(FreeView, InvalidRatesRejected) {
     auto& factory=core::NodeFactory::instance();
     EXPECT_THROW(factory.create("gaussian_map",{{"map_hz",-1}}),std::invalid_argument);
@@ -1104,6 +1184,69 @@ TEST(FreeView, InvalidRatesRejected) {
                  {"view3d_render_hz",500}}),std::invalid_argument);
     EXPECT_THROW(factory.create("free_view_visualizer",{{"video_path_3d","test.mp4"},
                  {"view3d_render_hz",30},{"view3d_history",1}}),std::invalid_argument);
+}
+
+TEST(FreeView, RealityViewLayerControlsAndClipping) {
+    Camera cam({{"view3d_show_inset",false},{"view3d_path_only",true}});
+    EXPECT_FALSE(cam.show_inset);
+    EXPECT_EQ(cam.layers,Layers::Path);
+    EXPECT_TRUE(badBridge(5,5.20f,10,540));
+    EXPECT_FALSE(badBridge(5,5.01f,10,540));
+    EXPECT_FALSE(badBridge(20,23,1,540));
+    EXPECT_TRUE(badBridge(20,23,5,540));
+    EXPECT_EQ(surfaceWeight(11,10,1),0.f);
+    EXPECT_GT(lensWeight(200,400),lensWeight(0,400));
+}
+
+TEST(FreeView, RealityViewStaticHistoryIsBoundedAndReset) {
+    BackgroundMemory history;
+    CameraSurfaces s;
+    s.reality=true;
+    s.width=s.height=3;
+    s.grids.emplace_back(9,SurfaceVertex{{8,0,0},8,{10,50,25}});
+    core::EgoPosePacket pose;
+    pose.valid=true;
+    auto step=[&](){
+        ++pose.frame_id;
+        pose.timestamp_ns+=100000000;
+        history.update(s,pose,{});
+        EXPECT_TRUE(s.background.empty());
+        return s.keyframes.size();
+    };
+    EXPECT_EQ(step(),0u);
+    EXPECT_EQ(step(),1u);
+    EXPECT_EQ(step(),2u);
+    EXPECT_EQ(step(),3u);
+    EXPECT_EQ(step(),3u);
+    ++pose.frame_id;
+    EXPECT_EQ(step(),0u);
+    pose.timestamp_ns+=500000000;
+    EXPECT_EQ(step(),0u);
+    pose.reset_map=true;
+    EXPECT_EQ(step(),0u);
+}
+
+TEST(FreeView, RealityViewOverlappingCamerasPreserveOcclusion) {
+    auto cam=exampleCamera();
+    auto scene=example();
+    auto surface=std::make_shared<CameraSurfaces>();
+    surface->reality=true;
+    surface->width=surface->height=2;
+    auto add=[&](float x,cv::Vec3b rgb) {
+        surface->grids.push_back({{{x,2,2},4,rgb},{{x,-2,2},4,rgb},
+                                   {{x,2,-2},4,rgb},{{x,-2,-2},4,rgb}});
+    };
+    add(-1,{30,90,150});
+    add(-1,{90,110,70});
+    add(1,{255,0,0});
+    scene.surfaces=surface;
+    const auto cpu=scene.render(cam,false);
+    EXPECT_EQ(cpu.at<cv::Vec3b>(50,50),cv::Vec3b(60,100,110));
+    if (cudaAvailable()) {
+        const auto gpu=scene.render(cam,true);
+        EXPECT_EQ(gpu.at<cv::Vec3b>(50,50),cv::Vec3b(60,100,110));
+        EXPECT_LE(cv::norm(cpu,gpu,cv::NORM_INF),2);
+    }
 }
 
 TEST(FreeView, CudaTextureAndRoadVisibility) {

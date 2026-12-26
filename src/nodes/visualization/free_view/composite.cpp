@@ -44,6 +44,8 @@ struct Canvas {
     cv::Mat1f& depth;
     cv::Mat1i* owner = nullptr;
     int index = -1;
+    cv::Mat1f* quality = nullptr;
+    float confidence=1.f;
     void triangle(const Vertex& a,const Vertex& b,const Vertex& c) {
         if (!a.z || !b.z || !c.z) return;
         const float left=std::max(0.f,std::min({a.x,b.x,c.x}));
@@ -65,6 +67,7 @@ struct Canvas {
                 const float z=1/(wa+wb+wc);
                 if (z>=front[x]) continue;
                 front[x]=z;
+                if (quality) (*quality)(y,x)=confidence;
                 if (owner) (*owner)(y,x)=index;
                 if (row) row[x]=(a.color*wa+b.color*wb+c.color*wc)*z;
             }
@@ -112,7 +115,8 @@ bool behindTrack(const cv::Mat1f& limit, int y, int x, float z) {
 void filterMap(const cv::Mat1b& fromMap, cv::Mat1f& depth, const cv::Mat1f& limit) {
     const int radius = std::max(3,depth.rows/108);
     cv::Mat1b reject(depth.size(),uchar(0));
-    for (int y=0; y<depth.rows; ++y) {
+    cv::parallel_for_(cv::Range(0,depth.rows),[&](cv::Range range) {
+      for (int y=range.start; y<range.end; ++y) {
         const auto* src = depth.ptr<float>(y);
         const auto* mask = fromMap.ptr(y);
         auto* dst = reject.ptr(y);
@@ -137,6 +141,7 @@ void filterMap(const cv::Mat1b& fromMap, cv::Mat1f& depth, const cv::Mat1f& limi
             if (2*votes <= valid) dst[x] = 255;
         }
     }
+    },4);
     depth.setTo(1.e30f,reject);
 }
 
@@ -203,7 +208,17 @@ void paintVehicles(const CameraSurfaces& surfaces, const Lens& lens, const cv::M
 void texture(const CameraSurfaces& surfaces,const Lens& lens,Canvas canvas) {
     const int w=surfaces.width,h=surfaces.height;
     std::vector<Vertex> screen(size_t(w)*h);
+    std::vector<cv::Mat3b> colors;
+    std::vector<cv::Mat1f> depths,weights;
     for (const auto& grid:surfaces.grids) {
+        if (surfaces.reality) {
+            colors.emplace_back(canvas.image.size());
+            depths.emplace_back(canvas.image.size(),1.e30f);
+            weights.emplace_back(canvas.image.size(),0.f);
+        }
+        Canvas layer{surfaces.reality ? cv::Mat(colors.back()) : canvas.image,
+                     surfaces.reality ? depths.back() : canvas.depth};
+        if (surfaces.reality) layer.quality=&weights.back();
         for (size_t i=0;i<grid.size();++i) {
             const auto& p=grid[i];
             auto& v=screen[i];
@@ -222,10 +237,19 @@ void texture(const CameraSurfaces& surfaces,const Lens& lens,Canvas canvas) {
             const float span=std::max(12.f,lens.focal*.02f);
             if (w>64 && (stretched(screen[i].x,screen[j].x,screen[k].x,span) ||
                          stretched(screen[i].y,screen[j].y,screen[k].y,span))) return;
-            canvas.triangle(screen[i],screen[j],screen[k]);
+            if (surfaces.reality && w>64) {
+                const float dx=std::max({screen[i].x,screen[j].x,screen[k].x})-
+                               std::min({screen[i].x,screen[j].x,screen[k].x});
+                const float dy=std::max({screen[i].y,screen[j].y,screen[k].y})-
+                               std::min({screen[i].y,screen[j].y,screen[k].y});
+                if (badBridge(near,std::max({a,b,c}),std::max(dx,dy),lens.focal,
+                              grid[i].kind,grid[j].kind,grid[k].kind)) return;
+            }
+            layer.triangle(screen[i],screen[j],screen[k]);
         };
         for (int y=1;y<h;++y) for (int x=1;x<w;++x) {
             const int i=y*w+x;
+            if (surfaces.reality) layer.confidence=std::round(255.f*lensWeight(x,w));
             auto source=[&](int j){return screen[j].z>0 ? grid[j].camera_z : 0.f;};
             if (flipDiagonal(source(i-w-1),source(i-w),source(i-1),source(i))) {
                 face(i-w,i-w-1,i-1);
@@ -233,6 +257,25 @@ void texture(const CameraSurfaces& surfaces,const Lens& lens,Canvas canvas) {
             } else {
                 face(i-w-1,i-w,i);
                 face(i,i-1,i-w-1);
+            }
+        }
+    }
+    if (surfaces.reality) {
+        for (int y=0;y<canvas.depth.rows;++y) for (int x=0;x<canvas.depth.cols;++x) {
+            float nearest=canvas.depth(y,x);
+            for (const auto& z:depths) nearest=std::min(nearest,z(y,x));
+            if (nearest>=canvas.depth(y,x)) continue;
+            V sum(0,0,0);
+            float total=0;
+            for (size_t k=0;k<colors.size();++k) {
+                const float w=surfaceWeight(depths[k](y,x),nearest,weights[k](y,x));
+                if (w<=0) continue;
+                sum+=V(colors[k](y,x))*w;
+                total+=w;
+            }
+            if (total>0) {
+                canvas.image.at<cv::Vec3b>(y,x)=sum/total;
+                canvas.depth(y,x)=nearest;
             }
         }
     }
@@ -301,7 +344,45 @@ void seedHistory(cv::Mat4f& samples, const cv::Mat1b& holes, const Lens& lens,
     LOG_INFO_FMT("[TextureView] selected={} seeds={} holes={}", selected, seeds.size(), count);
 }
 
-void fillGaps(cv::Mat& image, const cv::Mat1f& depth,const Lens& lens,const Surface& background,
+// Project recent static RGB-D observations only into missing display pixels.
+// The nearest valid observation wins. Never overwrite current geometry, use
+// synthesized depth in later frames, or fill a live tracked silhouette.
+void recoverHistory(cv::Mat4f& samples,const cv::Mat1f& depth,const Lens& lens,
+                    const CameraSurfaces& surfaces,const cv::Mat1f& limit) {
+    if (surfaces.keyframes.empty()) return;
+    cv::Mat1f nearest(depth.size(),1.e30f);
+    cv::Mat4f colors(depth.size());
+    std::vector<cv::Point> hits;
+    float age=1.f;
+    for (const auto& frame:surfaces.keyframes) {
+      for (const auto& sample:*frame) {
+        const auto p=lens.project(sample.world,{});
+        if (!(p.z>1 && p.x>=1 && p.y>=1 && p.x<depth.cols-2 && p.y<depth.rows-2)) continue;
+        const int x=cvRound(p.x),y=cvRound(p.y);
+        if (depth(y,x)<1.e20f || (!limit.empty() && limit(y,x)<1.e20f)) continue;
+        const float eps=.12f+.02f*p.z;
+        if (nearest(y,x)<=p.z+eps) continue;
+        // Reject a sample that would leak through the edge of a nearer occluder.
+        if (std::min({depth(y-1,x),depth(y+1,x),depth(y,x-1),depth(y,x+1)})<p.z-eps) continue;
+        if (nearest(y,x)>1.e20f) hits.emplace_back(x,y);
+        nearest(y,x)=p.z;
+        colors(y,x)=cv::Vec4f(sample.bgr[0],sample.bgr[1],sample.bgr[2],age);
+      }
+      age*=.65f;
+    }
+    // Combine with the depth-weighted pyramid instead of painting isolated
+    // single-pixel dots. This prevents subpixel motion from producing sparkle.
+    for (const auto& p:hits) {
+        auto c=colors(p);
+        const float d=std::min(35.f,nearest(p));
+        const float weight=c[3]*d*d*d;
+        c[3]=1;
+        samples(p.y/2,p.x/2)+=c*weight;
+    }
+    LOG_INFO_FMT("[RealityView] history_pixels={}",hits.size());
+}
+
+void fillGaps(cv::Mat& image, const cv::Mat1f& depth,const Lens& lens,const CameraSurfaces& surfaces,
               const std::vector<core::TextureViews>& tiles, const cv::Mat1f& limit) {
     const cv::Mat1b holes=depth>1.e20f;
     const int count=cv::countNonZero(holes);
@@ -314,7 +395,8 @@ void fillGaps(cv::Mat& image, const cv::Mat1f& depth,const Lens& lens,const Surf
     // Accumulate directly at half resolution. Only holes need a full-size
     // estimate, so avoid allocating two screen-sized float4 buffers.
     cv::Mat4f samples((image.rows+1)/2,(image.cols+1)/2,cv::Vec4f::all(0));
-    for (int y=0;y<image.rows;++y) {
+    cv::parallel_for_(cv::Range(0,samples.rows),[&](cv::Range range) {
+      for (int y=2*range.start;y<std::min(2*range.end,image.rows);++y) {
         const auto* z=depth.ptr<float>(y);
         const auto* src=image.ptr<cv::Vec3b>(y);
         auto* dst=samples.ptr<cv::Vec4f>(y/2);
@@ -325,9 +407,11 @@ void fillGaps(cv::Mat& image, const cv::Mat1f& depth,const Lens& lens,const Surf
             dst[x/2]+=cv::Vec4f(w*src[x][0],w*src[x][1],w*src[x][2],w);
         }
     }
+    },4);
     // Seeds inform the colour pyramid only. They never become metric depth
     // or enter a later frame as additional observations.
-    for (const auto& v:background) {
+    if (surfaces.reality) recoverHistory(samples,depth,lens,surfaces,limit);
+    for (const auto& v:surfaces.background) {
         const auto p=lens.project(v.world,{});
         if (!(p.z>1 && p.x>=0 && p.y>=0 && p.x<image.cols && p.y<image.rows)) continue;
         const int x=int(p.x), y=int(p.y);
@@ -352,7 +436,8 @@ void fillGaps(cv::Mat& image, const cv::Mat1f& depth,const Lens& lens,const Surf
         cv::addWeighted(level,.52,expanded,.48,0,level);
         estimate=level;
     }
-    for (int y=0;y<image.rows;++y) {
+    cv::parallel_for_(cv::Range(0,image.rows),[&](cv::Range range) {
+      for (int y=range.start;y<range.end;++y) {
         auto* row=image.ptr<cv::Vec3b>(y);
         const auto* mask=holes.ptr(y);
         const auto* a=estimate.ptr<cv::Vec4f>(y/2);
@@ -366,11 +451,12 @@ void fillGaps(cv::Mat& image, const cv::Mat1f& depth,const Lens& lens,const Surf
             for (int j=0;j<3;++j) row[x][j]=cv::saturate_cast<uchar>(c[j]/c[3]);
         }
     }
+    },4);
 }
 // Generic, display-only crossover in ego coordinates (metres). Faces share
 // the scene depth test so nearby poles and vehicles can occlude the body.
 void drawVehicle(const core::TemporalOccupancyPacket& pose,float height,
-                 const Lens& lens,Canvas canvas) {
+                 const Lens& lens,Canvas canvas,const VehicleAsset* asset, VehicleMotion motion) {
     const V base(pose.ego_x,pose.ego_y,pose.ego_z-height);
     const V f(std::cos(pose.ego_yaw),std::sin(pose.ego_yaw),0), l(-f[1],f[0],0);
     auto vertex=[&](V p,V color) {
@@ -399,7 +485,12 @@ void drawVehicle(const core::TemporalOccupancyPacket& pose,float height,
             cv::Mat1b shadow(roi.size(),uchar(0));
             for (auto& p:hull) p-=roi.tl();
             cv::fillConvexPoly(shadow,hull,150);
-            cv::GaussianBlur(shadow,shadow,{},sigma);
+            if (asset && sigma>=4 && shadow.cols>8 && shadow.rows>8) {
+                cv::Mat small;
+                cv::resize(shadow,small,{},.25,.25,cv::INTER_AREA);
+                cv::GaussianBlur(small,small,{},sigma*.25);
+                cv::resize(small,shadow,shadow.size());
+            } else cv::GaussianBlur(shadow,shadow,{},sigma);
             for (int j=0;j<shadow.rows;++j) for (int i=0;i<shadow.cols;++i) {
                 if (!shadow(j,i)) continue;
                 const int x=roi.x+i,y=roi.y+j;
@@ -408,6 +499,45 @@ void drawVehicle(const core::TemporalOccupancyPacket& pose,float height,
                     canvas.image.at<cv::Vec3b>(y,x)*=1-shadow(j,i)/255.f;
             }
         }
+    }
+    if (asset) {
+        // Vertex lighting in linear space. Analytic sky/ground reflection,
+        // Schlick Fresnel and roughness-dependent sun glint.
+        std::vector<Vertex> screen;
+        const V sun=cv::normalize(V(-.52f,.45f,.78f));
+        for (const auto& part:asset->parts) {
+            screen.resize(part.vertices.size());
+            const float steer=part.hub[0]>0 ? motion.steer : 0;
+            const float cs=std::cos(steer),ss=std::sin(steer);
+            const float cr=std::cos(motion.roll),sr=std::sin(motion.roll);
+            auto spin=[&](V v) {
+                const float x=v[0]*cr+v[2]*sr;
+                return V(cs*x-ss*v[1],ss*x+cs*v[1],v[2]*cr-v[0]*sr);
+            };
+            for (size_t i=0;i<screen.size();++i) {
+                V p=part.vertices[i],n=part.normals[i];
+                if (part.hub[0]) { p=part.hub+spin(p-part.hub); n=spin(n); }
+                const V world=base+f*p[0]+l*p[1]+V(0,0,p[2]);
+                n=f*n[0]+l*n[1]+V(0,0,n[2]);
+                const V v=cv::normalize(lens.eye-world);
+                if (v.dot(n)<0) n=-n;
+                const float nv=std::min(1.f,v.dot(n)),r=part.roughness;
+                const V refl=n*(2*nv)-v;
+                float sky=std::clamp(.47f+1.6f*refl[2],0.f,1.f);
+                const float sunspot=std::pow(std::max(0.f,refl.dot(sun)),10.f+120*(1-r));
+                const V env=V(.09f,.085f,.08f)*(1-sky)+V(1,.82f,.68f)*sky;
+                const float fresnel=std::pow(1-nv,5.f);
+                const V spec=V::all(.04f)+part.base*(part.metallic*.55f);
+                V light=part.base*(.34f+.21f*n[2]+.62f*std::max(0.f,sun.dot(n)))+
+                    (env+V::all(sunspot*1.7f)).mul(spec*(1-fresnel)+V::all(fresnel))*(1-r*.9f);
+                light*=std::clamp(.49f+.74f*p[2],.46f,1.f);
+                light+=part.emit*1.1f;
+                for (float& c:light.val) c=255*std::sqrt(std::clamp(c,0.f,1.f));
+                screen[i]=lens.project(world,light);
+            }
+            for (auto t:part.triangles) canvas.triangle(screen[t[0]],screen[t[1]],screen[t[2]]);
+        }
+        return;
     }
     const V black(23,20,18),glass(54,44,36),sky(121,107,94),silver(181,177,170);
     // Horizontal octagonal sections with a raked windscreen and tailgate.
@@ -693,7 +823,8 @@ void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& p
                const CameraSurfaces* surfaces,bool vehicle,cv::Mat1b from_map,cv::Mat& img,cv::Mat1f& depth,
                const Perception* perception,Layers layers,
                const std::vector<core::TextureViews>& tiles,
-               const NavigationOverlay* navigation, float time) {
+               const NavigationOverlay* navigation, float time, TemporalResolve* history,
+               const VehicleAsset* asset, VehicleMotion wheels, const Render3DConfig* output) {
     const Lens lens(view);
     if (surfaces && !surfaces->grids.empty()) {
         // Prefer current camera texture over nearby map samples. Keep closer
@@ -711,15 +842,22 @@ void composite(const Render3DConfig& view,const core::TemporalOccupancyPacket& p
         cv::Mat1i owner;
         const auto limit = trackDepth(*surfaces,lens,img.size(),owner);
         filterMap(from_map,depth,limit);
-        fillGaps(img,depth,lens,surfaces->background,tiles,limit);
+        fillGaps(img,depth,lens,*surfaces,tiles,limit);
+        if (history) history->resolve(meshView(view),img,depth,limit,pose.frame_id,int(pose.pose_source));
         if (!owner.empty()) paintVehicles(*surfaces,lens,owner,limit,depth,img);
         cv::Mat soft;
         cv::GaussianBlur(img,soft,{},.002*img.rows);
         cv::addWeighted(img,1.35,soft,-.35,0,img);
     }
-    if (perception) paintPerception(*perception,layers,meshView(view),depth,img);
+    const auto& target=output ? *output : view;
+    if (target.height!=view.height) {
+        const cv::Size size(target.width,target.height);
+        cv::resize(img,img,size,0,0,cv::INTER_LINEAR);
+        cv::resize(depth,depth,size,0,0,cv::INTER_NEAREST);
+    }
+    if (perception) paintPerception(*perception,layers,meshView(target),depth,img);
     if (vehicle) drawVehicle(pose,time < 0 && surfaces && !surfaces->grids.empty() ? -surfaces->plane[2] : 1.84f,
-                             lens,{img,depth});
-    if (navigation) paintNavigationOverlay(*navigation,pose,view,depth,img,time);
+                             Lens(target),{img,depth},asset,wheels);
+    if (navigation) paintNavigationOverlay(*navigation,pose,target,depth,img,time);
 }
 } // namespace lidar_core::nodes::view

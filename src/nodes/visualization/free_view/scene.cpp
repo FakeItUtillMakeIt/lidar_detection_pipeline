@@ -63,11 +63,22 @@ std::shared_ptr<const Points> surfacePoints(const core::TemporalOccupancySnapsho
     return points;
 }
 
-cv::Mat Scene::render(const Camera& camera, bool gpu) const {
+cv::Mat Scene::render(const Camera& camera, bool gpu, TemporalResolve* history) const {
+    if (history && (reset_map || !surfaces || pose.frame_id<history->id || pose.frame_id-history->id>1 ||
+                    int(pose.pose_source)!=history->source)) *history={};
+    if (history && camera.vehicle) {
+        history->wheels.update(pose.ego_x,pose.ego_y,pose.ego_yaw);
+        if (!camera.taa) { history->source=int(pose.pose_source); history->id=pose.frame_id; }
+    }
     auto view = camera.world(pose);
     if (points) {
         view.width*=camera.supersample;
         view.height*=camera.supersample;
+        const auto output=view;
+        if (camera.environment_height && surfaces && !surfaces->grids.empty()) {
+            view.width=cvRound(double(view.width)*camera.environment_height/view.height);
+            view.height=camera.environment_height;
+        }
         cv::Mat img(view.height,view.width,CV_8UC3);
         cv::Mat1f depth;
         cv::Mat1b from_map;
@@ -88,7 +99,7 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
                 }
                 const auto& road=surfaces->road;
                 texture={grids.data(),int(grids.size()),surfaces->width,surfaces->height,
-                         road.data,road.cols,road.rows};
+                         road.data,road.cols,road.rows,surfaces->reality};
                 from_map.create(img.size());
             }
             if (!rasterCuda(points->data(),points->size(),mesh,textured?&texture:nullptr,
@@ -106,13 +117,15 @@ cv::Mat Scene::render(const Camera& camera, bool gpu) const {
         }
         if (surfaces || camera.ego_vehicle || perception || navigation)
             composite(view,pose,surfaces.get(),camera.ego_vehicle,from_map,img,depth,
-                      perception.get(),camera.layers,texture_tiles,navigation.get(),simulation_time);
+                      perception.get(),camera.layers,texture_tiles,navigation.get(),simulation_time,
+                      camera.taa ? history : nullptr,camera.vehicle.get(),
+                      history ? history->wheels : VehicleMotion{}, &output);
         else cv::putText(img,"Gaussian frame "+std::to_string(pose.frame_id),{8,18},
                     cv::FONT_HERSHEY_SIMPLEX,.5,{230,230,235},1,cv::LINE_AA);
         if (camera.supersample>1)
             cv::resize(img,img,{camera.lens.width,camera.lens.height},0,0,cv::INTER_AREA);
         if (perception) paintLegend(*perception,camera.layers,img);
-        if (!inset.empty()) inset.copyTo(img(cv::Rect(14,img.rows-inset.rows-26,inset.cols,inset.rows)));
+        if (camera.show_inset && !inset.empty()) inset.copyTo(img(cv::Rect(14,img.rows-inset.rows-26,inset.cols,inset.rows)));
         return img;
     }
     // The camera has already been transformed into the world frame.

@@ -2,6 +2,8 @@
 
 #include "lidar_core/messages/temporal_map_types.hpp"
 #include <opencv2/core.hpp>
+#include <deque>
+#include <memory>
 
 namespace lidar_core::nodes::view {
 
@@ -14,6 +16,8 @@ struct SurfaceVertex {
     cv::Vec3f world;
     float camera_z;
     cv::Vec3b bgr;
+    enum Class : unsigned char { Default, Ground, Smooth, Discontinuity, Distant };
+    unsigned char kind=Default;
 };
 
 using Surface = std::vector<SurfaceVertex>;
@@ -24,6 +28,10 @@ struct CameraSurfaces {
     cv::Mat4b road;
     std::vector<Surface> grids;
     Surface background;
+    bool reality=false;
+    bool layered=false;
+    // Sparse RGB-D observations in world space. Never use synthesized pixels as history.
+    std::vector<std::shared_ptr<const Surface>> keyframes;
     // World-space corners of live tracked objects, independent of overlay visibility.
     struct VehicleSample {
         cv::Vec3f world;
@@ -45,6 +53,7 @@ public:
                 const std::vector<core::Detection>& boxes);
 private:
     Surface previous_;
+    std::deque<std::pair<uint64_t,std::shared_ptr<const Surface>>> history_;
     core::EgoPosePacket last_;
 };
 
@@ -61,6 +70,6 @@ private:
 
 CameraSurfaces buildSurfaces(const std::vector<core::CameraColorObservation>& cameras,
     const std::vector<core::PointXYZI>& cloud, const core::Transform4f& pose,
-    const cv::Mat& depth_cm, float sensor_height);
+    const cv::Mat& depth_cm, float sensor_height, bool reality=false,int version=10);
 
 } // namespace lidar_core::nodes::view

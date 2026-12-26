@@ -9,6 +9,7 @@ namespace lidar_core::nodes::view {
 
 std::shared_ptr<const Points> surfacePoints(const core::TemporalOccupancySnapshot& s);
 
+struct TemporalResolve;
 struct Scene {
     core::TemporalOccupancyPacket pose;
     std::shared_ptr<const Points> points;
@@ -26,7 +27,7 @@ struct Scene {
     float simulation_time = -1;
     // Only immutable snapshots in the render queue can reuse device geometry.
     std::uint64_t upload_id=0;
-    cv::Mat render(const Camera& camera, bool gpu) const;
+    cv::Mat render(const Camera& camera, bool gpu, TemporalResolve* history=nullptr) const;
 };
 
 } // namespace lidar_core::nodes::view
